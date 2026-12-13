@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import worlwindow.app.data.local.dao.DailySessionDao
 import worlwindow.app.data.local.dao.DictionaryDao
 import worlwindow.app.data.local.dao.EntryDao
@@ -19,7 +20,7 @@ import worlwindow.app.data.local.entity.SettingEntity
  * 本地数据库。
  *
  * 第 1 层：version = 1 的完整 schema 骨架。
- * 第 2 层：迁移策略、索引调优、设置类型化。
+ * 第 2 层：去掉 destructive migration；字段变更必须升 version 并登记 Migration。
  */
 @Database(
     entities = [
@@ -43,6 +44,13 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         private const val DB_NAME = "worlwindow.db"
 
+        /**
+         * 全部数据库迁移。当前 version = 1，无历史迁移。
+         * 后续层任何字段或索引变更都必须：升 version + 在此登记 Migration。
+         * 禁止使用 fallbackToDestructiveMigration（跨层契约 5.1）。
+         */
+        private val MIGRATIONS: Array<Migration> = emptyArray()
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -53,7 +61,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DB_NAME,
                 )
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(*MIGRATIONS)
                     .build()
                     .also { instance = it }
             }

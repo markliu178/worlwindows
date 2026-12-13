@@ -1,10 +1,21 @@
 package worlwindow.app
 
 import android.app.Application
+import worlwindow.app.data.AppContainer
 
 /**
  * 应用入口。
  *
- * 第 1 层只持有全局 Context；依赖装配（数据库、仓库、解析器）在各层按需补充。
+ * 第 2 层起由 AppContainer 统一装配数据库、仓库与 SAF 访问入口；
+ * 后续层的 ViewModel / 引擎从 container 取依赖。
  */
-class WorlWindowApplication : Application()
+class WorlWindowApplication : Application() {
+
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer.get(this)
+    }
+}

@@ -1,0 +1,53 @@
+package worlwindow.app.data.settings
+
+/**
+ * 设置项在 settings 表中的 key。
+ *
+ * 所有设置只能经由 SettingsRepository 读写；key 一旦发布不得随意改名，
+ * 否则用户升级后会丢失已有设置。
+ */
+object SettingsKeys {
+    // 学习
+    const val STUDY_DICTIONARY_ID = "study.dictionary_id"
+    const val DAILY_NEW_TARGET = "study.daily_new_target"
+    const val STUDY_ORDER = "study.order"
+
+    // 智能筛选器（需求 五.5）
+    const val FILTER_EXCLUDE_NUMBERS = "filter.exclude_numbers"
+    const val FILTER_MIN_LENGTH = "filter.min_length"
+    const val FILTER_MAX_LENGTH = "filter.max_length"
+    const val FILTER_MIN_FAMILIARITY = "filter.min_familiarity"
+    const val FILTER_MAX_FAMILIARITY = "filter.max_familiarity"
+    const val FILTER_EXCLUDED_PREFIXES = "filter.excluded_prefixes"
+
+    // 快速学习（需求 五.6）
+    const val QUICK_LEARN_INTERVAL_MS = "quick_learn.interval_ms"
+
+    // 发音与反馈（需求 五.7–9、十）
+    const val AUTO_PRONOUNCE_ENABLED = "audio.auto_pronounce_enabled"
+    const val PRONOUNCE_ACCENT = "audio.accent"
+    const val SWIPE_SOUND_ENABLED = "audio.swipe_sound_enabled"
+    const val SWIPE_SOUND_URI = "audio.swipe_sound_uri"
+    const val VIBRATION_ENABLED = "feedback.vibration_enabled"
+
+    // 补充学习（需求 五.10）
+    const val EXTRA_STUDY_COUNT = "extra_study.count"
+
+    // 手势与摇一摇（需求 五.11–13）
+    const val GESTURE_ANGLE_DEGREES = "gesture.angle_degrees"
+    const val SHAKE_SENSITIVITY = "shake.sensitivity"
+    const val SHAKE_RECOVERY_STRATEGY = "shake.recovery_strategy"
+    const val SHAKE_PAUSE_SECONDS = "shake.pause_seconds"
+
+    // 外观与按钮顺序（需求 五.14）
+    const val CONTENT_ORDER = "appearance.content_order"
+    const val PORTRAIT_BUTTON_ORDER = "buttons.portrait_order"
+    const val LANDSCAPE_BUTTON_ORDER = "buttons.landscape_order"
+
+    // 全局发音库（需求 十.5）
+    const val GLOBAL_BRITISH_AUDIO_URI = "audio.library.british"
+    const val GLOBAL_AMERICAN_AUDIO_URI = "audio.library.american"
+
+    // 背屏学习模式（需求 九.7）
+    const val BACKSCREEN_SPEECH_ORDER = "backscreen.speech_order"
+}

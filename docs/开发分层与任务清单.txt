@@ -29,7 +29,7 @@
 ================================================
 
 [x] 第 1 层  工程框架（Gradle/主题/导航/Room/接口骨架）        已完成
-[ ] 第 2 层  数据与设置基础设施（SAF、类型化设置、依赖装配）      未开始
+[x] 第 2 层  数据与设置基础设施（SAF、类型化设置、依赖装配）      已完成
 [ ] 第 3 层  MDX/MDD 解析与词典导入                             未开始
 [ ] 第 4 层  查词、搜索历史与详情页                              未开始
 [ ] 第 5 层  学习队列、筛选器与每日目标                          未开始
@@ -617,6 +617,25 @@ Kotlin 源码：
 - 验证：JDK 17 + Android SDK 34 下 :app:assembleDebug 成功；debug APK 约 24MB；
   aapt2 权限检查确认无 INTERNET，仅存储(maxSdk 29)与振动。
 
+2026-12-13  第 2 层  完成数据与设置基础设施：
+- 新增 data/settings/SettingsKeys.kt、data/settings/AppSettings.kt：
+  覆盖学习词典、每日新学、学习顺序、智能筛选器、快速学习间隔、自动发音与口音、
+  滑动音效与音效 URI、振动、补充学习数量、手势角度、摇一摇灵敏度/恢复策略/暂停秒数、
+  标题主体顺序、竖屏/横屏按钮顺序、全局英式/美式发音库 URI、背屏中英文发音顺序。
+- 改写 data/repository/SettingsRepository.kt：类型化 load()/observe() 与逐项 setter，
+  写入即落库；缺失/非法值回退默认值，数值按需求区间校验（快速学习 500–3333ms、
+  暂停 1–30 秒、按钮顺序补齐为四个）。
+- 新增 data/saf/StorageAccess.kt：Android 9/10 存储权限判断，全版本
+  ACTION_OPEN_DOCUMENT + takePersistableUriPermission；不申请 MANAGE_EXTERNAL_STORAGE。
+- 新增 ui/common/PermissionRequest.kt：Compose 存储权限请求与 SAF 文件选择封装。
+- 新增 data/AppContainer.kt 并在 WorlWindowApplication 初始化：数据库、四个仓库、
+  StorageAccess 单例装配；UI 不直接持有 DAO。
+- 修改 data/local/AppDatabase.kt：移除 fallbackToDestructiveMigration，改为登记式
+  Migration（当前为空）；SettingDao 增加 getAll/delete（schema 未变，version 仍为 1）。
+- AndroidManifest.xml 复核后无需改动：存储权限已限定 maxSdkVersion=29，仅 VIBRATE。
+- 验证：JDK 17 + Android SDK 34 下 :app:assembleDebug 成功（debug APK 约 24MB）；
+  aapt2 权限检查仍仅 READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
+
 ================================================
 8. 待确认问题
 ================================================
@@ -630,3 +649,10 @@ Kotlin 源码：
 8.4 中文 TTS 可用性差异：无语音包时静音；是否需要在设置中提供“测试发音”入口（需求未要求）。
 8.5 滑动音效内置资源：需确认可商用/可随 GPL 分发的音效素材来源。
 8.6 图片背景与自定义底色的具体交互（入口在词典 Tab 与学习 Tab 指向同一设置）由第 12 层细化。
+8.7 背屏“是否启用”项存在需求冲突：五.15 提到背屏设置包含“是否启用”，
+    九.1 明确“不设总开关”。第 2 层按九.1 处理，仅持久化中英文发音顺序；
+    如需“启用”项请确认其与锁屏自动进入的关系。
+8.8 需求未指定默认值的设置项，第 2 层暂定：每日新学数量 20、学习顺序随机、
+    补充学习数量 10、自动发音开、智能筛选默认剔除阿拉伯数字。待确认后调整。
+8.9 手势角度仅持久化单一角度值（默认 36°）；需求给出的左滑区间 138°–219°
+    与右/上滑 ±36° 不对称，第 7 层接入时按该角度推导区间并复核。

@@ -1,22 +1,302 @@
 package worlwindow.app.data.repository
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import worlwindow.app.data.local.dao.SettingDao
 import worlwindow.app.data.local.entity.SettingEntity
+import worlwindow.app.data.settings.Accent
+import worlwindow.app.data.settings.AppSettings
+import worlwindow.app.data.settings.BackscreenSpeechOrder
+import worlwindow.app.data.settings.ContentOrder
+import worlwindow.app.data.settings.QuickButton
+import worlwindow.app.data.settings.SettingsKeys
+import worlwindow.app.data.settings.ShakeRecoveryStrategy
+import worlwindow.app.data.settings.SmartFilterSettings
+import worlwindow.app.data.settings.StudyOrder
+import worlwindow.app.util.AppConstants
 
 /**
- * 设置仓库。
+ * 设置仓库：settings 表的唯一入口。
  *
- * 第 1 层：key-value 基础读写。
- * 第 2 层：类型化设置（学习/快速学习/发音/手势/外观/背屏）、默认值、迁移。
+ * 第 2 层提供类型化读写、默认值与取值校验；UI 与其他层不得直接访问 SettingDao。
+ * 所有写入都会立即落库，重启后保留。
  */
 class SettingsRepository(
     private val settingDao: SettingDao,
 ) {
-    suspend fun get(key: String): String? = settingDao.get(key)
 
-    suspend fun put(key: String, value: String) =
+    /** 一次性读取全部设置（缺失项使用默认值）。 */
+    suspend fun load(): AppSettings {
+        val values = settingDao.getAll().associate { it.key to it.value }
+        return decode(values)
+    }
+
+    /** 观察全部设置，任一设置变化都会重新发射类型化结果。 */
+    fun observe(): Flow<AppSettings> =
+        settingDao.observeAll().map { rows -> decode(rows.associate { it.key to it.value }) }
+
+    // ---------------------------------------------------------------- 学习
+
+    suspend fun setStudyDictionaryId(dictionaryId: String?) =
+        putOrDelete(SettingsKeys.STUDY_DICTIONARY_ID, dictionaryId?.takeIf { it.isNotBlank() })
+
+    suspend fun setDailyNewTarget(target: Int) = put(
+        SettingsKeys.DAILY_NEW_TARGET,
+        target.coerceIn(1, AppSettings.MAX_DAILY_NEW_TARGET).toString(),
+    )
+
+    suspend fun setStudyOrder(order: StudyOrder) = put(SettingsKeys.STUDY_ORDER, order.name)
+
+    /** 智能筛选器整体保存；长度与熟悉度区间会被校正为合法顺序。 */
+    suspend fun setSmartFilter(filter: SmartFilterSettings) {
+        val normalized = normalizeFilter(filter)
+        put(SettingsKeys.FILTER_EXCLUDE_NUMBERS, normalized.excludeNumbers.toString())
+        putOrDelete(SettingsKeys.FILTER_MIN_LENGTH, normalized.minLength?.toString())
+        putOrDelete(SettingsKeys.FILTER_MAX_LENGTH, normalized.maxLength?.toString())
+        put(SettingsKeys.FILTER_MIN_FAMILIARITY, normalized.minFamiliarity.toString())
+        put(SettingsKeys.FILTER_MAX_FAMILIARITY, normalized.maxFamiliarity.toString())
+        put(SettingsKeys.FILTER_EXCLUDED_PREFIXES, normalized.excludedPrefixes)
+    }
+
+    // ------------------------------------------------------------ 快速学习
+
+    suspend fun setQuickLearnIntervalMs(intervalMs: Int) = put(
+        SettingsKeys.QUICK_LEARN_INTERVAL_MS,
+        intervalMs.coerceIn(
+            AppConstants.MIN_QUICK_LEARN_INTERVAL_MS,
+            AppConstants.MAX_QUICK_LEARN_INTERVAL_MS,
+        ).toString(),
+    )
+
+    // ------------------------------------------------------------ 发音与反馈
+
+    suspend fun setAutoPronounceEnabled(enabled: Boolean) =
+        put(SettingsKeys.AUTO_PRONOUNCE_ENABLED, enabled.toString())
+
+    suspend fun setAccent(accent: Accent) = put(SettingsKeys.PRONOUNCE_ACCENT, accent.name)
+
+    suspend fun setSwipeSoundEnabled(enabled: Boolean) =
+        put(SettingsKeys.SWIPE_SOUND_ENABLED, enabled.toString())
+
+    /** 自定义滑动音效；传 null 恢复为内置音效。 */
+    suspend fun setSwipeSoundUri(uri: String?) =
+        putOrDelete(SettingsKeys.SWIPE_SOUND_URI, uri?.takeIf { it.isNotBlank() })
+
+    suspend fun setVibrationEnabled(enabled: Boolean) =
+        put(SettingsKeys.VIBRATION_ENABLED, enabled.toString())
+
+    // ------------------------------------------------------------ 补充学习
+
+    suspend fun setExtraStudyCount(count: Int) = put(
+        SettingsKeys.EXTRA_STUDY_COUNT,
+        count.coerceIn(1, AppSettings.MAX_EXTRA_STUDY_COUNT).toString(),
+    )
+
+    // ------------------------------------------------------------ 手势与摇一摇
+
+    suspend fun setGestureAngleDegrees(degrees: Int) = put(
+        SettingsKeys.GESTURE_ANGLE_DEGREES,
+        degrees.coerceIn(
+            AppSettings.MIN_GESTURE_ANGLE_DEGREES,
+            AppSettings.MAX_GESTURE_ANGLE_DEGREES,
+        ).toString(),
+    )
+
+    suspend fun setShakeSensitivity(sensitivity: Float) =
+        put(SettingsKeys.SHAKE_SENSITIVITY, sensitivity.coerceIn(0f, 1f).toString())
+
+    suspend fun setShakeRecoveryStrategy(strategy: ShakeRecoveryStrategy) =
+        put(SettingsKeys.SHAKE_RECOVERY_STRATEGY, strategy.name)
+
+    suspend fun setShakePauseSeconds(seconds: Int) = put(
+        SettingsKeys.SHAKE_PAUSE_SECONDS,
+        seconds.coerceIn(
+            AppConstants.MIN_BACKSCREEN_PAUSE_SECONDS,
+            AppConstants.MAX_BACKSCREEN_PAUSE_SECONDS,
+        ).toString(),
+    )
+
+    // -------------------------------------------------------- 外观与按钮顺序
+
+    suspend fun setContentOrder(order: ContentOrder) =
+        put(SettingsKeys.CONTENT_ORDER, order.name)
+
+    suspend fun setPortraitButtonOrder(order: List<QuickButton>) = put(
+        SettingsKeys.PORTRAIT_BUTTON_ORDER,
+        AppSettings.normalizeButtonOrder(order, AppSettings.DEFAULT_PORTRAIT_BUTTON_ORDER)
+            .joinToString(",") { it.name },
+    )
+
+    suspend fun setLandscapeButtonOrder(order: List<QuickButton>) = put(
+        SettingsKeys.LANDSCAPE_BUTTON_ORDER,
+        AppSettings.normalizeButtonOrder(order, AppSettings.DEFAULT_LANDSCAPE_BUTTON_ORDER)
+            .joinToString(",") { it.name },
+    )
+
+    // ------------------------------------------------------------ 全局发音库
+
+    suspend fun setGlobalBritishAudioLibraryUri(uri: String?) =
+        putOrDelete(SettingsKeys.GLOBAL_BRITISH_AUDIO_URI, uri?.takeIf { it.isNotBlank() })
+
+    suspend fun setGlobalAmericanAudioLibraryUri(uri: String?) =
+        putOrDelete(SettingsKeys.GLOBAL_AMERICAN_AUDIO_URI, uri?.takeIf { it.isNotBlank() })
+
+    // ------------------------------------------------------------ 背屏学习模式
+
+    suspend fun setBackscreenSpeechOrder(order: BackscreenSpeechOrder) =
+        put(SettingsKeys.BACKSCREEN_SPEECH_ORDER, order.name)
+
+    // ------------------------------------------------------------------ 内部
+
+    private suspend fun put(key: String, value: String) =
         settingDao.put(SettingEntity(key = key, value = value))
 
-    fun observeAll(): Flow<List<SettingEntity>> = settingDao.observeAll()
+    private suspend fun putOrDelete(key: String, value: String?) {
+        if (value == null) settingDao.delete(key) else put(key, value)
+    }
+
+    private fun normalizeFilter(filter: SmartFilterSettings): SmartFilterSettings {
+        var minLength = filter.minLength?.coerceAtLeast(0)
+        var maxLength = filter.maxLength?.coerceAtLeast(0)
+        if (minLength != null && maxLength != null && minLength > maxLength) {
+            val swap = minLength
+            minLength = maxLength
+            maxLength = swap
+        }
+        var minFamiliarity = filter.minFamiliarity
+        var maxFamiliarity = filter.maxFamiliarity
+        if (minFamiliarity > maxFamiliarity) {
+            val swap = minFamiliarity
+            minFamiliarity = maxFamiliarity
+            maxFamiliarity = swap
+        }
+        val prefixes = filter.excludedPrefixes
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(",")
+        return filter.copy(
+            minLength = minLength,
+            maxLength = maxLength,
+            minFamiliarity = minFamiliarity,
+            maxFamiliarity = maxFamiliarity,
+            excludedPrefixes = prefixes,
+        )
+    }
+
+    /** 从原始 key-value 解析类型化设置；非法或缺失值一律回退到默认值。 */
+    private fun decode(values: Map<String, String>): AppSettings {
+        val defaults = AppSettings()
+        val defaultFilter = defaults.smartFilter
+        val smartFilter = SmartFilterSettings(
+            excludeNumbers = values.boolean(
+                SettingsKeys.FILTER_EXCLUDE_NUMBERS,
+                defaultFilter.excludeNumbers,
+            ),
+            minLength = values[SettingsKeys.FILTER_MIN_LENGTH]?.toIntOrNull()?.coerceAtLeast(0),
+            maxLength = values[SettingsKeys.FILTER_MAX_LENGTH]?.toIntOrNull()?.coerceAtLeast(0),
+            minFamiliarity = values.int(
+                SettingsKeys.FILTER_MIN_FAMILIARITY,
+                defaultFilter.minFamiliarity,
+            ),
+            maxFamiliarity = values.int(
+                SettingsKeys.FILTER_MAX_FAMILIARITY,
+                defaultFilter.maxFamiliarity,
+            ),
+            excludedPrefixes = values[SettingsKeys.FILTER_EXCLUDED_PREFIXES]
+                ?: defaultFilter.excludedPrefixes,
+        )
+
+        return AppSettings(
+            studyDictionaryId = values[SettingsKeys.STUDY_DICTIONARY_ID]
+                ?.takeIf { it.isNotBlank() },
+            dailyNewTarget = values.int(SettingsKeys.DAILY_NEW_TARGET, defaults.dailyNewTarget)
+                .coerceIn(1, AppSettings.MAX_DAILY_NEW_TARGET),
+            studyOrder = values[SettingsKeys.STUDY_ORDER]
+                ?.let { StudyOrder.fromStorage(it) }
+                ?: defaults.studyOrder,
+            smartFilter = normalizeFilter(smartFilter),
+            quickLearnIntervalMs = values.int(
+                SettingsKeys.QUICK_LEARN_INTERVAL_MS,
+                defaults.quickLearnIntervalMs,
+            ).coerceIn(
+                AppConstants.MIN_QUICK_LEARN_INTERVAL_MS,
+                AppConstants.MAX_QUICK_LEARN_INTERVAL_MS,
+            ),
+            autoPronounceEnabled = values.boolean(
+                SettingsKeys.AUTO_PRONOUNCE_ENABLED,
+                defaults.autoPronounceEnabled,
+            ),
+            accent = values[SettingsKeys.PRONOUNCE_ACCENT]
+                ?.let { Accent.fromStorage(it) }
+                ?: defaults.accent,
+            swipeSoundEnabled = values.boolean(
+                SettingsKeys.SWIPE_SOUND_ENABLED,
+                defaults.swipeSoundEnabled,
+            ),
+            swipeSoundUri = values[SettingsKeys.SWIPE_SOUND_URI]?.takeIf { it.isNotBlank() },
+            vibrationEnabled = values.boolean(
+                SettingsKeys.VIBRATION_ENABLED,
+                defaults.vibrationEnabled,
+            ),
+            extraStudyCount = values.int(
+                SettingsKeys.EXTRA_STUDY_COUNT,
+                defaults.extraStudyCount,
+            ).coerceIn(1, AppSettings.MAX_EXTRA_STUDY_COUNT),
+            gestureAngleDegrees = values.int(
+                SettingsKeys.GESTURE_ANGLE_DEGREES,
+                defaults.gestureAngleDegrees,
+            ).coerceIn(
+                AppSettings.MIN_GESTURE_ANGLE_DEGREES,
+                AppSettings.MAX_GESTURE_ANGLE_DEGREES,
+            ),
+            shakeSensitivity = values.float(
+                SettingsKeys.SHAKE_SENSITIVITY,
+                defaults.shakeSensitivity,
+            ).coerceIn(0f, 1f),
+            shakeRecoveryStrategy = values[SettingsKeys.SHAKE_RECOVERY_STRATEGY]
+                ?.let { ShakeRecoveryStrategy.fromStorage(it) }
+                ?: defaults.shakeRecoveryStrategy,
+            shakePauseSeconds = values.int(
+                SettingsKeys.SHAKE_PAUSE_SECONDS,
+                defaults.shakePauseSeconds,
+            ).coerceIn(
+                AppConstants.MIN_BACKSCREEN_PAUSE_SECONDS,
+                AppConstants.MAX_BACKSCREEN_PAUSE_SECONDS,
+            ),
+            contentOrder = values[SettingsKeys.CONTENT_ORDER]
+                ?.let { ContentOrder.fromStorage(it) }
+                ?: defaults.contentOrder,
+            portraitButtonOrder = AppSettings.normalizeButtonOrder(
+                values[SettingsKeys.PORTRAIT_BUTTON_ORDER]
+                    ?.split(',')
+                    ?.mapNotNull { QuickButton.fromStorage(it.trim()) }
+                    ?: emptyList(),
+                AppSettings.DEFAULT_PORTRAIT_BUTTON_ORDER,
+            ),
+            landscapeButtonOrder = AppSettings.normalizeButtonOrder(
+                values[SettingsKeys.LANDSCAPE_BUTTON_ORDER]
+                    ?.split(',')
+                    ?.mapNotNull { QuickButton.fromStorage(it.trim()) }
+                    ?: emptyList(),
+                AppSettings.DEFAULT_LANDSCAPE_BUTTON_ORDER,
+            ),
+            globalBritishAudioLibraryUri = values[SettingsKeys.GLOBAL_BRITISH_AUDIO_URI]
+                ?.takeIf { it.isNotBlank() },
+            globalAmericanAudioLibraryUri = values[SettingsKeys.GLOBAL_AMERICAN_AUDIO_URI]
+                ?.takeIf { it.isNotBlank() },
+            backscreenSpeechOrder = values[SettingsKeys.BACKSCREEN_SPEECH_ORDER]
+                ?.let { BackscreenSpeechOrder.fromStorage(it) }
+                ?: defaults.backscreenSpeechOrder,
+        )
+    }
 }
+
+private fun Map<String, String>.int(key: String, default: Int): Int =
+    this[key]?.toIntOrNull() ?: default
+
+private fun Map<String, String>.float(key: String, default: Float): Float =
+    this[key]?.toFloatOrNull() ?: default
+
+private fun Map<String, String>.boolean(key: String, default: Boolean): Boolean =
+    this[key]?.toBooleanStrictOrNull() ?: default
