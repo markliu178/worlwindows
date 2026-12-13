@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">世界之窗</string>
+
+    <string name="tab_search">查词</string>
+    <string name="tab_study">学习</string>
+    <string name="tab_dictionary">词典</string>
+
+    <string name="search_hint">输入单词</string>
+    <string name="search_empty">暂无查询结果</string>
+
+    <string name="study_title">学习</string>
+    <string name="study_placeholder">学习前置页（第 7 层实现）</string>
+
+    <string name="dictionary_title">词典</string>
+    <string name="dictionary_placeholder">词典列表与导入（第 3 层实现）</string>
+
+    <string name="card_placeholder">卡片学习页（第 7 层实现）</string>
+    <string name="detail_placeholder">详情页（第 4 层实现）</string>
+
+    <string name="back">返回</string>
+</resources>

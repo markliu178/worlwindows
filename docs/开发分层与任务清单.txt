@@ -1,0 +1,632 @@
+世界之窗（WorlWindows）开发分层与任务清单
+================================================
+文档版本：v1
+对应需求：docs/需求文档.txt（需求文档 v1.1）
+代码仓库：worlwindows
+更新时间：2026-12-13
+维护规则：每完成一层，更新第 1 节状态表，并在第 7 节追加变更记录。
+
+================================================
+0. 新任务使用说明（必读）
+================================================
+
+0.1 本仓库按“层”拆分开发。一层 = 一个独立任务，避免一次改太多导致上下文失控。
+0.2 新建任务时，复制下面这段提示词，把 N 换成层号、名称换成对应层名称：
+
+    请先阅读仓库中的 docs/开发分层与任务清单.txt 和 docs/需求文档.txt。
+    本任务只实现“第 N 层：<名称>”，严格按清单中该层的范围、要点、验收标准执行。
+    不要重做第 1 层及其他已完成层的内容；不要实现本层范围外的功能。
+    完成后：
+    1) 把清单第 1 节中该层状态改为“已完成”；
+    2) 在第 7 节追加变更记录（日期、层、改动文件、验证方式）；
+    3) 回复中列出改动文件与验证命令。
+
+0.3 若实现中发现需求冲突或无法实现，写入第 8 节“待确认问题”，不要擅自改需求。
+0.4 所有层都必须遵守第 2 节“全局约定”和第 5 节“跨层契约”。
+
+================================================
+1. 状态总览
+================================================
+
+[x] 第 1 层  工程框架（Gradle/主题/导航/Room/接口骨架）        已完成
+[ ] 第 2 层  数据与设置基础设施（SAF、类型化设置、依赖装配）      未开始
+[ ] 第 3 层  MDX/MDD 解析与词典导入                             未开始
+[ ] 第 4 层  查词、搜索历史与详情页                              未开始
+[ ] 第 5 层  学习队列、筛选器与每日目标                          未开始
+[ ] 第 6 层  熟悉度、复习计划、撤回、快速学习核心                 未开始
+[ ] 第 7 层  学习卡片竖屏 UI、手势与快捷按钮                      未开始
+[ ] 第 8 层  横屏四栏布局与按钮顺序自定义                         未开始
+[ ] 第 9 层  发音、音效与振动                                    未开始
+[ ] 第 10 层 背屏学习模式                                       未开始
+[ ] 第 11 层 备份与合并导入                                      未开始
+[ ] 第 12 层 外观、图标、性能与全量验收                           未开始
+
+建议顺序：2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12。
+其中第 6 层可先于第 5 层做纯逻辑与单元测试，但与第 5 层联调后再标完成。
+
+================================================
+2. 全局约定（所有层必须遵守）
+================================================
+
+2.1 平台与技术栈
+- Kotlin；Jetpack Compose + Material Design 3；Room；SAF。
+- minSdk 28（Android 9），compileSdk / targetSdk 34。
+- 构建：JDK 17；Gradle Wrapper（仓库已生成）。
+- 详情页使用 WebView；禁用 JavaScript 与网络。
+
+2.2 包名 / Application ID
+- 需求原文：包名与 Application ID 为 worlwindow。
+- Android 要求 applicationId 至少两段，第 1 层暂用 worlwindow.app。
+- 待确认后统一修改（见第 8 节）；修改时需同步 namespace、目录、Room schema 不受影响。
+
+2.3 权限红线（普通模式）
+- 仅：存储权限（Android 9/10 读写；Android 11+ 用 SAF 且不申请“所有文件访问”）、VIBRATE。
+- 禁止：INTERNET、无障碍辅助、系统 TTS 相关权限、通知权限（普通模式）。
+- 第 10 层背屏模式才允许：POST_NOTIFICATIONS、FOREGROUND_SERVICE、
+  FOREGROUND_SERVICE_SPECIAL_USE、WAKE_LOCK、DISABLE_KEYGUARD、锁屏显示相关能力。
+- 禁止任何统计、广告、联网 SDK；所有数据本地存储。
+
+2.4 目录职责（app/src/main/java/worlwindow/app）
+- data/local/         Room 实体、DAO、数据库
+- data/model/         领域模型（UI 可直接用）
+- data/repository/    仓库（唯一数据入口）
+- parser/             MDX/MDD 解析与词典导入
+- engine/             队列、熟悉度、复习、每日会话
+- backup/             备份导出与合并导入
+- ui/theme/           主题
+- ui/navigation/      路由与底部 Tab
+- ui/screens/         search / study / dictionary / card / detail / backscreen
+- ui/components/      跨页面复用组件（第 7 层起使用）
+- audio/              发音与音效（第 9 层）
+- service/            前台服务（第 10 层）
+- util/               常量、时间工具
+
+2.5 单词归一化（全局统一）
+- wordKey = 单词去首尾空白 + 转小写（Locale.ROOT）。搜索与进度共用同一规则。
+- 需求要求大小写不敏感；进度按单词文本全局共享（四.8、十三.6）。
+
+2.6 熟悉度与复习区间（需求 7.1–7.10，第 6 层实现）
+- 初始 0；非常熟悉阈值 13；最低 -3。
+- 首次认识：+1；操作前熟悉度 ≤15 当日重现 2 次，>15 重现 1 次。
+- 首次不认识：直接设 -3；当日重现 3 次。
+- 首次很熟悉：+15；取消当日剩余重现。
+- 当日重现卡认识：熟悉度不变，不追加重现。
+- 当日重现卡不认识：设 -3；剩余重现 +3。
+- 复习间隔：≤-3 次日；-2..0 隔 1 天；1..2 隔 2 天；3..4 隔 4 天；
+  5..7 隔 7 天；8..12 隔 15 天；≥13 隔 30 天。
+- 复习计划按当天最后一次操作后的熟悉度安排。
+
+2.7 性能与线程
+- 查词、导入、队列生成、结算不得长期阻塞主线程；使用协程 + Dispatchers.IO。
+- 大 MDD 图片按需解码；WebView 不预加载全部内容。
+- 目标：APK < 150MB；学习/查词常驻内存峰值 < 200MB。
+
+2.8 数据全局维度
+- 全局单词进度以单词为维度，不挂在词典上；删词典不删进度。
+- 学习卡内容只来自当前学习词典，不合并多词典。
+
+2.9 语言与文案
+- 界面中文；代码注释中文；标识符英文。
+- 固定文案（必须逐字一致）：
+  “今日学习已完成，离出国更进一步啦！”
+  “今日多学了 X 个单词，真棒！”
+  “解析失败”
+  “无”
+
+================================================
+3. 第 1 层已完成内容（后续任务不要重做）
+================================================
+
+3.1 已交付文件
+
+根目录：
+- settings.gradle.kts / build.gradle.kts / gradle.properties
+- gradlew、gradlew.bat、gradle/wrapper/*（由本机生成）
+- .gitignore / README.md / LICENSE（GPL-3.0 全文）
+- docs/开发分层与任务清单.txt（本文件）
+
+app 构建与资源：
+- app/build.gradle.kts（Compose、Room+KSP、Navigation、DataStore、DocumentFile）
+- app/proguard-rules.pro
+- app/src/main/AndroidManifest.xml（仅存储与振动权限）
+- res/values/strings.xml、res/values/themes.xml、res/values-night/themes.xml
+- res/drawable/ic_launcher.xml（占位图标）
+
+Kotlin 源码：
+- WorlWindowApplication.kt、MainActivity.kt
+- ui/theme/Color.kt、Theme.kt、Type.kt
+- ui/navigation/Routes.kt、BottomTabs.kt、WorlWindowNavHost.kt
+- ui/screens/search/SearchScreen.kt（占位）
+- ui/screens/study/StudyScreen.kt（占位）
+- ui/screens/dictionary/DictionaryScreen.kt（占位）
+- ui/screens/card/CardScreen.kt（占位）
+- ui/screens/detail/DetailScreen.kt（占位）
+- data/local/AppDatabase.kt（version 1，5 张表）
+- data/local/entity/DictionaryEntity.kt、EntryEntity.kt、
+  GlobalWordProgressEntity.kt、DailySessionEntity.kt、SettingEntity.kt
+- data/local/dao/DictionaryDao.kt、EntryDao.kt、ProgressDao.kt、
+  DailySessionDao.kt、SettingDao.kt
+- data/model/DictionaryModels.kt（ParseStatus、DictionarySummary）
+- data/repository/DictionaryRepository.kt、ProgressRepository.kt、
+  SettingsRepository.kt、SessionRepository.kt
+- parser/MdxModels.kt、MdxParser.kt、MddResourceProvider.kt、DictionaryImporter.kt
+- engine/FamiliarityEngine.kt、ReviewScheduler.kt、StudyQueueEngine.kt、SessionManager.kt
+- backup/BackupManager.kt
+- util/AppConstants.kt（常量与 todayEpochDay）
+
+3.2 已确定的跨层契约
+- 数据库表名与字段以 Room 实体为准；改动必须升 version 并提供 Migration。
+- 仓库类为数据唯一入口；第 2 层负责统一实例装配（ServiceLocator / AppContainer）。
+- MDX 解析统一走 MdxParser 接口；MDD 统一走 MddResourceProvider。
+- 学习行为统一走 engine 层，UI 不直接改熟悉度。
+- 备份格式由 BackupManager 统一，UI 只调用导出/导入。
+
+3.3 第 1 层明确“未实现”的部分（后续层的任务）
+- 所有 TODO(...) 与 ImportResult.NotImplemented 均为占位，调用会抛异常。
+- 搜索、学习、词典三个页面只有布局占位，无业务逻辑。
+- 无 MDX/MDD 解析实现；无查词与详情渲染。
+- 无学习队列、熟悉度计算、复习、撤回、快速学习、背屏模式、备份。
+- 无设置界面与设置项类型化读写。
+- 无发音、音效、振动、通知、前台服务。
+- 图标为 Material 核心图标占位，非需求 14.7 的规范图标。
+
+3.4 已知偏差与风险
+- 已在 JDK 17 + Android SDK 34 下通过 :app:assembleDebug（debug APK 约 24MB）；未做真机交互验证。
+- applicationId 暂为 worlwindow.app（见 2.2）。
+- 未配置正式启动图标、应用签名、CI。
+- 需求中“音量下键”在锁屏场景的实现方式存在厂商差异，见第 8 节。
+
+================================================
+4. 未完成分层（第 2–12 层）
+================================================
+
+------------------------------------------------
+【第 2 层】数据与设置基础设施
+------------------------------------------------
+目标：把第 1 层的 schema 与仓库变成可用的“设置 + 存储”底座，为后续层提供统一依赖装配与 SAF 访问。
+
+范围（需求）：
+- 二.7 数据层；五 全部设置项；十五.5 存储权限与 SAF；十三.4 设置不导入。
+- 三.1 词典解析状态持久化（数据部分）。
+
+涉及文件：
+- 新增：data/AppContainer.kt（或 di/ServiceLocator.kt）
+- 新增：data/settings/SettingsKeys.kt、data/settings/AppSettings.kt（类型化模型）
+- 新增：data/saf/StorageAccess.kt（权限判断、OPEN_DOCUMENT、持久化 URI）
+- 修改：data/repository/SettingsRepository.kt（类型化 get/set、默认值）
+- 修改：data/local/AppDatabase.kt（迁移策略；去掉 fallbackToDestructiveMigration）
+- 修改：app/src/main/AndroidManifest.xml（如权限声明需按版本细化）
+- 新增：ui/common/PermissionRequest.kt（Compose 权限请求封装）
+
+实现要点：
+1) 类型化设置至少覆盖：学习词典 id、每日新学数量、学习顺序、筛选器、
+   快速学习间隔（500–3333ms）、自动发音开关与口音、滑动音效开关与音效 URI、
+   振动开关、补充学习数量 N、手势角度、摇一摇灵敏度与恢复策略与暂停秒数、
+   标题/主体顺序、竖屏/横屏按钮顺序、全局英式/美式发音库 URI、背屏模式设置。
+2) 默认值严格按需求：口音默认英式；音效默认开；振动默认开；摇一摇默认“关闭快速学习、手动恢复”；
+   暂停默认 5 秒；快速学习间隔默认值在范围内取值。
+3) SAF：Android 11+ 使用 ACTION_OPEN_DOCUMENT + takePersistableUriPermission；
+   Android 9/10 申请 READ/WRITE_EXTERNAL_STORAGE；不申请 MANAGE_EXTERNAL_STORAGE。
+4) 全部设置读写走 SettingsRepository，不直接访问 Room/DataStore。
+5) AppContainer 单例装配 AppDatabase 与各 Repository，供 ViewModel/引擎使用。
+
+验收标准：
+- 每个设置项有默认值、可读写、重启后保留。
+- Android 9/10 与 11+ 两条存储路径都能选择文件并在重启后继续访问。
+- 数据层不依赖 UI；UI 层不直接持有 DAO。
+- 未新增 INTERNET / 无障碍 / 普通模式通知权限。
+
+不要做：解析词典、搜索、学习逻辑、完整设置页 UI（各层接入）。
+
+依赖：第 1 层。
+
+------------------------------------------------
+【第 3 层】MDX/MDD 解析与词典导入
+------------------------------------------------
+目标：完成标准未加密 MDX 解析、MDD 资源索引、同名配对、多 MDD 合并、导入状态机与词典 Tab 基本管理。
+
+范围（需求）：
+- 四 全部（1–8）；二.6；三 词典 Tab 1–4；十六.5。
+
+涉及文件：
+- 新增：parser/mdx/MdxParserImpl.kt、parser/mdx/MdxReader.kt
+- 新增：parser/mdd/MddIndex.kt、parser/mdd/MddResourceProviderImpl.kt、parser/mdd/MddPairing.kt
+- 修改：parser/DictionaryImporter.kt（完整实现）
+- 修改：data/repository/DictionaryRepository.kt、EntryDao（批量写入、事务）
+- 修改：ui/screens/dictionary/DictionaryScreen.kt（导入、状态、排序、删除确认）
+- 新增：ui/screens/dictionary/DictionaryViewModel.kt
+- 修改：data/local/entity/*（如需新增字段，必须升 DB version + Migration）
+
+实现要点：
+1) 仅支持未加密标准 MDX；加密/损坏提示“解析失败”，不影响其他词典。
+2) 解析 MDX 头部与词条：单词、英/美音标（如可提取）、翻译条目、例句、词性、
+   原始 HTML/CSS；无法可靠结构化的内容保留 rawHtml，供详情页展示。
+3) MDD 与 MDX 同名配对；支持 demo.mdd、demo.1.mdd… 多卷合并；资源按文件名索引。
+4) 导入在 IO 线程，显示解析状态（PENDING/PARSING/READY/FAILED）与进度；
+   大文件不得长期阻塞主线程。
+5) 删除词典：二次确认；级联删除 entries 与资源引用；不删除全局进度。
+6) 同名词典覆盖词库文件，但按单词文本保留全局进度。
+7) 词典排序用上移/下移按钮并持久化 priority。
+8) MDX 解析库选型需 GPL-3.0 兼容，或自行实现（见第 8 节待确认）。
+
+验收标准：
+- 真实 MDX + 同名 MDD 可导入、可列举词条、可读取资源。
+- 多 MDD 资源都能命中。
+- 损坏/加密词典显示“解析失败”，其他词典正常。
+- 删除词典后 entries 清空、进度保留；同名覆盖进度保留。
+- 导入期间主线程可交互。
+
+不要做：查词首页、模糊搜索、详情页渲染（第 4 层）。
+
+依赖：第 2 层。
+
+------------------------------------------------
+【第 4 层】查词、搜索历史与详情页
+------------------------------------------------
+目标：实现查词首页、搜索历史、模糊匹配、多词典结果与 WebView 详情。
+
+范围（需求）：
+- 三 查词首页 1–7；四.6；十一 详情页；十六.4、16。
+
+涉及文件：
+- 新增：domain/search/SearchUseCase.kt、domain/search/EditDistance.kt
+- 新增：data/search/SearchHistoryStore.kt（最多 150 条）
+- 修改：ui/screens/search/SearchScreen.kt、新增 SearchViewModel.kt
+- 修改：ui/screens/detail/DetailScreen.kt、新增 DetailViewModel.kt
+- 新增：ui/web/ArticleWebView.kt、ui/web/LocalResourceInterceptor.kt
+
+实现要点：
+1) 首页：Logo 居中、搜索框页面中部固定；历史最多 150 条，可单删/全清。
+2) 大小写不敏感；前缀匹配 + 包含匹配；编辑距离：长度 ≥15 ≤1，8–14 ≤2，<8 不做。
+3) 结果按词典 priority 排序；无结果显示“无”；默认展开前 3 本，其余折叠。
+4) 详情 WebView：禁用 JavaScript；禁用网络请求（shouldInterceptRequest 默认拒绝）；
+   仅本地与 MDD 资源可加载；外链图片/CSS 忽略；JSON 不额外限制。
+5) MDD 图片、音频通过本地拦截器映射到 provider；解析失败显示“解析失败”。
+6) 从查词进入详情：上下左右滑动均不生效（滑动逻辑在第 7 层接入时区分入口）。
+
+验收标准：十六.4、十六.16 中详情相关条款全部通过。
+
+不要做：学习卡片手势与学习逻辑（第 5–8 层）。
+
+依赖：第 3 层。
+
+------------------------------------------------
+【第 5 层】学习队列、智能筛选与每日目标
+------------------------------------------------
+目标：实现学习前置页数据、队列生成、筛选器、x/y、每日目标与结算、缓存恢复。
+
+范围（需求）：
+- 五.1–5.7；六 全部；三 学习 Tab 1–8；十六.6–10。
+
+涉及文件：
+- 修改：engine/StudyQueueEngine.kt、engine/SessionManager.kt
+- 新增：engine/SmartFilterEvaluator.kt、engine/DailyGoalEvaluator.kt
+- 修改：data/repository/ProgressRepository.kt、SessionRepository.kt
+- 修改：ui/screens/study/StudyScreen.kt、新增 StudyViewModel.kt
+- 新增：data/session/StudySessionCache.kt（队列与当前卡缓存）
+
+实现要点：
+1) 学习只能选一本词典；选择持久化；切换词典不改其他学习设置。
+2) 每日新学只统计：当前词典 + 全局从未有学习记录；不足目标不跨词典补足。
+3) 当天到期复习词全部进入复习队列；b = 每日新学目标 + 当天到期复习总数。
+4) a = 当日目标队列中已完成的不同单词数；不含“今日内容复习”和补充学习。
+5) 智能筛选 AND 叠加：剔除阿拉伯数字、长度区间、熟悉度区间（默认 0–13）、
+   前缀剔除（逗号分隔、大小写不敏感）；筛选后显示每本词典“剩余 X / 共 Y”；
+   y 随熟悉度动态更新，x（曾标记很熟悉的不同单词数）不减少。
+6) 每日目标完成判定：所有目标卡最后一次操作不是“不认识”，且当日重现队列为空。
+7) 00:00 未完成自动结算；无后台权限时前台到点或下次打开检查结算。
+8) 昨日已操作但未完成的目标卡，次日算复习、不占新学、优先处理；完全未操作仍算新学。
+9) 中断保存队列与当前卡；跨 00:00 缓存作废并结算。
+10) “今日内容复习”不改变目标计数；“再学一些”数量 N，可反复；
+    退出补充学习提示“今日多学了 X 个单词，真棒！”（X 为本次不同单词数，杀进程不提示）。
+11) 完成弹窗固定文案，仅一次；补充学习不弹；背屏模式静默（第 10 层接入）。
+
+验收标准：十六.6–10 全部通过。
+
+不要做：熟悉度状态转移（第 6 层）、卡片 UI（第 7 层）。
+
+依赖：第 2、3 层。
+
+------------------------------------------------
+【第 6 层】熟悉度、复习计划、撤回与快速学习核心
+------------------------------------------------
+目标：实现全部学习状态机与计时逻辑，UI 无关，配套单元测试。
+
+范围（需求）：
+- 七 “熟悉度与当日重现最终规则” 1–10；八 2–9；六.8–9、11–12；十六.12–14。
+
+涉及文件：
+- 修改：engine/FamiliarityEngine.kt、ReviewScheduler.kt、SessionManager.kt
+- 新增：engine/StudySessionController.kt（当前卡、操作、撤回、当日重现）
+- 新增：engine/QuickLearnController.kt（间隔、暂停、恢复）
+- 新增：engine/ShakeRecoveryPolicy.kt
+- 新增测试：app/src/test/java/.../FamiliarityRulesTest.kt 等
+
+实现要点：
+1) 严格执行 2.6 的熟悉度与复习区间表。
+2) 当日重现次数规则：首次认识 2/1；首次不认识 3；重现不认识 +3；
+   很熟悉取消；重现认识不变不追加。
+3) 撤回：最多撤回一个单词；回滚熟悉度、复习计划、该次操作产生的当日重现；
+   快速学习自动推进的卡也可撤回。
+4) 快速学习：每次等同右滑认识；推进时机 = 右滑动画 + 音效 + 自动发音结束后，
+   再等待设置间隔（500–3333ms）；目标达成自动停止并关闭开关；
+   按住屏幕暂停、松开继续；开关图标状态由 UI 层读取。
+5) 摇一摇：等同左滑撤回上一张；默认关闭快速学习需手动恢复；
+   可设置暂停 1–30 秒（默认 5）后自动继续；多次摇一摇重置计时不叠加。
+6) 状态机纯函数化，便于单元测试；时间与随机数通过参数注入。
+
+验收标准：
+- 十六.12、13、14 的规则全部有对应单元测试并通过。
+- 撤回后数据库中的熟悉度、nextReviewEpochDay、remainingToday 与操作前一致。
+
+不要做：传感器接入与 UI 动画（第 7/9 层）。
+
+依赖：第 2、5 层。
+
+------------------------------------------------
+【第 7 层】学习卡片竖屏 UI、手势与快捷按钮
+------------------------------------------------
+目标：完成竖屏卡片页的全部视觉、交互、手势、按钮顺序与动画。
+
+范围（需求）：
+- 七 竖屏布局 1–8、手势 1–7、底部快捷按钮自定义 1–5；
+- 八 2、5、9、10（视觉部分）；十二 横屏除外；十六.11、14、18。
+
+涉及文件：
+- 修改：ui/screens/card/CardScreen.kt、新增 CardViewModel.kt
+- 新增：ui/screens/card/CardGestureHandler.kt
+- 新增：ui/components/StudyQuickButtons.kt、WordCard.kt、FamiliarityBadge.kt
+- 新增：ui/components/SwipeAnimation.kt
+- 修改：ui/theme、res/drawable（新增图标占位）
+- 修改：engine 接口对接（只调用，不改规则）
+
+实现要点：
+1) 顶部搜索框显示 a/b；点击变空白进入搜索；搜索期间暂停快速学习；退出恢复。
+2) 标题居中、熟悉度小字；>13 显示绿色“已掌握”。
+3) 音标左英右美；仅音标文字本体可点击发音。
+4) 释义每行一条，最多 6 行；超出显示“下滑查看详情”；卡片内不滚动。
+5) 例句最多 2 行，超出省略；完整内容在详情页。
+6) 可点击区域仅：音标文字、顶部搜索框、底部快捷按钮。
+7) 底部四按钮默认：交换、发音、快速学习、不认识；仅图标，长按显示名称。
+8) 手势：右滑认识、左滑撤回、上滑很熟悉、下滑详情；角度可配置；
+   从卡片进详情后左右滑仍生效，上下不生效；从查词进详情全部不生效。
+9) 长按拖拽排序，仅四按钮，不可隐藏/改大小；竖屏/横屏分别保存；无恢复默认。
+10) 切换动画、右滑动画、快速学习自动推进动画。
+
+验收标准：十六.11、14、18 全部通过。
+
+不要做：横屏四栏（第 8 层）、真实音频播放（第 9 层）、背屏（第 10 层）。
+
+依赖：第 5、6 层。
+
+------------------------------------------------
+【第 8 层】横屏四栏布局与按钮顺序
+------------------------------------------------
+目标：完成横屏专用四栏布局与搜索层交互。
+
+范围（需求）：
+- 十二 全部；七 按钮自定义横屏部分；十六.17、18。
+
+涉及文件：
+- 新增：ui/screens/card/CardScreenLandscape.kt
+- 新增：ui/components/VerticalSearchBox.kt、SearchResultOverlay.kt
+- 修改：ui/screens/card/CardScreen.kt（按方向分发）
+- 修改：ui/screens/detail/DetailScreen.kt（常驻左栏复用）
+
+实现要点：
+1) 最左竖向搜索框，显示 a/b；点击变空白；退出恢复 a/b。
+2) 中左常驻完整 MDX 详情（WebView），规则同详情页。
+3) 中右卡片：删除顶部搜索框与例句；保留熟悉度、单词、音标、释义最多 6 行。
+4) 最右竖排按钮默认：不认识、快速学习、发音、交换；可自定义顺序。
+5) 取消下滑进详情；左右滑生效，上下滑不生效。
+6) 搜索层只覆盖“最左搜索框 + 中左详情区”；点外部或返回键关闭；搜索期间暂停快速学习。
+
+验收标准：十六.17、18 全部通过。
+
+不要做：新功能。
+
+依赖：第 7 层。
+
+------------------------------------------------
+【第 9 层】发音、音效与振动
+------------------------------------------------
+目标：完成普通模式发音体系、滑动音效与振动反馈。
+
+范围（需求）：
+- 十 全部；五.7–9；七.6；九.7 中英文音频部分；十六.15。
+
+涉及文件：
+- 新增：audio/AudioRepository.kt（优先级与回退）
+- 新增：audio/MddAudioPlayer.kt、audio/SoundEffectPlayer.kt
+- 新增：feedback/VibrationFeedback.kt
+- 修改：ui/components/StudyQuickButtons.kt、音标点击
+- 修改：SettingsRepository（音效 URI、口音、开关）
+
+实现要点：
+1) 普通模式绝不调用系统 TTS。
+2) 左音标：当前词典英式音频优先，缺失回退全局英式库；右音标同理美式。
+3) 底部发音按钮：只用全局发音库，口音按设置。
+4) 无音频：静音，不提示、不发音。
+5) 自动发音：每张卡切换时一次，可关；口音可设。
+6) 滑动音效：独立开关默认开；内置若干 + SAF 导入单个 mp3/ogg/wav（持久 URI）。
+7) 振动：开关默认开，操作时触发；使用 VIBRATE 权限。
+8) 播放器需正确释放，避免 WebView/Activity 泄漏。
+
+验收标准：十六.15 全部通过；断网状态可用。
+
+不要做：背屏 TTS（第 10 层）。
+
+依赖：第 3、7 层。
+
+------------------------------------------------
+【第 10 层】背屏学习模式
+------------------------------------------------
+目标：实现锁屏黑屏学习、前台服务、系统 TTS、音量键与退出逻辑。
+
+范围（需求）：
+- 九 全部；十五 相关权限；十六.22、23。
+
+涉及文件：
+- 新增：service/BackScreenStudyService.kt（前台服务 + 通知渠道）
+- 新增：ui/screens/backscreen/BackScreenController.kt
+- 新增：audio/SystemTtsSpeaker.kt
+- 新增：system/KeyguardWatcher.kt、system/VolumeKeyHandler.kt
+- 修改：AndroidManifest.xml（权限与 Service 声明）
+- 修改：MainActivity（锁屏检测入口）
+
+实现要点：
+1) 不设总开关；仅当应用处于前台时锁屏自动进入；其他场景不进入。
+2) 锁屏黑屏、无任何内容；不识别滑动/点击。
+3) 摇一摇沿用普通模式规则；音量下键仅在快速学习开启时标记“不认识”。
+4) 快速学习沿用普通模式开关；关闭时完全静默、不推进、音量键无效。
+5) 每张卡中英文各自动读一次：英文用 MDD（优先级同普通模式），
+   中文用系统 TTS 读第一个中文翻译；默认英文先，顺序可设置。
+6) 无英文音频静音；无中文 TTS/语音包静音，不提示。
+7) 允许通知、前台服务、锁屏显示；应用本身仍无 INTERNET。
+8) 目标完成静默停止；解锁立即退出、停止 TTS 与前台服务。
+9) 00:00 结算、缓存恢复沿用第 5 层。
+10) 通知栏显示运行通知。
+
+验收标准：十六.22、23 全部通过。
+
+风险：锁屏界面监听音量键在不同厂商 ROM 上差异大（见第 8 节）。
+
+不要做：改变普通模式权限与发音规则。
+
+依赖：第 6、7、9 层。
+
+------------------------------------------------
+【第 11 层】备份与合并导入
+------------------------------------------------
+目标：HTML 内嵌 JSON 的导出与合并导入。
+
+范围（需求）：
+- 十三 全部；三 词典 Tab 5；十六.19。
+
+涉及文件：
+- 修改：backup/BackupManager.kt
+- 新增：backup/BackupHtmlCodec.kt、backup/ProgressMerger.kt
+- 修改：ui/screens/dictionary/DictionaryScreen.kt（备份/导入入口）
+- 修改：data/repository/ProgressRepository.kt（批量合并事务）
+
+实现要点：
+1) 导出为 HTML，内嵌 JSON 数据块（固定标记，便于解析）；从某词典发起时只导出该词典词条涉及的全局进度。
+2) 导入执行合并，不覆盖；学习设置不导入。
+3) 合并规则：熟悉度取较大值；nextReviewEpochDay 按较大熟悉度重新计算（不取较晚日期）；
+   每日统计取并集不累加；everMarkedVeryFamiliar 取或。
+4) 同名匹配按单词文本，大小写处理与全局搜索一致。
+5) 导入导出走 SAF，失败给出明确错误，不破坏现有数据。
+
+验收标准：十六.19 全部通过；导出→导入往返数据一致；合并幂等。
+
+不要做：云同步、账号（禁止）。
+
+依赖：第 2、5、6 层。
+
+------------------------------------------------
+【第 12 层】外观、图标、性能与全量验收
+------------------------------------------------
+目标：完成视觉规范、图标体系、性能优化与最终验收。
+
+范围（需求）：
+- 十四 全部；一.8；十六 全部；GPL 合规检查。
+
+涉及文件：
+- 修改：ui/theme/*（自定义底色、图片背景、遮罩、亮暗）
+- 新增/替换：res/drawable 图标集（Material Symbols 风格，24dp/2dp 圆角端点）
+- 修改：ui/navigation/BottomTabs.kt（正式 Tab 图标）
+- 修改：app/build.gradle.kts（资源裁剪、混淆、打包）
+- 新增：docs/验收记录.md（可选）或在本文件第 7 节记录
+
+实现要点：
+1) Material Design 3：色彩、网格、圆角、阴影、动效；简约现代。
+2) 自定义底色、图片背景与可读性遮罩；亮/暗跟随系统。
+3) Tab 图标 + 文字；快捷按钮仅图标；补齐需求 14.9 的全部常用图标。
+4) 卡片切换与右滑动画完整；危险操作使用警示色但形状统一。
+5) 性能：APK < 150MB；内存峰值 < 200MB；大图按需解码；WebView 生命周期管理；
+   启动、导入、查词、队列生成不长期阻塞。
+6) 权限终检：普通模式仅存储 + 振动；无 INTERNET；背屏权限仅在对应功能使用。
+7) 逐条勾选十六 1–23；记录证据（截图/命令输出）。
+8) 第三方库许可证与 GPL-3.0 兼容性检查。
+
+验收标准：十六 1–23 全部通过。
+
+不要做：新功能。
+
+依赖：第 2–11 层全部完成。
+
+================================================
+5. 跨层契约（不要破坏）
+================================================
+
+5.1 数据库
+- 表：dictionaries、entries、word_progress、daily_sessions、settings。
+- 任何字段/索引变更：升 version + 提供 Migration；禁止 release 使用 destructive migration。
+- entries 通过 dictionaryId 外键级联删除；word_progress 永不随词典删除。
+
+5.2 仓库
+- UI/引擎只通过 Repository 访问数据；不得直接持有 DAO。
+- 第 2 层提供 AppContainer 单例；后续层从容器取依赖。
+
+5.3 解析
+- MdxParser：readHeader / forEachEntry / readArticle。
+- MddResourceProvider：listFiles / open。
+- 解析失败必须抛出可识别异常或返回 Failure，由导入器转为“解析失败”状态。
+
+5.4 学习引擎
+- 输入：当前词典、单词、操作、时间；输出：新的进度、队列、完成状态。
+- UI 不直接计算熟悉度与复习日期。
+- 所有规则必须可纯 JVM 单元测试（不依赖 Android）。
+
+5.5 备份
+- HTML 内嵌 JSON 的标记在第 11 层固定；导入需容忍未知字段。
+- 合并逻辑幂等：同一备份重复导入结果一致。
+
+5.6 线程
+- 解析、导入、队列、结算在 Dispatchers.IO/Default；UI 状态通过 StateFlow。
+- 大资源读取使用流式/分块，不把整个 MDD 读入内存。
+
+================================================
+6. 构建与验证
+================================================
+
+6.1 环境
+- JDK 17；Android SDK Platform 34；Build Tools 34。
+- Android Studio 打开仓库后先 Gradle Sync。
+
+6.2 命令
+- 编译：./gradlew :app:assembleDebug
+- 单元测试：./gradlew :app:testDebugUnitTest
+- 静态检查权限：aapt dump permissions app/build/outputs/apk/debug/app-debug.apk
+  期望不出现 android.permission.INTERNET。
+- APK 体积：ls -lh app/build/outputs/apk/debug/app-debug.apk（最终以 release 为准）。
+
+6.3 手动回归重点
+- 断网下完成导入、查词、学习、发音（MDD）、备份全流程。
+- 杀进程恢复学习队列；跨 00:00 结算。
+- 多 MDD、缺失音频、解析失败词典隔离。
+
+================================================
+7. 变更记录
+================================================
+
+2026-12-13  第 1 层  完成工程框架：
+- 建立 Gradle/Compose/Room 工程结构与三 Tab 导航骨架。
+- 定义 5 张 Room 表、DAO、仓库、解析/引擎/备份接口。
+- 添加 GPL-3.0 LICENSE、README、本分层清单。
+- 验证：JDK 17 + Android SDK 34 下 :app:assembleDebug 成功；debug APK 约 24MB；
+  aapt2 权限检查确认无 INTERNET，仅存储(maxSdk 29)与振动。
+
+================================================
+8. 待确认问题
+================================================
+
+8.1 Application ID：需求为 worlwindow；Android 要求至少两段，当前暂定 worlwindow.app。
+    确认后需全局替换 namespace/applicationId/包目录。
+8.2 MDX 解析实现方式：自行实现标准未加密 MDX，或引入 GPL-3.0 兼容第三方库。
+    需在第 3 层开始前定稿，并记录许可证。
+8.3 背屏模式音量键：锁屏界面监听音量键受厂商 ROM 限制，需确定实现方案
+    （MediaSession / 前台服务按键分发 / 厂商适配），并准备降级策略。
+8.4 中文 TTS 可用性差异：无语音包时静音；是否需要在设置中提供“测试发音”入口（需求未要求）。
+8.5 滑动音效内置资源：需确认可商用/可随 GPL 分发的音效素材来源。
+8.6 图片背景与自定义底色的具体交互（入口在词典 Tab 与学习 Tab 指向同一设置）由第 12 层细化。
