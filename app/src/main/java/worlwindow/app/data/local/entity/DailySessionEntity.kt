@@ -17,9 +17,13 @@ data class DailySessionEntity(
     val completedCount: Int = 0,
     /** 补充学习数量。 */
     val extraCount: Int = 0,
+    /** 当日目标词队列（wordKey 列表的 JSON），用于杀进程恢复与结算判定。 */
+    val targetWordsJson: String = "[]",
     /** 当日操作记录 JSON，用于撤回与结算。 */
     val operationsJson: String = "[]",
     val sourceDictionaryId: String? = null,
     val settled: Boolean = false,
+    /** 每日目标完成弹窗当日是否已展示（每天只弹一次）。 */
+    val completionPopupShown: Boolean = false,
     val updatedAt: Long = 0,
 )
