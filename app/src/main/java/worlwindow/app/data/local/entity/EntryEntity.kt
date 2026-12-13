@@ -38,6 +38,7 @@ data class EntryEntity(
     val definitionsJson: String = "[]",
     /** JSON: List<String>。 */
     val examplesJson: String = "[]",
+    val partOfSpeech: String? = null,
     /** MDX 原始 HTML/CSS 片段。 */
     val rawHtml: String = "",
     /** MDX 记录定位信息，按需读取原文。 */

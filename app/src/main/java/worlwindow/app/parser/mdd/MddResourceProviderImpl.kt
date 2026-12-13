@@ -1,0 +1,77 @@
+package worlwindow.app.parser.mdd
+
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.parser.mdx.MdxParseException
+import worlwindow.app.parser.mdx.openMdictInput
+import worlwindow.app.parser.mdx.withMdictChannel
+import java.io.FilterInputStream
+import java.io.InputStream
+
+/** 单个 MDD 的按需资源读取器。 */
+class MddResourceProviderImpl(
+    context: Context,
+    private val uri: Uri,
+) : MddResourceProvider {
+    private val appContext = context.applicationContext
+    private val indexMutex = Mutex()
+    @Volatile
+    private var cachedIndex: MddIndex? = null
+
+    override suspend fun listFiles(): List<String> = requireIndex().listFiles()
+
+    override suspend fun open(name: String): InputStream? {
+        val index = requireIndex()
+        if (index.find(name) == null) return null
+        return withContext(Dispatchers.IO) {
+            val input = openMdictInput(appContext, uri)
+            try {
+                val resource = index.open(input.channel, name) ?: throw MdxParseException()
+                object : FilterInputStream(resource) {
+                    override fun close() {
+                        runCatching { super.close() }
+                        input.close()
+                    }
+                }
+            } catch (error: Exception) {
+                runCatching { input.close() }
+                throw error
+            }
+        }
+    }
+
+    private suspend fun requireIndex(): MddIndex = withContext(Dispatchers.IO) {
+        cachedIndex ?: indexMutex.withLock {
+            cachedIndex ?: withMdictChannel(appContext, uri) { channel ->
+                MddIndex.read(channel)
+            }.also { cachedIndex = it }
+        }
+    }
+}
+
+/** 按 base MDD、.1.mdd、.2.mdd… 的顺序合并查找，所有分卷均可命中。 */
+class CompositeMddResourceProvider(
+    private val providers: List<MddResourceProvider>,
+) : MddResourceProvider {
+    override suspend fun listFiles(): List<String> {
+        val result = LinkedHashMap<String, String>()
+        providers.forEach { provider ->
+            provider.listFiles().forEach { name ->
+                result.putIfAbsent(MddIndex.normalizeName(name), name)
+            }
+        }
+        return result.values.toList()
+    }
+
+    override suspend fun open(name: String): InputStream? {
+        providers.forEach { provider ->
+            provider.open(name)?.let { return it }
+        }
+        return null
+    }
+}

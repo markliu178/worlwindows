@@ -1,6 +1,7 @@
 package worlwindow.app.ui.common
 
 import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,5 +70,42 @@ fun rememberDocumentPicker(
 
     return {
         launcher.launch(storageAccess.createOpenDocumentIntent(mimeTypes))
+    }
+}
+
+/** 多选 SAF 文件，用于一次选择同一 MDX 的多个 MDD 分卷。 */
+@Composable
+fun rememberMultipleDocumentsPicker(
+    mimeTypes: Array<String> = StorageAccess.DEFAULT_MIME_TYPES,
+    onPicked: (List<Uri>) -> Unit,
+): () -> Unit {
+    val context = LocalContext.current
+    val storageAccess = remember(context) { StorageAccess(context.applicationContext) }
+    val currentOnPicked by rememberUpdatedState(onPicked)
+
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) {
+            currentOnPicked(emptyList())
+            return@rememberLauncherForActivityResult
+        }
+        val data = result.data
+        val uris = buildList {
+            data?.clipData?.let { clipData ->
+                repeat(clipData.itemCount) { index -> add(clipData.getItemAt(index).uri) }
+            }
+            data?.data?.let(::add)
+        }.distinct()
+        uris.forEach { uri -> storageAccess.persistPermission(uri, data?.flags ?: 0) }
+        currentOnPicked(uris)
+    }
+
+    return {
+        launcher.launch(
+            storageAccess.createOpenDocumentIntent(mimeTypes).apply {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            },
+        )
     }
 }

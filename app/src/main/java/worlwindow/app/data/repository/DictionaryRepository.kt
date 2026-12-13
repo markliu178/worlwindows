@@ -1,21 +1,48 @@
 package worlwindow.app.data.repository
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import worlwindow.app.data.local.dao.DictionaryDao
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import worlwindow.app.data.local.AppDatabase
 import worlwindow.app.data.local.entity.DictionaryEntity
+import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
+import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.model.toSummary
 
-/**
- * 词典仓库。
- *
- * 第 1 层：基础 CRUD。
- * 第 3 层：SAF 导入、MDX/MDD 配对、解析状态机、优先级重排、删除级联。
- */
+/** 词典与词条的唯一数据入口；全局单词进度不在此处修改。 */
 class DictionaryRepository(
-    private val dictionaryDao: DictionaryDao,
+    private val database: AppDatabase,
 ) {
+    private val dictionaryDao = database.dictionaryDao()
+    private val entryDao = database.entryDao()
+    private val importMutex = Mutex()
+
+    /** 启动恢复与新导入互斥，避免恢复任务误清理正在写入的词典。 */
+    suspend fun <T> runExclusiveImport(block: suspend () -> T): T = importMutex.withLock { block() }
+
+    /** 进程被杀不会执行 catch；下次启动把遗留中间态与部分词条原子清理。 */
+    suspend fun recoverInterruptedImports(): Unit = importMutex.withLock {
+        database.withTransaction {
+            dictionaryDao.getAll()
+                .filter {
+                    it.parseStatus == ParseStatus.PENDING.name ||
+                        it.parseStatus == ParseStatus.PARSING.name
+                }
+                .forEach { dictionary ->
+                    entryDao.deleteByDictionary(dictionary.id)
+                    dictionaryDao.updateParseStatus(
+                        dictionary.id,
+                        ParseStatus.FAILED.name,
+                        0,
+                        System.currentTimeMillis(),
+                    )
+                }
+        }
+    }
+
     fun observeDictionaries(): Flow<List<DictionarySummary>> =
         dictionaryDao.observeAll().map { list -> list.map { it.toSummary() } }
 
@@ -23,12 +50,56 @@ class DictionaryRepository(
 
     suspend fun findById(id: String): DictionaryEntity? = dictionaryDao.findById(id)
 
+    suspend fun findByName(name: String): DictionaryEntity? = dictionaryDao.findByName(name)
+
     suspend fun upsert(dictionary: DictionaryEntity) = dictionaryDao.upsert(dictionary)
 
-    suspend fun deleteById(id: String) = dictionaryDao.deleteById(id)
+    /** 开始覆盖导入：状态与旧词条清理原子完成，绝不触碰 word_progress。 */
+    suspend fun beginImport(dictionary: DictionaryEntity) = database.withTransaction {
+        dictionaryDao.upsert(dictionary)
+        entryDao.deleteByDictionary(dictionary.id)
+    }
 
-    suspend fun updatePriority(id: String, priority: Int, updatedAt: Long) =
-        dictionaryDao.updatePriority(id, priority, updatedAt)
+    suspend fun appendEntries(entries: List<EntryEntity>) {
+        if (entries.isEmpty()) return
+        database.withTransaction { entryDao.insertAll(entries) }
+    }
 
-    // TODO(L3): 导入 MDX/MDD（同名配对、多 MDD 合并、失败隔离）。
+    suspend fun markReady(id: String, entryCount: Long, updatedAt: Long) {
+        dictionaryDao.updateParseStatus(id, ParseStatus.READY.name, entryCount, updatedAt)
+    }
+
+    /** 清除失败导入的部分词条，失败状态与清理在同一事务落库。 */
+    suspend fun markFailed(id: String, updatedAt: Long) = database.withTransaction {
+        entryDao.deleteByDictionary(id)
+        dictionaryDao.updateParseStatus(id, ParseStatus.FAILED.name, 0, updatedAt)
+    }
+
+    /** entries 依赖外键级联删除；word_progress 无此外键，因此完整保留。 */
+    suspend fun deleteById(id: String): DictionaryEntity? = database.withTransaction {
+        val dictionary = dictionaryDao.findById(id)
+        if (dictionary != null) dictionaryDao.deleteById(id)
+        dictionary
+    }
+
+    suspend fun getEntries(
+        dictionaryId: String,
+        limit: Int = 100,
+        offset: Int = 0,
+    ): List<EntryEntity> = entryDao.getByDictionary(dictionaryId, limit, offset)
+
+    suspend fun move(id: String, moveUp: Boolean, updatedAt: Long): Boolean =
+        database.withTransaction {
+            val ordered = dictionaryDao.getAll().toMutableList()
+            val from = ordered.indexOfFirst { it.id == id }
+            val to = if (moveUp) from - 1 else from + 1
+            if (from < 0 || to !in ordered.indices) return@withTransaction false
+            ordered.add(to, ordered.removeAt(from))
+            dictionaryDao.updateAll(
+                ordered.mapIndexed { index, dictionary ->
+                    dictionary.copy(priority = index, updatedAt = updatedAt)
+                },
+            )
+            true
+        }
 }

@@ -28,6 +28,16 @@ interface EntryDao {
         limit: Int,
     ): List<EntryEntity>
 
+    @Query(
+        "SELECT * FROM entries WHERE dictionaryId = :dictionaryId " +
+            "ORDER BY id LIMIT :limit OFFSET :offset",
+    )
+    suspend fun getByDictionary(
+        dictionaryId: String,
+        limit: Int = 100,
+        offset: Int = 0,
+    ): List<EntryEntity>
+
     @Insert
     suspend fun insertAll(entries: List<EntryEntity>)
 

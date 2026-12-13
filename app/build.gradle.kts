@@ -80,6 +80,8 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // Apache-2.0，与 GPL-3.0 兼容；用于标准 MDict LZO1X 区块解压。
+    implementation("org.anarres.lzo:lzo-core:1.0.6")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")

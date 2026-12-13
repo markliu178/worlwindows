@@ -18,6 +18,7 @@ data class MdxEntry(
     val phoneticUs: String? = null,
     val definitions: List<String> = emptyList(),
     val examples: List<String> = emptyList(),
+    val partOfSpeech: String? = null,
     val rawHtml: String = "",
     /** 原文定位信息，供详情页按需读取。 */
     val articleOffset: Long = 0,

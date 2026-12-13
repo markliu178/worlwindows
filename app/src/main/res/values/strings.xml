@@ -13,7 +13,7 @@
     <string name="study_placeholder">学习前置页（第 7 层实现）</string>
 
     <string name="dictionary_title">词典</string>
-    <string name="dictionary_placeholder">词典列表与导入（第 3 层实现）</string>
+    <string name="dictionary_placeholder">支持标准未加密 MDX；选择 MDX 后可多选同名 MDD 或数字分卷，取消 MDD 选择则仅导入 MDX。</string>
 
     <string name="card_placeholder">卡片学习页（第 7 层实现）</string>
     <string name="detail_placeholder">详情页（第 4 层实现）</string>

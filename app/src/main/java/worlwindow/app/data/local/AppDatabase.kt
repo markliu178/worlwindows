@@ -5,6 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import worlwindow.app.data.local.dao.DailySessionDao
 import worlwindow.app.data.local.dao.DictionaryDao
 import worlwindow.app.data.local.dao.EntryDao
@@ -21,6 +22,7 @@ import worlwindow.app.data.local.entity.SettingEntity
  *
  * 第 1 层：version = 1 的完整 schema 骨架。
  * 第 2 层：去掉 destructive migration；字段变更必须升 version 并登记 Migration。
+ * 第 3 层：version = 2，新增词条词性字段并提供 1→2 迁移。
  */
 @Database(
     entities = [
@@ -30,7 +32,7 @@ import worlwindow.app.data.local.entity.SettingEntity
         DailySessionEntity::class,
         SettingEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -44,12 +46,14 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         private const val DB_NAME = "worlwindow.db"
 
-        /**
-         * 全部数据库迁移。当前 version = 1，无历史迁移。
-         * 后续层任何字段或索引变更都必须：升 version + 在此登记 Migration。
-         * 禁止使用 fallbackToDestructiveMigration（跨层契约 5.1）。
-         */
-        private val MIGRATIONS: Array<Migration> = emptyArray()
+        /** 第 3 层新增词条词性字段，保留全部已有数据。 */
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE entries ADD COLUMN partOfSpeech TEXT")
+            }
+        }
+
+        private val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
 
         @Volatile
         private var instance: AppDatabase? = null

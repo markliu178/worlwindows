@@ -1,0 +1,114 @@
+package worlwindow.app.parser.mdx
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import worlwindow.app.parser.fixture.MdictFixture
+import java.nio.charset.StandardCharsets
+
+class MdxReaderTest {
+    private val reader = MdxReader()
+
+    @Test
+    fun `解析标准 2_0 zlib 词条与展示字段`() {
+        val appleHtml = """
+            <style>.definition { color: red; }</style><div>Apple</div>
+            <div class="phonetic">英 [ˈæpəl] 美 [ˈæpəl]</div>
+            <span class="pos">n.</span><div class="definition">苹果</div>
+            <div class="example">I eat an apple.</div>
+        """.trimIndent()
+        val bytes = MdictFixture.createMdx(
+            entries = listOf(
+                "Apple" to appleHtml,
+                "example" to "<div>Example</div><div class=\"definition\">示例</div>",
+            ),
+            entriesPerKeyBlock = 1,
+            recordChunkSize = 7,
+        )
+
+        MdictFixture.withChannel(bytes) { channel ->
+            val header = reader.readHeader(channel)
+            val entries = reader.readEntries(channel).toList()
+            assertEquals("GoldenDict layout fixture", header.title)
+            assertEquals(2, header.entryCount)
+            assertEquals(listOf("Apple", "example"), entries.map { it.word })
+            assertEquals("ˈæpəl", entries[0].phoneticUk)
+            assertEquals("ˈæpəl", entries[0].phoneticUs)
+            assertEquals(listOf("苹果"), entries[0].definitions)
+            assertEquals(listOf("I eat an apple."), entries[0].examples)
+            assertEquals("n.", entries[0].partOfSpeech)
+            assertTrue(entries[0].rawHtml.contains("<style>"))
+            assertEquals(
+                appleHtml,
+                reader.readArticle(channel, entries[0].articleOffset, entries[0].articleLength),
+            )
+            assertNull(entries[1].phoneticUk)
+        }
+    }
+
+    @Test
+    fun `解析 1_2 无压缩 UTF8 词典`() {
+        val bytes = MdictFixture.createMdx(
+            entries = listOf("one" to "<div class=\"definition\">一</div>"),
+            version = 1.2,
+            charset = StandardCharsets.UTF_8,
+            compression = 0,
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            val entries = reader.readEntries(channel).toList()
+            assertEquals("one", entries.single().word)
+            assertEquals(listOf("一"), entries.single().definitions)
+        }
+    }
+
+    @Test
+    fun `解析 LZO1X 压缩块`() {
+        val bytes = MdictFixture.createMdx(
+            entries = listOf(
+                "alpha" to "<div class=\"definition\">阿尔法</div>",
+                "beta" to "<div class=\"definition\">贝塔</div>",
+            ),
+            compression = 1,
+            recordChunkSize = 5,
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            assertEquals(listOf("alpha", "beta"), reader.readEntries(channel).map { it.word }.toList())
+        }
+    }
+
+    @Test
+    fun `解析多行头部 StyleSheet 并展开词条样式`() {
+        val bytes = MdictFixture.createMdx(
+            entries = listOf("word" to "`1`n."),
+            styleSheet = "1\r\n<span class=\"pos\">\r\n</span>",
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            val entry = reader.readEntries(channel).single()
+            assertEquals("<span class=\"pos\">n.</span>", entry.rawHtml)
+            assertEquals("n.", entry.partOfSpeech)
+        }
+    }
+
+    @Test
+    fun `拒绝加密词典`() {
+        val bytes = MdictFixture.createMdx(listOf("word" to "释义"), encrypted = 2)
+        MdictFixture.withChannel(bytes) { channel ->
+            assertThrows(MdxParseException::class.java) { reader.readHeader(channel) }
+        }
+    }
+
+    @Test
+    fun `损坏块校验失败且不影响其他文件`() {
+        val valid = MdictFixture.createMdx(listOf("word" to "释义"))
+        val corrupted = valid.copyOf()
+        corrupted[corrupted.lastIndex] = (corrupted.last().toInt() xor 0x7f).toByte()
+        MdictFixture.withChannel(corrupted) { channel ->
+            assertThrows(MdxParseException::class.java) { reader.readEntries(channel).toList() }
+        }
+        MdictFixture.withChannel(valid) { channel ->
+            assertEquals("word", reader.readEntries(channel).single().word)
+        }
+    }
+}
