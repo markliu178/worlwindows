@@ -5,6 +5,13 @@ import androidx.room.Insert
 import androidx.room.Query
 import worlwindow.app.data.local.entity.EntryEntity
 
+/** 词条简短投影，供编辑距离模糊匹配时逐页扫描，避免加载完整 HTML。 */
+data class EntryWordRow(
+    val id: Long,
+    val word: String,
+    val wordFolded: String,
+)
+
 @Dao
 interface EntryDao {
 
@@ -18,15 +25,33 @@ interface EntryDao {
         limit: Int = 20,
     ): List<EntryEntity>
 
+    /** 前缀或包含匹配；[pattern] 由数据层转义并附加 %。 */
     @Query(
         "SELECT * FROM entries WHERE dictionaryId = :dictionaryId " +
-            "AND wordFolded LIKE :prefix || '%' ORDER BY wordFolded LIMIT :limit",
+            "AND wordFolded LIKE :pattern ESCAPE '\\' " +
+            "ORDER BY LENGTH(wordFolded), wordFolded, id LIMIT :limit",
     )
-    suspend fun findPrefix(
+    suspend fun findLike(
         dictionaryId: String,
-        prefix: String,
+        pattern: String,
         limit: Int,
     ): List<EntryEntity>
+
+    @Query(
+        "SELECT id, word, wordFolded FROM entries WHERE dictionaryId = :dictionaryId " +
+            "ORDER BY id LIMIT :limit OFFSET :offset",
+    )
+    suspend fun getWordPage(
+        dictionaryId: String,
+        limit: Int,
+        offset: Int,
+    ): List<EntryWordRow>
+
+    @Query(
+        "SELECT * FROM entries WHERE id IN (:ids) " +
+            "ORDER BY LENGTH(wordFolded), wordFolded, id",
+    )
+    suspend fun getByIds(ids: List<Long>): List<EntryEntity>
 
     @Query(
         "SELECT * FROM entries WHERE dictionaryId = :dictionaryId " +

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import worlwindow.app.data.local.AppDatabase
+import worlwindow.app.data.local.dao.EntryWordRow
 import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
@@ -88,6 +89,43 @@ class DictionaryRepository(
         offset: Int = 0,
     ): List<EntryEntity> = entryDao.getByDictionary(dictionaryId, limit, offset)
 
+    // ------------------------------------------------------------ 查词（第 4 层）
+
+    suspend fun findExactEntries(
+        dictionaryId: String,
+        wordFolded: String,
+        limit: Int = 20,
+    ): List<EntryEntity> = entryDao.findExact(dictionaryId, wordFolded, limit)
+
+    suspend fun findPrefixEntries(
+        dictionaryId: String,
+        foldedPrefix: String,
+        limit: Int,
+    ): List<EntryEntity> = entryDao.findLike(
+        dictionaryId,
+        escapeLike(foldedPrefix) + "%",
+        limit,
+    )
+
+    suspend fun findContainsEntries(
+        dictionaryId: String,
+        foldedQuery: String,
+        limit: Int,
+    ): List<EntryEntity> = entryDao.findLike(
+        dictionaryId,
+        "%" + escapeLike(foldedQuery) + "%",
+        limit,
+    )
+
+    suspend fun getWordPage(
+        dictionaryId: String,
+        limit: Int,
+        offset: Int,
+    ): List<EntryWordRow> = entryDao.getWordPage(dictionaryId, limit, offset)
+
+    suspend fun getEntriesByIds(ids: List<Long>): List<EntryEntity> =
+        if (ids.isEmpty()) emptyList() else entryDao.getByIds(ids)
+
     suspend fun move(id: String, moveUp: Boolean, updatedAt: Long): Boolean =
         database.withTransaction {
             val ordered = dictionaryDao.getAll().toMutableList()
@@ -102,4 +140,10 @@ class DictionaryRepository(
             )
             true
         }
+
+    /** LIKE 通配符转义，避免用户输入 % 或 _ 被当作通配符。 */
+    private fun escapeLike(value: String): String = value
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
 }

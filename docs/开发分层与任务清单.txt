@@ -31,7 +31,7 @@
 [x] 第 1 层  工程框架（Gradle/主题/导航/Room/接口骨架）        已完成
 [x] 第 2 层  数据与设置基础设施（SAF、类型化设置、依赖装配）      已完成
 [x] 第 3 层  MDX/MDD 解析与词典导入                             已完成
-[ ] 第 4 层  查词、搜索历史与详情页                              未开始
+[x] 第 4 层  查词、搜索历史与详情页                              已完成
 [ ] 第 5 层  学习队列、筛选器与每日目标                          未开始
 [ ] 第 6 层  熟悉度、复习计划、撤回、快速学习核心                 未开始
 [ ] 第 7 层  学习卡片竖屏 UI、手势与快捷按钮                      未开始
@@ -662,6 +662,33 @@ Kotlin 源码：
   maxSdk 29，VIBRATE 不变。
 - 验证：:app:testDebugUnitTest 通过，共 6 项 MDX 与 3 项 MDD 测试。
 - 验证边界：使用生成的标准格式 fixture 完成 JVM 验证；未做真机及真实用户词典手测。
+
+2026-12-13  第 4 层  完成查词、搜索历史与详情页：
+- 新增 domain/search/EditDistance.kt：长度阈值（≥15 允许 1、8–14 允许 2、<8 不启用）
+  与带提前结束的有上限 Levenshtein。
+- 新增 domain/search/SearchUseCase.kt：精确 → 前缀 → 包含 → 编辑距离兜底；
+  仅查询 READY 词典，按 priority 分组排序；模糊匹配逐页读取 id/word 投影，
+  扫描总量设 20 万行上限，避免超大词典阻塞。
+- 新增 data/search/SearchHistoryStore.kt：独立 DataStore，最多 150 条、
+  大小写不敏感去重、单条删除与一键全清，不写入学习设置、不参与备份。
+- 修改 EntryDao / DictionaryRepository：新增 LIKE 转义查询、词条投影分页、
+  按 id 批量读取；UI 仍只经仓库访问数据。
+- 修改 AppContainer：装配 searchHistoryStore、searchUseCase 与
+  createMddResourceProvider（同名多卷 MDD 合并）。
+- 新增 ui/screens/search/SearchViewModel.kt 并重写 SearchScreen：
+  Logo 居中、搜索框页面中部固定；历史列表可单删/全清；
+  结果按词典分组、默认展开前 3 本、无结果显示“无”。
+- 新增 ui/screens/detail/DetailViewModel.kt 并重写 DetailScreen：
+  顶部返回 + 当前词典名；多词典命中可切换；加载/无结果/“解析失败”状态。
+- 新增 ui/web/ArticleWebView.kt、ui/web/LocalResourceInterceptor.kt：
+  WebView 禁 JavaScript、禁网络；只允许 MDD 资源与页内锚点，
+  外链与跨词条链接拒绝；相对资源以 file:///android_asset/ 为基准统一走 MDD。
+- 修改 Routes / WorlWindowNavHost：详情路由增加可选 dictionaryId，
+  查词结果可直接进入对应词典的详情。
+- 新增 app/src/test/.../EditDistanceTest.kt 覆盖长度阈值与编辑距离边界。
+- 验证：JDK 17 + Android SDK 34 下 :app:testDebugUnitTest 通过（15 个测试）、
+  :app:assembleDebug 成功（debug APK 约 25MB）；aapt 权限检查仍仅
+  READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
 
 ================================================
 8. 待确认问题

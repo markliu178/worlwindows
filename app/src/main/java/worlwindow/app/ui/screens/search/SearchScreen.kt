@@ -1,85 +1,320 @@
 package worlwindow.app.ui.screens.search
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import worlwindow.app.R
+import worlwindow.app.domain.search.SearchEntry
+import worlwindow.app.domain.search.SearchResultGroup
 
 /**
- * 查词首页。
+ * 查词首页（需求 三.1–三.6）。
  *
- * 第 1 层：Logo + 固定搜索框的布局骨架。
- * 第 4 层：搜索历史（150 条）、大小写不敏感、模糊匹配、结果排序与折叠。
+ * Logo 居中、搜索框固定在页面中部；未查询时展示搜索历史，
+ * 查询后按词典 priority 分组展示，默认展开前 3 本。
  */
 @Composable
-fun SearchScreen(onOpenWord: (String) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var submitted by rememberSaveable { mutableStateOf<String?>(null) }
+fun SearchScreen(
+    onOpenWord: (dictionaryId: String, word: String) -> Unit,
+    viewModel: SearchViewModel = viewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val groups = state.groups
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            .padding(horizontal = 20.dp),
     ) {
         Text(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.headlineLarge,
             fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 40.dp),
         )
-        Spacer(Modifier.height(36.dp))
+        Spacer(Modifier.weight(1f))
         OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
+            value = state.query,
+            onValueChange = viewModel::onQueryChange,
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text(stringResource(R.string.search_hint)) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            leadingIcon = {
+                IconButton(onClick = { viewModel.submit() }) {
+                    Icon(Icons.Filled.Search, contentDescription = null)
+                }
+            },
+            trailingIcon = {
+                if (state.query.isNotEmpty()) {
+                    IconButton(onClick = viewModel::reset) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.search_clear_query),
+                        )
+                    }
+                }
+            },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(
                 onSearch = {
-                    val word = query.trim()
-                    submitted = word
-                    if (word.isNotEmpty()) onOpenWord(word)
+                    viewModel.submit()
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
                 },
             ),
         )
-        Spacer(Modifier.height(16.dp))
-        submitted?.let {
-            Text(
-                text = if (it.isEmpty()) stringResource(R.string.search_empty) else "查词：$it",
-                style = MaterialTheme.typography.bodyMedium,
-            )
+        Spacer(Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(if (groups == null) 0.9f else 2.4f),
+        ) {
+            when {
+                state.searching -> LoadingIndicator()
+                groups == null -> SearchHistory(
+                    history = history,
+                    onSelect = viewModel::submit,
+                    onRemove = viewModel::removeHistory,
+                    onClear = viewModel::clearHistory,
+                )
+                groups.isEmpty() -> NoResult()
+                else -> SearchResultList(
+                    groups = groups,
+                    expandedDictionaryIds = state.expandedDictionaryIds,
+                    onToggle = viewModel::toggleGroup,
+                    onOpenWord = onOpenWord,
+                )
+            }
         }
-        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun LoadingIndicator() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
+    }
+}
+
+@Composable
+private fun NoResult() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
-            text = "搜索历史、模糊搜索与多词典结果将在第 4 层实现",
-            style = MaterialTheme.typography.bodySmall,
+            text = stringResource(R.string.search_no_result),
+            style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun SearchHistory(
+    history: List<String>,
+    onSelect: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.search_history),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            if (history.isNotEmpty()) {
+                TextButton(onClick = onClear) {
+                    Text(stringResource(R.string.search_clear_all))
+                }
+            }
+        }
+        if (history.isEmpty()) {
+            Text(
+                text = stringResource(R.string.search_history_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(history, key = { it }) { word ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(word) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = word,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 4.dp),
+                        )
+                        IconButton(onClick = { onRemove(word) }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.search_delete),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultList(
+    groups: List<SearchResultGroup>,
+    expandedDictionaryIds: Set<String>,
+    onToggle: (String) -> Unit,
+    onOpenWord: (dictionaryId: String, word: String) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        groups.forEach { group ->
+            item(key = "group:${group.dictionaryId}") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onToggle(group.dictionaryId) }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = group.dictionaryName,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = group.entries.size.toString(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = if (group.dictionaryId in expandedDictionaryIds) {
+                            Icons.Filled.KeyboardArrowUp
+                        } else {
+                            Icons.Filled.KeyboardArrowDown
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            if (group.dictionaryId in expandedDictionaryIds) {
+                itemsIndexed(
+                    items = group.entries,
+                    key = { index, entry -> "entry:${group.dictionaryId}:$index:${entry.word}" },
+                ) { _, entry ->
+                    EntryRow(
+                        entry = entry,
+                        onClick = { onOpenWord(group.dictionaryId, entry.word) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EntryRow(entry: SearchEntry, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = entry.word,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+        )
+        val meta = listOfNotNull(
+            entry.partOfSpeech,
+            entry.phoneticUk?.let { "英 /$it/" },
+            entry.phoneticUs?.let { "美 /$it/" },
+        ).joinToString("  ")
+        if (meta.isNotBlank()) {
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        entry.definitions.firstOrNull()?.let { definition ->
+            Text(
+                text = definition,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

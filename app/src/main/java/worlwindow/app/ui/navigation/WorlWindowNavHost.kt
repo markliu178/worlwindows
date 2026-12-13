@@ -44,7 +44,11 @@ fun WorlWindowNavHost(
             modifier = Modifier.padding(innerPadding),
         ) {
             composable(Routes.SEARCH) {
-                SearchScreen(onOpenWord = { word -> navController.navigate(Routes.detail(word)) })
+                SearchScreen(
+                    onOpenWord = { dictionaryId, word ->
+                        navController.navigate(Routes.detail(word, dictionaryId))
+                    },
+                )
             }
             composable(Routes.STUDY) {
                 StudyScreen(onStartStudy = { navController.navigate(Routes.CARD) })
@@ -60,10 +64,18 @@ fun WorlWindowNavHost(
             }
             composable(
                 route = Routes.DETAIL,
-                arguments = listOf(navArgument(Routes.ARG_WORD) { type = NavType.StringType }),
+                arguments = listOf(
+                    navArgument(Routes.ARG_WORD) { type = NavType.StringType },
+                    navArgument(Routes.ARG_DICTIONARY_ID) {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
             ) { entry ->
                 DetailScreen(
                     word = entry.arguments?.getString(Routes.ARG_WORD).orEmpty(),
+                    dictionaryId = entry.arguments?.getString(Routes.ARG_DICTIONARY_ID),
                     onBack = { navController.popBackStack() },
                 )
             }

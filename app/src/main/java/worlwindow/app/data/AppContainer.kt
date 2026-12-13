@@ -1,6 +1,7 @@
 package worlwindow.app.data
 
 import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -10,8 +11,13 @@ import worlwindow.app.data.repository.ProgressRepository
 import worlwindow.app.data.repository.SessionRepository
 import worlwindow.app.data.repository.SettingsRepository
 import worlwindow.app.data.saf.StorageAccess
+import worlwindow.app.data.search.SearchHistoryStore
+import worlwindow.app.domain.search.SearchUseCase
 import worlwindow.app.parser.DictionaryImporter
+import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.MdxParser
+import worlwindow.app.parser.mdd.CompositeMddResourceProvider
+import worlwindow.app.parser.mdd.MddResourceProviderImpl
 import worlwindow.app.parser.mdx.MdxParserImpl
 
 /**
@@ -44,6 +50,25 @@ class AppContainer(context: Context) {
 
     val settingsRepository: SettingsRepository =
         SettingsRepository(database.settingDao())
+
+    /** 搜索历史（第 4 层）：独立 DataStore，不进入学习设置与备份。 */
+    val searchHistoryStore: SearchHistoryStore = SearchHistoryStore(appContext)
+
+    /** 查词用例（第 4 层）：只读词典与词条，不修改全局进度。 */
+    val searchUseCase: SearchUseCase = SearchUseCase(dictionaryRepository)
+
+    /**
+     * 按词典记录的 MDD URI 建立合并资源读取器。
+     *
+     * base.mdd、base.1.mdd… 按存储顺序串联，任一命中即返回；无 MDD 时返回空实现。
+     */
+    fun createMddResourceProvider(mddUris: String): MddResourceProvider =
+        CompositeMddResourceProvider(
+            mddUris.lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { uri -> MddResourceProviderImpl(appContext, Uri.parse(uri)) },
+        )
 
     init {
         CoroutineScope(Dispatchers.IO).launch {

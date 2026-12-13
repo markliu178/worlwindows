@@ -8,6 +8,13 @@
 
     <string name="search_hint">输入单词</string>
     <string name="search_empty">暂无查询结果</string>
+    <string name="search_history">搜索历史</string>
+    <string name="search_history_empty">暂无搜索记录</string>
+    <string name="search_clear_all">全部清除</string>
+    <string name="search_clear_query">清空输入</string>
+    <string name="search_delete">删除</string>
+    <string name="search_no_result">无</string>
+    <string name="search_parse_failed">解析失败</string>
 
     <string name="study_title">学习</string>
     <string name="study_placeholder">学习前置页（第 7 层实现）</string>

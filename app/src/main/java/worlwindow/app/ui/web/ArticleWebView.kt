@@ -1,0 +1,135 @@
+package worlwindow.app.ui.web
+
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import worlwindow.app.parser.MddResourceProvider
+import java.util.Locale
+
+/**
+ * MDX 详情 WebView（需求 十一）。
+ *
+ * 禁用 JavaScript 与网络，只渲染传入的 MDX HTML；图片/音频/CSS 经
+ * [LocalResourceInterceptor] 从当前词典的 MDD 读取。
+ */
+@Composable
+fun ArticleWebView(
+    html: String,
+    provider: MddResourceProvider?,
+    modifier: Modifier = Modifier,
+) {
+    val darkTheme = isSystemInDarkTheme()
+    val document = remember(html, darkTheme) { buildArticleDocument(html, darkTheme) }
+    val interceptor = remember(provider) { LocalResourceInterceptor(provider) }
+
+    // provider 变化（切换词典）时重建 WebView，保证资源拦截器同步更新。
+    key(provider) {
+        AndroidView(
+            modifier = modifier,
+            factory = { context -> createWebView(context, interceptor).also { it.loadDocument(document) } },
+            update = { webView ->
+                if (webView.tag != document) {
+                    webView.loadDocument(document)
+                }
+            },
+            onRelease = { webView ->
+                webView.stopLoading()
+                webView.destroy()
+            },
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+private fun createWebView(
+    context: android.content.Context,
+    interceptor: LocalResourceInterceptor,
+): WebView = WebView(context).apply {
+    settings.javaScriptEnabled = false
+    settings.javaScriptCanOpenWindowsAutomatically = false
+    settings.domStorageEnabled = false
+    settings.allowContentAccess = false
+    settings.allowFileAccess = true
+    settings.blockNetworkLoads = true
+    settings.blockNetworkImage = true
+    settings.loadsImagesAutomatically = true
+    settings.loadWithOverviewMode = true
+    settings.useWideViewPort = true
+    settings.builtInZoomControls = true
+    settings.displayZoomControls = false
+    settings.setSupportZoom(true)
+    settings.mediaPlaybackRequiresUserGesture = true
+    setBackgroundColor(Color.TRANSPARENT)
+    webViewClient = LocalOnlyWebViewClient(interceptor)
+}
+
+private fun WebView.loadDocument(document: String) {
+    tag = document
+    loadDataWithBaseURL(
+        LocalResourceInterceptor.BASE_URL,
+        document,
+        "text/html",
+        "utf-8",
+        null,
+    )
+}
+
+/** 所有子资源交给本地拦截器；主框架导航只允许页内锚点。 */
+private class LocalOnlyWebViewClient(
+    private val interceptor: LocalResourceInterceptor,
+) : WebViewClient() {
+
+    override fun shouldInterceptRequest(
+        view: WebView,
+        request: WebResourceRequest,
+    ): WebResourceResponse? = interceptor.intercept(request.url.toString())
+
+    override fun shouldOverrideUrlLoading(
+        view: WebView,
+        request: WebResourceRequest,
+    ): Boolean = !LocalResourceInterceptor.isSamePageAnchor(request.url.toString())
+}
+
+/** MDX 片段补全为完整文档并注入基础可读性样式；已是完整文档则原样渲染。 */
+private fun buildArticleDocument(rawHtml: String, darkTheme: Boolean): String {
+    val head = rawHtml.trimStart().take(64).lowercase(Locale.ROOT)
+    if (head.startsWith("<!doctype") || "<html" in rawHtml.lowercase(Locale.ROOT)) {
+        return rawHtml
+    }
+
+    val background = if (darkTheme) "#1C1B1F" else "#FFFFFF"
+    val foreground = if (darkTheme) "#E6E1E5" else "#1C1B1F"
+    val link = if (darkTheme) "#A8C7FA" else "#0B57D0"
+    return """
+        <!DOCTYPE html>
+        <html lang="zh-CN">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3">
+        <style>
+        html, body { background: $background; color: $foreground; }
+        body {
+            margin: 0; padding: 12px 14px 24px;
+            font-size: 16px; line-height: 1.65;
+            font-family: system-ui, -apple-system, "Noto Sans CJK SC", sans-serif;
+            word-wrap: break-word;
+        }
+        img, video, audio { max-width: 100%; height: auto; }
+        table { max-width: 100%; border-collapse: collapse; }
+        td, th { border: 1px solid rgba(128, 128, 128, 0.35); padding: 4px 6px; }
+        a { color: $link; }
+        </style>
+        </head>
+        <body>$rawHtml</body>
+        </html>
+    """.trimIndent()
+}
