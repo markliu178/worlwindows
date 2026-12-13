@@ -30,7 +30,7 @@
 
 [x] 第 1 层  工程框架（Gradle/主题/导航/Room/接口骨架）        已完成
 [x] 第 2 层  数据与设置基础设施（SAF、类型化设置、依赖装配）      已完成
-[ ] 第 3 层  MDX/MDD 解析与词典导入                             未开始
+[x] 第 3 层  MDX/MDD 解析与词典导入                             已完成
 [ ] 第 4 层  查词、搜索历史与详情页                              未开始
 [ ] 第 5 层  学习队列、筛选器与每日目标                          未开始
 [ ] 第 6 层  熟悉度、复习计划、撤回、快速学习核心                 未开始
@@ -636,14 +636,42 @@ Kotlin 源码：
 - 验证：JDK 17 + Android SDK 34 下 :app:assembleDebug 成功（debug APK 约 24MB）；
   aapt2 权限检查仍仅 READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
 
+2026-12-13  第 3 层  完成 MDX/MDD 解析与词典导入：
+- 新增 parser/mdx/MdxReader.kt、MdxParserImpl.kt、MdxArticleParser.kt：参考 GoldenDict
+  MDict 二进制布局，自行实现 1.x/2.x 未加密 MDX 解析；支持无压缩、zlib、LZO1X、
+  Adler32 校验、StyleSheet 与跨记录块流式读取，提取单词、英/美音标、释义、例句、
+  词性并保留原始 HTML/CSS；加密或损坏文件统一报“解析失败”。
+- 新增 parser/mdd/MddIndex.kt、MddResourceProviderImpl.kt、MddPairing.kt：
+  实现同名 MDD 与数字分卷配对、多卷资源合并、文件名索引及按需流式读取。
+- 完整实现 parser/DictionaryImporter.kt、data/repository/DictionaryRepository.kt、
+  ui/screens/dictionary/DictionaryViewModel.kt：IO 分批导入、PENDING/PARSING/READY/FAILED
+  状态与进度、失败隔离、同名覆盖、删除级联、中断导入恢复及 priority 排序；
+  不修改全局 word_progress。
+- 修改 DictionaryScreen.kt、PermissionRequest.kt、strings.xml、AppContainer.kt：
+  接入 MDX/多 MDD SAF 选择、状态进度、上移/下移、删除确认与前 100 条词条预览。
+- 修改 EntryEntity.kt、MdxModels.kt、EntryDao.kt、DictionaryDao.kt：新增词性字段、
+  分页列举与导入查询；AppDatabase.kt 升至 version 2，提供 MIGRATION_1_2，
+  新增 schemas/worlwindow.app.data.local.AppDatabase/2.json。
+- 修改 app/build.gradle.kts：引入 Apache-2.0 的 org.anarres.lzo:lzo-core:1.0.6，
+  用于 LZO1X 解压，许可证与 GPL-3.0 兼容。
+- 新增 MdictFixture.kt、MdxReaderTest.kt、MddIndexTest.kt：构造标准二进制词典，
+  覆盖 MDict 1.x/2.x、无压缩/zlib/LZO、跨块词条与资源、StyleSheet、多卷 MDD、
+  加密拒绝及损坏隔离。
+- 验证：JDK 17 + Android SDK 34 下 :app:assembleDebug 成功；debug APK 为
+  25,376,332 字节（du 显示 25M）；aapt 权限检查确认无 INTERNET，存储权限仍限
+  maxSdk 29，VIBRATE 不变。
+- 验证：:app:testDebugUnitTest 通过，共 6 项 MDX 与 3 项 MDD 测试。
+- 验证边界：使用生成的标准格式 fixture 完成 JVM 验证；未做真机及真实用户词典手测。
+
 ================================================
 8. 待确认问题
 ================================================
 
 8.1 Application ID：需求为 worlwindow；Android 要求至少两段，当前暂定 worlwindow.app。
     确认后需全局替换 namespace/applicationId/包目录。
-8.2 MDX 解析实现方式：自行实现标准未加密 MDX，或引入 GPL-3.0 兼容第三方库。
-    需在第 3 层开始前定稿，并记录许可证。
+8.2 MDX 解析实现方式：已定稿为自行实现标准未加密 MDict 二进制解析，布局参考
+    GoldenDict mdictparser.cc；LZO1X 解压使用 Apache-2.0 的
+    org.anarres.lzo:lzo-core:1.0.6，与项目 GPL-3.0 兼容。
 8.3 背屏模式音量键：锁屏界面监听音量键受厂商 ROM 限制，需确定实现方案
     （MediaSession / 前台服务按键分发 / 厂商适配），并准备降级策略。
 8.4 中文 TTS 可用性差异：无语音包时静音；是否需要在设置中提供“测试发音”入口（需求未要求）。
