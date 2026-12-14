@@ -49,6 +49,14 @@ class DictionaryRepository(
 
     suspend fun getAll(): List<DictionaryEntity> = dictionaryDao.getAll()
 
+    /** 全部已就绪（READY）词典，供学习词典选择与筛选统计使用。 */
+    suspend fun getReadyDictionaries(): List<DictionaryEntity> =
+        dictionaryDao.getAll().filter { it.parseStatus == ParseStatus.READY.name }
+
+    /** 词典全部单词（wordKey，词典原顺序，按单词去重），供学习队列生成使用。 */
+    suspend fun getDictionaryWordKeys(dictionaryId: String): List<String> =
+        entryDao.getDistinctWordKeys(dictionaryId)
+
     suspend fun findById(id: String): DictionaryEntity? = dictionaryDao.findById(id)
 
     suspend fun findByName(name: String): DictionaryEntity? = dictionaryDao.findByName(name)

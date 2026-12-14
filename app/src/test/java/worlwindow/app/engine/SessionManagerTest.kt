@@ -1,0 +1,277 @@
+package worlwindow.app.engine
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+/** 每日会话管理测试（需求 六 全部）。 */
+class SessionManagerTest {
+
+    // ------------------------------------------------------------ 测试替身
+
+    private class FakeDataProvider(
+        var dictionaries: List<DictionaryRef> = emptyList(),
+        var dictionaryWords: Map<String, List<String>> = emptyMap(),
+        var progress: List<WordProgressSnapshot> = emptyList(),
+        var dueWords: Set<String> = emptySet(),
+    ) : StudyDataProvider {
+        val pulledForward = mutableListOf<Pair<Collection<String>, Long>>()
+
+        override suspend fun readyDictionaries(): List<DictionaryRef> = dictionaries
+
+        override suspend fun dictionaryWordKeys(dictionaryId: String): List<String> =
+            dictionaryWords[dictionaryId] ?: emptyList()
+
+        override suspend fun allProgress(): List<WordProgressSnapshot> = progress
+
+        override suspend fun dueWordKeys(todayEpochDay: Long): List<String> =
+            dueWords.toList().filter {
+                val p = progress.firstOrNull { s -> s.wordKey == it }
+                p != null && p.nextReviewEpochDay in 1..todayEpochDay
+            }
+
+        override suspend fun pullReviewForward(wordKeys: Collection<String>, epochDay: Long) {
+            pulledForward.add(wordKeys to epochDay)
+        }
+    }
+
+    private class InMemorySessionStore : DailySessionStore {
+        val sessions = linkedMapOf<Long, SessionSnapshot>()
+
+        override suspend fun findSession(epochDay: Long): SessionSnapshot? = sessions[epochDay]
+
+        override suspend fun saveSession(snapshot: SessionSnapshot) {
+            sessions[snapshot.dateEpochDay] = snapshot
+        }
+
+        override suspend fun unsettledBefore(epochDay: Long): List<SessionSnapshot> =
+            sessions.values.filter { it.dateEpochDay < epochDay && !it.settled }
+    }
+
+    private fun manager(data: FakeDataProvider, store: InMemorySessionStore) =
+        SessionManager(data, store)
+
+    private val filter = SmartFilter()
+    private val random = Random(42)
+
+    // ------------------------------------------------------------ 当日计划
+
+    @Test
+    fun `生成当日计划并持久化`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaries = listOf(DictionaryRef("d1", "词典一")),
+            dictionaryWords = mapOf("d1" to listOf("apple", "banana", "cherry")),
+            dueWords = setOf(),
+        )
+        val store = InMemorySessionStore()
+        val manager = manager(data, store)
+
+        val session = manager.ensureTodayPlan(
+            todayEpochDay = 100,
+            dictionaryId = "d1",
+            newTarget = 2,
+            filter = filter,
+            order = StudyOrder.DICTIONARY_ORDER,
+            random = random,
+        )
+        // 新学 2 + 复习 0
+        assertEquals(listOf("apple", "banana"), session.goalWords)
+        assertEquals(2, session.plannedTotal)
+        assertEquals("d1", session.sourceDictionaryId)
+        assertFalse(session.settled)
+        assertEquals(session, store.sessions[100])
+    }
+
+    @Test
+    fun `当日已存在时不重建队列供中断恢复`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaries = listOf(DictionaryRef("d1", "词典一")),
+            dictionaryWords = mapOf("d1" to listOf("apple", "banana", "cherry")),
+        )
+        val store = InMemorySessionStore()
+        val manager = manager(data, store)
+
+        val first = manager.ensureTodayPlan(100, "d1", 3, filter, StudyOrder.DICTIONARY_ORDER, random)
+        // 修改目标后再次确保：未强制重建，保持原队列
+        val second = manager.ensureTodayPlan(100, "d1", 1, filter, StudyOrder.RANDOM, random)
+        assertEquals(first.goalWords, second.goalWords)
+        assertEquals(3, second.newTarget)
+
+        // 强制重建（当日尚未开始）：按最新设置重建
+        val third = manager.ensureTodayPlan(100, "d1", 1, filter, StudyOrder.DICTIONARY_ORDER, random, forceRegenerate = true)
+        assertEquals(listOf("apple"), third.goalWords)
+        assertEquals(1, third.newTarget)
+    }
+
+    @Test
+    fun `切换词典后重建当日计划`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaries = listOf(DictionaryRef("d1", "词典一"), DictionaryRef("d2", "词典二")),
+            dictionaryWords = mapOf(
+                "d1" to listOf("apple", "banana"),
+                "d2" to listOf("zebra"),
+            ),
+        )
+        val store = InMemorySessionStore()
+        val manager = manager(data, store)
+
+        manager.ensureTodayPlan(100, "d1", 2, filter, StudyOrder.DICTIONARY_ORDER, random)
+        val switched = manager.ensureTodayPlan(100, "d2", 2, filter, StudyOrder.DICTIONARY_ORDER, random)
+        assertEquals("d2", switched.sourceDictionaryId)
+        assertEquals(listOf("zebra"), switched.goalWords)
+    }
+
+    // ------------------------------------------------------------ 00:00 结算
+
+    @Test
+    fun `结算时昨日已操作未完成卡提前到次日复习且会话标记结算`() = runBlocking {
+        val yesterday = 99L
+        val today = 100L
+        val data = FakeDataProvider(
+            progress = listOf(
+                // 昨日已操作（认识但未完成重现）
+                WordProgressSnapshot("apple", lastAction = "KNOWN", lastActionEpochDay = yesterday),
+                // 昨日已操作（不认识）
+                WordProgressSnapshot("banana", lastAction = "UNKNOWN", lastActionEpochDay = yesterday),
+                // 完全未操作：无进度行
+            ),
+        )
+        val store = InMemorySessionStore()
+        store.saveSession(
+            SessionSnapshot(
+                dateEpochDay = yesterday,
+                goalWords = listOf("apple", "banana", "cherry"),
+                sourceDictionaryId = "d1",
+            ),
+        )
+        val manager = manager(data, store)
+
+        manager.settleIfNeeded(today)
+
+        // 已操作的两词被提前到次日（= 100）复习；未操作词不动
+        assertEquals(1, data.pulledForward.size)
+        assertEquals(setOf("apple", "banana"), data.pulledForward[0].first.toSet())
+        assertEquals(yesterday + 1, data.pulledForward[0].second)
+        assertTrue(store.sessions[yesterday]!!.settled)
+    }
+
+    @Test
+    fun `没有未结算会话时结算不做任何事`() = runBlocking {
+        val data = FakeDataProvider()
+        val store = InMemorySessionStore()
+        manager(data, store).settleIfNeeded(100)
+        assertTrue(data.pulledForward.isEmpty())
+        assertTrue(store.sessions.isEmpty())
+    }
+
+    // ------------------------------------------------------------ 目标判定
+
+    @Test
+    fun `刷新完成状态并落库 a`() = runBlocking {
+        val data = FakeDataProvider(
+            progress = listOf(
+                WordProgressSnapshot("apple", lastAction = "KNOWN", lastActionEpochDay = 100),
+                WordProgressSnapshot("banana", lastAction = "KNOWN", lastActionEpochDay = 100, remainingToday = 1),
+            ),
+        )
+        val store = InMemorySessionStore()
+        store.saveSession(SessionSnapshot(dateEpochDay = 100, goalWords = listOf("apple", "banana", "cherry")))
+        val manager = manager(data, store)
+
+        val refreshed = manager.refreshCompletion(store.sessions[100]!!, 100)
+        assertEquals(1, refreshed.completedCount)
+        assertEquals(1, store.sessions[100]!!.completedCount)
+        assertFalse(manager.isGoalCompleted(refreshed, 100))
+
+        // 标记庆祝后仅一次
+        val celebrated = manager.markCelebrated(refreshed)
+        assertTrue(celebrated.completionCelebrated)
+        assertTrue(store.sessions[100]!!.completionCelebrated)
+    }
+
+    // ------------------------------------------------------------ 补充学习
+
+    @Test
+    fun `再学一些生成批次并累计补充数量可反复`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaryWords = mapOf("d1" to listOf("a", "b", "c", "d", "e")),
+        )
+        val store = InMemorySessionStore()
+        val session = SessionSnapshot(
+            dateEpochDay = 100,
+            goalWords = listOf("a", "b"),
+            sourceDictionaryId = "d1",
+        )
+        store.saveSession(session)
+        val manager = manager(data, store)
+
+        val (afterFirst, firstBatch) = manager.startExtraStudy(session, "d1", 2, filter, StudyOrder.DICTIONARY_ORDER, random)
+        assertEquals(listOf("c", "d"), firstBatch)
+        assertEquals(2, afterFirst.extraCount)
+
+        // 未产生任何学习操作时再次点击：批次词仍无全局学习记录，
+        // 按“从未学过”规则重新提供（真实使用中由第 6 层操作写入进度后才会轮空）
+        val (afterRepeat, repeatBatch) =
+            manager.startExtraStudy(afterFirst, "d1", 2, filter, StudyOrder.DICTIONARY_ORDER, random)
+        assertEquals(listOf("c", "d"), repeatBatch)
+        assertEquals(4, afterRepeat.extraCount)
+
+        // 模拟第 6 层操作：c、d 产生学习进度后，下一批只剩 e
+        data.progress = listOf(
+            WordProgressSnapshot("c", lastAction = "KNOWN", lastActionEpochDay = 100),
+            WordProgressSnapshot("d", lastAction = "KNOWN", lastActionEpochDay = 100),
+        )
+        val (afterSecond, secondBatch) =
+            manager.startExtraStudy(afterRepeat, "d1", 2, filter, StudyOrder.DICTIONARY_ORDER, random)
+        assertEquals(listOf("e"), secondBatch)
+        assertEquals(5, afterSecond.extraCount)
+        assertEquals(5, store.sessions[100]!!.extraCount)
+    }
+
+    @Test
+    fun `补充学习操作数按当日操作的不同单词统计`() = runBlocking {
+        val data = FakeDataProvider(
+            progress = listOf(
+                WordProgressSnapshot("c", lastAction = "KNOWN", lastActionEpochDay = 100),
+                WordProgressSnapshot("d", lastAction = "KNOWN", lastActionEpochDay = 99), // 昨日操作，不计
+            ),
+        )
+        val manager = manager(data, InMemorySessionStore())
+        assertEquals(1, manager.countExtraOperated(listOf("c", "d", "e"), 100))
+    }
+
+    // ------------------------------------------------------------ x/y 统计
+
+    @Test
+    fun `词典统计与全词典筛选统计`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaries = listOf(DictionaryRef("d1", "词典一"), DictionaryRef("d2", "词典二")),
+            dictionaryWords = mapOf(
+                "d1" to listOf("apple", "banana"),
+                "d2" to listOf("cat", "dog42"),
+            ),
+            progress = listOf(
+                WordProgressSnapshot("apple", familiarity = 20, everMarkedVeryFamiliar = true),
+            ),
+        )
+        val manager = manager(data, InMemorySessionStore())
+
+        val stats = manager.studyStats("d1", filter.copy(excludeArabicDigits = true))
+        assertEquals(2, stats.totalWords)
+        // apple 熟悉度 20 超出默认区间，被剔除
+        assertEquals(1, stats.remainingWords)
+        assertEquals(1, stats.everVeryFamiliarCount)
+
+        val all = manager.filterStatsForAll(filter.copy(excludeArabicDigits = true))
+        assertEquals(2, all.size)
+        assertEquals("词典一", all[0].first.name)
+        assertEquals(1, all[0].second.remainingWords)
+        assertEquals(2, all[0].second.totalWords)
+        // dog42 含数字被剔除
+        assertEquals(1, all[1].second.remainingWords)
+        assertEquals(2, all[1].second.totalWords)
+    }
+}

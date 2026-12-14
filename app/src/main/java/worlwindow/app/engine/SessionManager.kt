@@ -1,16 +1,154 @@
 package worlwindow.app.engine
 
+import kotlin.random.Random
+
 /**
- * 每日会话管理。
+ * 每日会话管理（需求 六 全部）。
  *
- * 第 1 层：接口。
- * 第 5 层：目标卡统计、完成判定、00:00 结算、中断缓存、补充学习计数。
+ * 职责：当日目标会话生成与恢复、00:00 结算、未完成卡次日转复习、
+ * 补充学习批次、词典 x/y 与筛选统计。
+ * 数据访问经 [StudyDataProvider] / [DailySessionStore] 注入（跨层契约 5.4）。
  */
-class SessionManager {
+class SessionManager(
+    private val data: StudyDataProvider,
+    private val sessions: DailySessionStore,
+    private val queueEngine: StudyQueueEngine = StudyQueueEngine(),
+) {
 
-    suspend fun settleIfNeeded(todayEpochDay: Long): Unit =
-        TODO("L5: 结算未完成的昨日会话；跨日缓存作废")
+    /**
+     * 结算检查（需求 六.6–6.7、六.9、十六.9）。
+     *
+     * 00:00 未完成的会话自动结算，不可补学：
+     * - 昨日已操作但未完成的目标卡：复习日期提前到次日，次日作为复习优先处理，
+     *   不占次日新学目标；
+     * - 完全未操作的目标卡：不产生进度，仍算“从未学过”，继续进入新学池。
+     *
+     * 无后台权限时，由 UI 在前台到点或下次打开应用时调用（需求 六.6）。
+     */
+    suspend fun settleIfNeeded(todayEpochDay: Long) {
+        val unsettled = sessions.unsettledBefore(todayEpochDay)
+        if (unsettled.isEmpty()) return
+        val progressByWord = data.allProgress().associateBy { it.wordKey }
+        for (session in unsettled) {
+            val operatedWords = session.goalWords.filter { word ->
+                val snapshot = progressByWord[word]
+                snapshot != null && snapshot.lastActionEpochDay == session.dateEpochDay
+            }
+            if (operatedWords.isNotEmpty()) {
+                data.pullReviewForward(operatedWords, session.dateEpochDay + 1)
+            }
+            sessions.saveSession(session.copy(settled = true))
+        }
+    }
 
-    suspend fun isDailyGoalCompleted(todayEpochDay: Long): Boolean =
-        TODO("L5: 所有目标卡最后一次操作不是“不认识”且当日重现队列清空")
+    /**
+     * 取当日会话；不存在、词典已切换或 [forceRegenerate] 时生成新计划。
+     *
+     * 当日已存在且未被要求重建时保持原目标队列：
+     * 学习中断的恢复沿用原队列，不因设置变化重建（需求 六.8）。
+     * [forceRegenerate] 由 UI 在“当日尚未开始学习（无目标缓存且无完成记录）”时传入，
+     * 保证修改筛选器/目标后，未开始的当日队列按最新设置生成。
+     */
+    suspend fun ensureTodayPlan(
+        todayEpochDay: Long,
+        dictionaryId: String,
+        newTarget: Int,
+        filter: SmartFilter,
+        order: StudyOrder,
+        random: Random,
+        forceRegenerate: Boolean = false,
+    ): SessionSnapshot {
+        val existing = sessions.findSession(todayEpochDay)
+        if (existing != null && existing.sourceDictionaryId == dictionaryId && !forceRegenerate) {
+            return existing
+        }
+        val words = data.dictionaryWordKeys(dictionaryId)
+        val progress = data.allProgress().associateBy { it.wordKey }
+        val due = data.dueWordKeys(todayEpochDay).toHashSet()
+        val plan = queueEngine.buildDayPlan(words, progress, due, newTarget, filter, order, random)
+        val snapshot = SessionSnapshot(
+            dateEpochDay = todayEpochDay,
+            newTarget = newTarget,
+            goalWords = plan.goalWords,
+            plannedTotal = plan.plannedTotal,
+            sourceDictionaryId = dictionaryId,
+        )
+        sessions.saveSession(snapshot)
+        return snapshot
+    }
+
+    /** 今日会话快照（可能不存在）。 */
+    suspend fun todaySnapshot(todayEpochDay: Long): SessionSnapshot? =
+        sessions.findSession(todayEpochDay)
+
+    /** 刷新当日完成状态：重算 a 并落库，返回最新快照。 */
+    suspend fun refreshCompletion(snapshot: SessionSnapshot, todayEpochDay: Long): SessionSnapshot {
+        val progress = data.allProgress().associateBy { it.wordKey }
+        val completed = DailyGoalEvaluator.countCompleted(snapshot.goalWords, progress, todayEpochDay)
+        if (completed == snapshot.completedCount) return snapshot
+        val updated = snapshot.copy(completedCount = completed)
+        sessions.saveSession(updated)
+        return updated
+    }
+
+    /** 每日目标是否完成（需求 六.4）。 */
+    suspend fun isGoalCompleted(snapshot: SessionSnapshot, todayEpochDay: Long): Boolean {
+        val progress = data.allProgress().associateBy { it.wordKey }
+        return DailyGoalEvaluator.isGoalCompleted(snapshot.goalWords, progress, todayEpochDay)
+    }
+
+    /** 标记完成弹窗已展示（仅一次，需求 六.5）。 */
+    suspend fun markCelebrated(snapshot: SessionSnapshot): SessionSnapshot {
+        val updated = snapshot.copy(completionCelebrated = true)
+        sessions.saveSession(updated)
+        return updated
+    }
+
+    /**
+     * “再学一些”（需求 五.10、六.11）：生成补充学习批次并累计当日补充数量。
+     * 可反复点击，无“完成”设定；每次都更新单词进度与复习计划（由第 6 层操作执行）。
+     */
+    suspend fun startExtraStudy(
+        snapshot: SessionSnapshot,
+        dictionaryId: String,
+        count: Int,
+        filter: SmartFilter,
+        order: StudyOrder,
+        random: Random,
+    ): Pair<SessionSnapshot, List<String>> {
+        val words = data.dictionaryWordKeys(dictionaryId)
+        val progress = data.allProgress().associateBy { it.wordKey }
+        val batch = queueEngine.buildExtraQueue(
+            words, progress, snapshot.goalWords, count, filter, order, random,
+        )
+        val updated = snapshot.copy(extraCount = snapshot.extraCount + batch.size)
+        sessions.saveSession(updated)
+        return updated to batch
+    }
+
+    /**
+     * 本次补充学习中操作过的不同单词数（需求 六.12 的 X）。
+     * 杀进程后没有本次批次记录，自然不提示。
+     */
+    suspend fun countExtraOperated(batch: List<String>, todayEpochDay: Long): Int {
+        if (batch.isEmpty()) return 0
+        val progress = data.allProgress().associateBy { it.wordKey }
+        return batch.distinct().count { word ->
+            val snapshot = progress[word]
+            snapshot != null && snapshot.lastActionEpochDay == todayEpochDay
+        }
+    }
+
+    /** 当前词典 x/y 统计（需求 三.5、十六.6）。 */
+    suspend fun studyStats(dictionaryId: String, filter: SmartFilter): DictionaryStudyStats {
+        val words = data.dictionaryWordKeys(dictionaryId)
+        val progress = data.allProgress().associateBy { it.wordKey }
+        return queueEngine.evaluateStats(words, progress, filter)
+    }
+
+    /** 每本词典的“剩余 X / 共 Y”统计（需求 五.5、十六.10）。 */
+    suspend fun filterStatsForAll(
+        filter: SmartFilter,
+    ): List<Pair<DictionaryRef, DictionaryStudyStats>> =
+        data.readyDictionaries().map { ref -> ref to studyStats(ref.id, filter) }
 }

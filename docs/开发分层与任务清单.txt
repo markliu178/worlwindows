@@ -32,7 +32,7 @@
 [x] 第 2 层  数据与设置基础设施（SAF、类型化设置、依赖装配）      已完成
 [x] 第 3 层  MDX/MDD 解析与词典导入                             已完成
 [x] 第 4 层  查词、搜索历史与详情页                              已完成
-[ ] 第 5 层  学习队列、筛选器与每日目标                          未开始
+[x] 第 5 层  学习队列、筛选器与每日目标                          已完成
 [ ] 第 6 层  熟悉度、复习计划、撤回、快速学习核心                 未开始
 [ ] 第 7 层  学习卡片竖屏 UI、手势与快捷按钮                      未开始
 [ ] 第 8 层  横屏四栏布局与按钮顺序自定义                         未开始
@@ -690,6 +690,42 @@ Kotlin 源码：
   :app:assembleDebug 成功（debug APK 约 25MB）；aapt 权限检查仍仅
   READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
 
+2026-12-15  第 5 层  完成学习队列、智能筛选与每日目标：
+- 新增 engine/StudyContracts.kt：WordProgressSnapshot、SessionSnapshot、StudyMode、
+  DictionaryRef 及 StudyDataProvider / DailySessionStore 接口，engine 保持纯 JVM 可测试。
+- 新增 engine/SmartFilterEvaluator.kt：AND 叠加剔除阿拉伯数字、长度区间、
+  熟悉度区间（默认 0–13）、前缀剔除（逗号分隔、大小写不敏感）。
+- 重写 engine/StudyQueueEngine.kt：当日目标计划（新学 + 全部到期复习，复习按到期
+  日期升序使未完成卡优先）、b = 新学目标 + 到期复习总数、随机/词典原序、
+  补充学习批次、词典 x/y 与“剩余 X / 共 Y”统计。
+- 新增 engine/DailyGoalEvaluator.kt：a 统计与完成判定（所有目标卡最后一次操作不是
+  “不认识”且当日重现清空）。
+- 重写 engine/SessionManager.kt：当日会话生成/恢复、00:00 自动结算、
+  昨日已操作未完成卡次日算复习并优先处理、补充学习批次与退出计数、x/y 统计。
+- 新增 data/session/StudySessionCache.kt：DataStore 缓存队列与当前卡，
+  跨 00:00 作废并清除。
+- 修改 GlobalWordProgressEntity.kt、DailySessionEntity.kt、AppDatabase.kt：
+  新增 lastActionEpochDay 与 goalWords / plannedTotal / completionCelebrated，
+  version 升至 3，提供 MIGRATION_2_3 与 schemas/.../3.json。
+- 修改 ProgressDao / EntryDao / ProgressRepository / SessionRepository /
+  DictionaryRepository：到期复习词、词典去重单词、复习日期提前、
+  SessionRepository 实现 DailySessionStore 且保留 operationsJson。
+- 修改 data/AppContainer.kt：装配 StudyQueueEngine、RepositoryStudyDataProvider、
+  SessionManager、StudySessionCache。
+- 修改 data/settings/AppSettings.kt：SmartFilterSettings → engine 筛选器转换。
+- 新增 ui/screens/study/StudyViewModel.kt 并重写 StudyScreen.kt：单本词典选择与
+  持久化、书籍卡 x/y、今日进度 a/b、学习按钮、完成后“今日内容复习”（上）/
+  “再学一些”（下）、七组滚动设置、筛选器与每本词典“剩余 X / 共 Y”、
+  完成弹窗固定文案仅一次、退出补充学习提示“今日多学了 X 个单词，真棒！”。
+- 新增 SmartFilterEvaluatorTest、StudyQueueEngineTest、DailyGoalEvaluatorTest、
+  SessionManagerTest（共 29 项），覆盖筛选 AND、队列与 b、复习优先、
+  目标完成判定、00:00 结算、缓存会话与补充学习。
+- 验证：JDK 17 + Android SDK 34 下 :app:testDebugUnitTest 通过（44 个测试）、
+  :app:assembleDebug 成功（debug APK 25M）；aapt 权限检查仍仅
+  READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
+- 边界：完成弹窗在第 5 层由学习前置页按“当日完成且未庆祝”展示一次，
+  卡片页即时弹窗与退出时写缓存由第 7 层接入；熟悉度状态转移属第 6 层（见 8.10）。
+
 ================================================
 8. 待确认问题
 ================================================
@@ -711,3 +747,8 @@ Kotlin 源码：
     补充学习数量 10、自动发音开、智能筛选默认剔除阿拉伯数字。待确认后调整。
 8.9 手势角度仅持久化单一角度值（默认 36°）；需求给出的左滑区间 138°–219°
     与右/上滑 ±36° 不对称，第 7 层接入时按该角度推导区间并复核。
+8.10 第 5 层的完成判定、a/b 与结算已实现并可纯 JVM 单测；但“最后一次操作”与
+    当日重现 (remainingToday / lastActionEpochDay) 由第 6 层状态机写入，第 6 层前
+    无真实操作数据，a 保持 0、目标不会自动完成。完成弹窗第 5 层在学习前置页按
+    “当日完成且未庆祝”展示一次，卡片页达成瞬间的弹窗、返回键退出时写缓存
+    （StudySessionCache.save）需第 7 层接入；第 10 层背屏模式沿用本层结算与缓存。

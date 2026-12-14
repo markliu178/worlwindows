@@ -25,4 +25,15 @@ interface ProgressDao {
 
     @Query("SELECT * FROM word_progress")
     suspend fun getAll(): List<GlobalWordProgressEntity>
+
+    /**
+     * 第 5 层：把复习日期提前到 [epochDay]
+     * （仅当当前未安排或比 [epochDay] 更晚时生效）。
+     * 用于结算时“昨日已操作但未完成的目标卡，次日算复习”。
+     */
+    @Query(
+        "UPDATE word_progress SET nextReviewEpochDay = :epochDay WHERE wordKey IN (:wordKeys) " +
+            "AND (nextReviewEpochDay = 0 OR nextReviewEpochDay > :epochDay)",
+    )
+    suspend fun pullReviewForward(wordKeys: List<String>, epochDay: Long)
 }

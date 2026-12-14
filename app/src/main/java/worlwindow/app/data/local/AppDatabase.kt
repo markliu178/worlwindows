@@ -23,6 +23,8 @@ import worlwindow.app.data.local.entity.SettingEntity
  * 第 1 层：version = 1 的完整 schema 骨架。
  * 第 2 层：去掉 destructive migration；字段变更必须升 version 并登记 Migration。
  * 第 3 层：version = 2，新增词条词性字段并提供 1→2 迁移。
+ * 第 5 层：version = 3，word_progress 增加 lastActionEpochDay；
+ *          daily_sessions 增加 goalWords / plannedTotal / completionCelebrated。
  */
 @Database(
     entities = [
@@ -32,7 +34,7 @@ import worlwindow.app.data.local.entity.SettingEntity
         DailySessionEntity::class,
         SettingEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -53,7 +55,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
+        /** 第 5 层新增学习会话与进度字段，保留全部已有数据。 */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE word_progress ADD COLUMN lastActionEpochDay " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE daily_sessions ADD COLUMN goalWords TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE daily_sessions ADD COLUMN plannedTotal INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE daily_sessions ADD COLUMN completionCelebrated " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
+        private val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
 
         @Volatile
         private var instance: AppDatabase? = null

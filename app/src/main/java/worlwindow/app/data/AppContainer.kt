@@ -12,7 +12,13 @@ import worlwindow.app.data.repository.SessionRepository
 import worlwindow.app.data.repository.SettingsRepository
 import worlwindow.app.data.saf.StorageAccess
 import worlwindow.app.data.search.SearchHistoryStore
+import worlwindow.app.data.session.StudySessionCache
 import worlwindow.app.domain.search.SearchUseCase
+import worlwindow.app.engine.DictionaryRef
+import worlwindow.app.engine.SessionManager
+import worlwindow.app.engine.StudyDataProvider
+import worlwindow.app.engine.StudyQueueEngine
+import worlwindow.app.engine.WordProgressSnapshot
 import worlwindow.app.parser.DictionaryImporter
 import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.MdxParser
@@ -57,6 +63,20 @@ class AppContainer(context: Context) {
     /** 查词用例（第 4 层）：只读词典与词条，不修改全局进度。 */
     val searchUseCase: SearchUseCase = SearchUseCase(dictionaryRepository)
 
+    /** 学习队列引擎（第 5 层）：纯 JVM 实现，数据经 provider 注入。 */
+    val studyQueueEngine: StudyQueueEngine = StudyQueueEngine()
+
+    /** engine 所需的数据访问能力（第 5 层）：由仓库适配实现。 */
+    val studyDataProvider: StudyDataProvider =
+        RepositoryStudyDataProvider(dictionaryRepository, progressRepository)
+
+    /** 每日会话管理（第 5 层）：队列生成、结算、目标判定、补充学习。 */
+    val sessionManager: SessionManager =
+        SessionManager(studyDataProvider, sessionRepository, studyQueueEngine)
+
+    /** 学习会话缓存（第 5 层）：队列与当前卡，跨 00:00 作废。 */
+    val studySessionCache: StudySessionCache = StudySessionCache(appContext)
+
     /**
      * 按词典记录的 MDD URI 建立合并资源读取器。
      *
@@ -86,3 +106,39 @@ class AppContainer(context: Context) {
             }
     }
 }
+
+/**
+ * 第 5 层：把仓库适配为 engine 所需的 [StudyDataProvider]，
+ * engine 保持纯 JVM 可测试（跨层契约 5.4）。
+ */
+private class RepositoryStudyDataProvider(
+    private val dictionaries: DictionaryRepository,
+    private val progress: ProgressRepository,
+) : StudyDataProvider {
+
+    override suspend fun readyDictionaries(): List<DictionaryRef> =
+        dictionaries.getReadyDictionaries().map { DictionaryRef(it.id, it.name) }
+
+    override suspend fun dictionaryWordKeys(dictionaryId: String): List<String> =
+        dictionaries.getDictionaryWordKeys(dictionaryId)
+
+    override suspend fun allProgress(): List<WordProgressSnapshot> =
+        progress.getAll().map { it.toSnapshot() }
+
+    override suspend fun dueWordKeys(todayEpochDay: Long): List<String> =
+        progress.dueWordKeys(todayEpochDay)
+
+    override suspend fun pullReviewForward(wordKeys: Collection<String>, epochDay: Long) =
+        progress.pullReviewForward(wordKeys, epochDay)
+}
+
+private fun worlwindow.app.data.local.entity.GlobalWordProgressEntity.toSnapshot() =
+    WordProgressSnapshot(
+        wordKey = wordKey,
+        familiarity = familiarity,
+        nextReviewEpochDay = nextReviewEpochDay,
+        remainingToday = remainingToday,
+        lastAction = lastAction,
+        lastActionEpochDay = lastActionEpochDay,
+        everMarkedVeryFamiliar = everMarkedVeryFamiliar,
+    )

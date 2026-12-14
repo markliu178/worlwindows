@@ -69,6 +69,13 @@ interface EntryDao {
     @Query("SELECT COUNT(*) FROM entries WHERE dictionaryId = :dictionaryId")
     suspend fun countByDictionary(dictionaryId: String): Long
 
+    /** 第 5 层：词典全部单词（wordKey，词典原顺序，按单词去重）。 */
+    @Query(
+        "SELECT wordFolded FROM entries WHERE dictionaryId = :dictionaryId " +
+            "GROUP BY wordFolded ORDER BY MIN(id)",
+    )
+    suspend fun getDistinctWordKeys(dictionaryId: String): List<String>
+
     @Query("DELETE FROM entries WHERE dictionaryId = :dictionaryId")
     suspend fun deleteByDictionary(dictionaryId: String)
 }

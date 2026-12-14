@@ -93,6 +93,19 @@ data class SmartFilterSettings(
     val excludedPrefixes: String = "",
 )
 
+/** 第 5 层：设置层的筛选器转 engine 筛选器。 */
+fun SmartFilterSettings.toEngineFilter() = worlwindow.app.engine.SmartFilter(
+    excludeArabicDigits = excludeNumbers,
+    minLength = minLength,
+    maxLength = maxLength,
+    familiarityMin = minFamiliarity,
+    familiarityMax = maxFamiliarity,
+    excludedPrefixes = excludedPrefixes
+        .split(',')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() },
+)
+
 /**
  * 全部类型化设置。
  *

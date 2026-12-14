@@ -1,0 +1,369 @@
+package worlwindow.app.ui.screens.study
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import worlwindow.app.WorlWindowApplication
+import worlwindow.app.data.model.DictionarySummary
+import worlwindow.app.data.model.ParseStatus
+import worlwindow.app.data.model.toSummary
+import worlwindow.app.data.session.CachedStudySession
+import worlwindow.app.data.settings.AppSettings
+import worlwindow.app.data.settings.SmartFilterSettings
+import worlwindow.app.data.settings.toEngineFilter
+import worlwindow.app.engine.DictionaryRef
+import worlwindow.app.engine.DictionaryStudyStats
+import worlwindow.app.engine.SessionSnapshot
+import worlwindow.app.engine.StudyMode
+import worlwindow.app.util.TimeUtils
+import kotlin.random.Random
+
+/** 筛选后的单本词典“剩余 X / 共 Y”统计（需求 五.5）。 */
+data class DictionaryFilterStat(
+    val id: String,
+    val name: String,
+    val remaining: Int,
+    val total: Int,
+)
+
+/** 学习前置页 UI 状态（需求 三 学习 Tab）。 */
+data class StudyUiState(
+    val loading: Boolean = true,
+    val dictionaries: List<DictionarySummary> = emptyList(),
+    /** 当前选中的学习词典（仅一本，需求 三.4）。 */
+    val selectedDictionary: DictionarySummary? = null,
+    /** x：当前词典内曾标记“很熟悉”的不同单词数。 */
+    val x: Int = 0,
+    /** y：当前词典应用当前智能筛选器后的单词总数。 */
+    val y: Int = 0,
+    /** a：当日目标队列中已完成的不同单词数。 */
+    val a: Int = 0,
+    /** b：每日新学目标 + 当天到期复习总数。 */
+    val b: Int = 0,
+    val goalCompleted: Boolean = false,
+    val goalWordsEmpty: Boolean = true,
+    val filterStats: List<DictionaryFilterStat> = emptyList(),
+    /** 达成每日目标的固定文案弹窗（仅一次）。 */
+    val showCompletionDialog: Boolean = false,
+)
+
+/**
+ * 学习前置页 ViewModel（第 5 层）。
+ *
+ * - 结算检查 → 生成/恢复当日目标 → 刷新 a/b、x/y 与筛选统计；
+ * - 学习词典选择持久化（改变选择不影响其他学习设置）；
+ * - 目标学习、今日内容复习、再学一些入口写入会话缓存；
+ * - 达成每日目标弹出一次固定文案；退出补充学习提示“今日多学了 X 个单词，真棒！”。
+ */
+class StudyViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val container = (application as WorlWindowApplication).container
+    private val settingsRepository = container.settingsRepository
+    private val dictionaryRepository = container.dictionaryRepository
+    private val sessionManager = container.sessionManager
+    private val cache = container.studySessionCache
+
+    /** 最新设置快照，供各入口即时读取。 */
+    private var latestSettings: AppSettings = AppSettings()
+    private var latestSession: SessionSnapshot? = null
+
+    /** 补充学习本次批次（内存态）：杀进程不提示（需求 六.12）。 */
+    private var extraBatchActive = false
+    private var extraBatchWords: List<String> = emptyList()
+
+    private val _state = MutableStateFlow(StudyUiState())
+    val state: StateFlow<StudyUiState> = _state.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    /** 进入卡片学习页的一次性导航事件。 */
+    private val navigateEvents = Channel<Unit>(Channel.BUFFERED)
+    val navigateToCards = navigateEvents.consumeAsFlow()
+
+    val dictionaries = dictionaryRepository.observeDictionaries()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 全部学习设置（分组滚动设置的绑定源）。 */
+    val settings: StateFlow<AppSettings> = settingsRepository.observe()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+
+    init {
+        combine(
+            settingsRepository.observe(),
+            dictionaryRepository.observeDictionaries(),
+        ) { settings, dicts -> settings to dicts }
+            .onEach { (settings, dicts) -> refresh(settings, dicts) }
+            .launchIn(viewModelScope)
+    }
+
+    /** 恢复到学习 Tab（含首次进入）时调用：结算检查 + 退出补充学习提示。 */
+    fun onScreenResumed() {
+        viewModelScope.launch {
+            val batch = extraBatchWords
+            if (extraBatchActive) {
+                extraBatchActive = false
+                extraBatchWords = emptyList()
+                cache.clear()
+                val today = TimeUtils.todayEpochDay()
+                val count = sessionManager.countExtraOperated(batch, today)
+                _message.value = "今日多学了 $count 个单词，真棒！"
+            }
+            val dicts = dictionaryRepository.getAll().map { dict -> dict.toSummary() }
+            refresh(latestSettings, dicts)
+        }
+    }
+
+    /** 选择学习词典：只写词典 id，不影响其他学习设置（需求 三.3–3.4）。 */
+    fun selectDictionary(id: String) {
+        viewModelScope.launch { settingsRepository.setStudyDictionaryId(id) }
+    }
+
+    /** 每日新学数量。 */
+    fun setDailyNewTarget(target: Int) {
+        viewModelScope.launch { settingsRepository.setDailyNewTarget(target) }
+    }
+
+    fun setStudyOrder(order: worlwindow.app.data.settings.StudyOrder) {
+        viewModelScope.launch { settingsRepository.setStudyOrder(order) }
+    }
+
+    fun setSmartFilter(filter: SmartFilterSettings) {
+        viewModelScope.launch { settingsRepository.setSmartFilter(filter) }
+    }
+
+    fun setQuickLearnIntervalMs(intervalMs: Int) {
+        viewModelScope.launch { settingsRepository.setQuickLearnIntervalMs(intervalMs) }
+    }
+
+    fun setAutoPronounceEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setAutoPronounceEnabled(enabled) }
+    }
+
+    fun setAccent(accent: worlwindow.app.data.settings.Accent) {
+        viewModelScope.launch { settingsRepository.setAccent(accent) }
+    }
+
+    fun setSwipeSoundEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setSwipeSoundEnabled(enabled) }
+    }
+
+    fun setVibrationEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setVibrationEnabled(enabled) }
+    }
+
+    fun setExtraStudyCount(count: Int) {
+        viewModelScope.launch { settingsRepository.setExtraStudyCount(count) }
+    }
+
+    fun setGestureAngleDegrees(degrees: Int) {
+        viewModelScope.launch { settingsRepository.setGestureAngleDegrees(degrees) }
+    }
+
+    fun setShakeSensitivity(sensitivity: Float) {
+        viewModelScope.launch { settingsRepository.setShakeSensitivity(sensitivity) }
+    }
+
+    fun setShakeRecoveryStrategy(strategy: worlwindow.app.data.settings.ShakeRecoveryStrategy) {
+        viewModelScope.launch { settingsRepository.setShakeRecoveryStrategy(strategy) }
+    }
+
+    fun setShakePauseSeconds(seconds: Int) {
+        viewModelScope.launch { settingsRepository.setShakePauseSeconds(seconds) }
+    }
+
+    fun setContentOrder(order: worlwindow.app.data.settings.ContentOrder) {
+        viewModelScope.launch { settingsRepository.setContentOrder(order) }
+    }
+
+    fun setBackscreenSpeechOrder(order: worlwindow.app.data.settings.BackscreenSpeechOrder) {
+        viewModelScope.launch { settingsRepository.setBackscreenSpeechOrder(order) }
+    }
+
+    /**
+     * 开始每日目标学习：有当日 GOAL 缓存则恢复队列与当前卡，
+     * 否则以当日目标队列建立缓存（需求 六.8–6.9）。
+     */
+    fun startGoalStudy() {
+        viewModelScope.launch {
+            val today = TimeUtils.todayEpochDay()
+            val dictionaryId = latestSettings.studyDictionaryId ?: return@launch
+            val cached = cache.restore(today, dictionaryId)
+            if (cached == null || cached.mode != StudyMode.GOAL) {
+                val session = latestSession ?: sessionManager.todaySnapshot(today) ?: return@launch
+                cache.save(
+                    CachedStudySession(
+                        dateEpochDay = today,
+                        dictionaryId = dictionaryId,
+                        mode = StudyMode.GOAL,
+                        queueWords = session.goalWords,
+                        currentIndex = 0,
+                    ),
+                )
+            }
+            navigateEvents.send(Unit)
+        }
+    }
+
+    /** 今日内容复习：重放当日目标队列，不改变目标计数（需求 三.6、六.10）。 */
+    fun startContentReview() {
+        viewModelScope.launch {
+            val today = TimeUtils.todayEpochDay()
+            val dictionaryId = latestSettings.studyDictionaryId ?: return@launch
+            val session = latestSession ?: return@launch
+            if (session.goalWords.isEmpty()) return@launch
+            cache.save(
+                CachedStudySession(
+                    dateEpochDay = today,
+                    dictionaryId = dictionaryId,
+                    mode = StudyMode.CONTENT_REVIEW,
+                    queueWords = session.goalWords,
+                    currentIndex = 0,
+                ),
+            )
+            navigateEvents.send(Unit)
+        }
+    }
+
+    /** 再学一些：生成 N 个补充学习词并进入学习（需求 六.11），可反复点击。 */
+    fun startExtraStudy() {
+        viewModelScope.launch {
+            val today = TimeUtils.todayEpochDay()
+            val dictionaryId = latestSettings.studyDictionaryId ?: return@launch
+            val session = latestSession ?: return@launch
+            val (updated, batch) = sessionManager.startExtraStudy(
+                snapshot = session,
+                dictionaryId = dictionaryId,
+                count = latestSettings.extraStudyCount,
+                filter = latestSettings.smartFilter.toEngineFilter(),
+                order = latestSettings.studyOrder.toEngineOrder(),
+                random = Random.Default,
+            )
+            latestSession = updated
+            if (batch.isEmpty()) {
+                _message.value = "筛选后已无可补充学习的新单词"
+                return@launch
+            }
+            extraBatchActive = true
+            extraBatchWords = batch
+            cache.save(
+                CachedStudySession(
+                    dateEpochDay = today,
+                    dictionaryId = dictionaryId,
+                    mode = StudyMode.EXTRA,
+                    queueWords = batch,
+                    currentIndex = 0,
+                ),
+            )
+            navigateEvents.send(Unit)
+        }
+    }
+
+    /** 完成弹窗关闭：标记已展示（仅一次）并隐藏。 */
+    fun onCompletionDialogDismissed() {
+        val session = latestSession ?: return
+        _state.value = _state.value.copy(showCompletionDialog = false)
+        viewModelScope.launch { latestSession = sessionManager.markCelebrated(session) }
+    }
+
+    fun consumeMessage() {
+        _message.value = null
+    }
+
+    // ------------------------------------------------------------------ 内部
+
+    /**
+     * 刷新全页状态：结算 → 当日目标会话 → a/b、x/y、筛选统计。
+     *
+     * 当日尚未开始学习（无目标缓存且无完成记录）时允许按最新设置重建队列；
+     * 已开始的队列保持不变，用于中断恢复（需求 六.8）。
+     */
+    private suspend fun refresh(settings: AppSettings, dicts: List<DictionarySummary>) {
+        latestSettings = settings
+        val today = TimeUtils.todayEpochDay()
+
+        // 00:00 未完成自动结算（前台到点或下次打开时检查，需求 六.6）。
+        sessionManager.settleIfNeeded(today)
+
+        val filter = settings.smartFilter.toEngineFilter()
+        val selected = dicts.firstOrNull { it.id == settings.studyDictionaryId }
+        val ready = selected?.status == ParseStatus.READY
+
+        val session: SessionSnapshot? = if (ready) {
+            val dictionaryId = settings.studyDictionaryId!!
+            val cached = cache.restore(today, dictionaryId)
+            val existing = sessionManager.todaySnapshot(today)
+            val untouched = existing == null ||
+                (
+                    existing.completedCount == 0 &&
+                        !existing.completionCelebrated &&
+                        existing.extraCount == 0
+                    )
+            val forceRegenerate = untouched && cached?.mode != StudyMode.GOAL
+            sessionManager.ensureTodayPlan(
+                todayEpochDay = today,
+                dictionaryId = dictionaryId,
+                newTarget = settings.dailyNewTarget,
+                filter = filter,
+                order = settings.studyOrder.toEngineOrder(),
+                random = Random.Default,
+                forceRegenerate = forceRegenerate,
+            )
+        } else {
+            null
+        }
+
+        val refreshed = session?.let { sessionManager.refreshCompletion(it, today) }
+        latestSession = refreshed
+
+        val completed = refreshed?.let { sessionManager.isGoalCompleted(it, today) } ?: false
+        val stats = if (ready) {
+            sessionManager.studyStats(settings.studyDictionaryId!!, filter)
+        } else {
+            null
+        }
+        val filterStats = sessionManager
+            .filterStatsForAll(filter)
+            .map { (ref: DictionaryRef, stat: DictionaryStudyStats) ->
+                DictionaryFilterStat(ref.id, ref.name, stat.remainingWords, stat.totalWords)
+            }
+
+        val showDialog = completed &&
+            refreshed != null &&
+            !refreshed.completionCelebrated &&
+            refreshed.goalWords.isNotEmpty()
+
+        _state.value = StudyUiState(
+            loading = false,
+            dictionaries = dicts,
+            selectedDictionary = if (ready) selected else null,
+            x = stats?.everVeryFamiliarCount ?: 0,
+            y = stats?.remainingWords ?: 0,
+            a = refreshed?.completedCount ?: 0,
+            b = refreshed?.plannedTotal ?: 0,
+            goalCompleted = completed,
+            goalWordsEmpty = refreshed?.goalWords?.isEmpty() ?: true,
+            filterStats = filterStats,
+            showCompletionDialog = showDialog,
+        )
+    }
+
+    private fun worlwindow.app.data.settings.StudyOrder.toEngineOrder() =
+        when (this) {
+            worlwindow.app.data.settings.StudyOrder.DICTIONARY_ORDER ->
+                worlwindow.app.engine.StudyOrder.DICTIONARY_ORDER
+            worlwindow.app.data.settings.StudyOrder.RANDOM ->
+                worlwindow.app.engine.StudyOrder.RANDOM
+        }
+}

@@ -1,62 +1,613 @@
 package worlwindow.app.ui.screens.study
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import worlwindow.app.R
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import worlwindow.app.data.settings.Accent
+import worlwindow.app.data.settings.AppSettings
+import worlwindow.app.data.settings.BackscreenSpeechOrder
+import worlwindow.app.data.settings.ContentOrder
+import worlwindow.app.data.settings.ShakeRecoveryStrategy
+import worlwindow.app.data.settings.StudyOrder
+import worlwindow.app.util.AppConstants
 
 /**
- * 学习前置页。
+ * 学习前置页（需求 三 学习 Tab 1–8）。
  *
- * 第 1 层：书籍卡与入口按钮占位。
- * 第 5/7 层：x/y、筛选器、分组设置、每日目标状态。
+ * 上方：当前学习词典书籍卡（x/y）与学习入口；每日目标完成后显示
+ * “今日内容复习”（上）与“再学一些”（下）。下方：分组滚动设置。
  */
 @Composable
 fun StudyScreen(onStartStudy: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.study_title),
-            style = MaterialTheme.typography.headlineMedium,
-        )
-        Spacer(Modifier.height(20.dp))
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(20.dp)) {
+    val viewModel: StudyViewModel = viewModel()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // 回到学习 Tab（含首次进入与从卡片页返回）：结算检查 + 补充学习退出提示
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.onScreenResumed()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 进入卡片学习页的一次性导航事件
+    LaunchedEffect(Unit) {
+        viewModel.navigateToCards.collect { onStartStudy() }
+    }
+
+    LaunchedEffect(message) {
+        message?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.consumeMessage()
+        }
+    }
+
+    // 达成每日目标的固定文案弹窗（仅一次）
+    if (state.showCompletionDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.onCompletionDialogDismissed() },
+            confirmButton = {
+                TextButton(onClick = { viewModel.onCompletionDialogDismissed() }) {
+                    Text("好的")
+                }
+            },
+            text = {
                 Text(
-                    text = "尚未选择学习词典",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "今日学习已完成，离出国更进一步啦！",
+                    style = MaterialTheme.typography.bodyLarge,
                 )
-                Spacer(Modifier.height(8.dp))
+            },
+        )
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "学习",
+                style = MaterialTheme.typography.headlineMedium,
+            )
+
+            // ------------------------------------------------ 上方书籍卡与入口
+            if (state.selectedDictionary == null) {
+                DictionaryPicker(state = state, onSelect = viewModel::selectDictionary)
+            } else {
+                StudyBookCard(
+                    state = state,
+                    onStartGoal = viewModel::startGoalStudy,
+                    onStartContentReview = viewModel::startContentReview,
+                    onStartExtra = viewModel::startExtraStudy,
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(4.dp))
+
+            // ------------------------------------------------ 下方分组滚动设置
+            SettingsGroup(title = "学习") {
+                StepperRow(
+                    label = "每日新学数量",
+                    value = settings.dailyNewTarget,
+                    min = 1,
+                    max = AppSettings.MAX_DAILY_NEW_TARGET,
+                    onChange = viewModel::setDailyNewTarget,
+                )
+                SegmentedRow(
+                    label = "学习顺序",
+                    options = listOf("随机" to StudyOrder.RANDOM, "词典原顺序" to StudyOrder.DICTIONARY_ORDER),
+                    current = settings.studyOrder,
+                    display = { order -> if (order == StudyOrder.RANDOM) "随机" else "词典原顺序" },
+                    onSelect = viewModel::setStudyOrder,
+                )
                 Text(
-                    text = "每本词典一张书籍卡，x/y 显示在卡片上",
+                    text = "智能筛选器（多项 AND 叠加）",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                SwitchRow(
+                    label = "剔除包含阿拉伯数字的单词",
+                    checked = settings.smartFilter.excludeNumbers,
+                    onChange = { enabled ->
+                        viewModel.setSmartFilter(settings.smartFilter.copy(excludeNumbers = enabled))
+                    },
+                )
+                StepperRow(
+                    label = "单词长度下限（0 = 不限）",
+                    value = settings.smartFilter.minLength ?: 0,
+                    min = 0,
+                    max = 30,
+                    display = { value -> if (value == 0) "不限" else "$value" },
+                    onChange = { value ->
+                        viewModel.setSmartFilter(settings.smartFilter.copy(minLength = value.takeIf { it > 0 }))
+                    },
+                )
+                StepperRow(
+                    label = "单词长度上限（0 = 不限）",
+                    value = settings.smartFilter.maxLength ?: 0,
+                    min = 0,
+                    max = 30,
+                    display = { value -> if (value == 0) "不限" else "$value" },
+                    onChange = { value ->
+                        viewModel.setSmartFilter(settings.smartFilter.copy(maxLength = value.takeIf { it > 0 }))
+                    },
+                )
+                StepperRow(
+                    label = "熟悉度下限",
+                    value = settings.smartFilter.minFamiliarity,
+                    min = -3,
+                    max = 100,
+                    onChange = { value ->
+                        viewModel.setSmartFilter(settings.smartFilter.copy(minFamiliarity = value))
+                    },
+                )
+                StepperRow(
+                    label = "熟悉度上限",
+                    value = settings.smartFilter.maxFamiliarity,
+                    min = -3,
+                    max = 100,
+                    onChange = { value ->
+                        viewModel.setSmartFilter(settings.smartFilter.copy(maxFamiliarity = value))
+                    },
+                )
+                PrefixExclusionRow(
+                    initial = settings.smartFilter.excludedPrefixes,
+                    onCommit = { prefixes ->
+                        viewModel.setSmartFilter(settings.smartFilter.copy(excludedPrefixes = prefixes))
+                    },
+                )
+                // 每次设置筛选后，显示每本词典“剩余 X / 共 Y”（需求 五.5）
+                Text(
+                    text = "筛选结果（剩余为应用筛选后的单词数）",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                state.filterStats.forEach { stat ->
+                    Text(
+                        text = "${stat.name}：剩余 ${stat.remaining} / 共 ${stat.total}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            SettingsGroup(title = "快速学习") {
+                SliderRow(
+                    label = "自动推进间隔",
+                    initial = settings.quickLearnIntervalMs.toFloat(),
+                    valueRange = AppConstants.MIN_QUICK_LEARN_INTERVAL_MS.toFloat()..
+                        AppConstants.MAX_QUICK_LEARN_INTERVAL_MS.toFloat(),
+                    display = { "${it.toInt()} 毫秒" },
+                    onCommit = { viewModel.setQuickLearnIntervalMs(it.toInt()) },
+                )
+            }
+
+            SettingsGroup(title = "发音与反馈") {
+                SwitchRow(
+                    label = "自动发音",
+                    checked = settings.autoPronounceEnabled,
+                    onChange = viewModel::setAutoPronounceEnabled,
+                )
+                SegmentedRow(
+                    label = "发音口音",
+                    options = listOf("英式" to Accent.BRITISH, "美式" to Accent.AMERICAN),
+                    current = settings.accent,
+                    display = { accent -> if (accent == Accent.BRITISH) "英式" else "美式" },
+                    onSelect = viewModel::setAccent,
+                )
+                SwitchRow(
+                    label = "滑动音效",
+                    checked = settings.swipeSoundEnabled,
+                    onChange = viewModel::setSwipeSoundEnabled,
+                )
+                SwitchRow(
+                    label = "振动反馈",
+                    checked = settings.vibrationEnabled,
+                    onChange = viewModel::setVibrationEnabled,
+                )
+            }
+
+            SettingsGroup(title = "补充学习") {
+                StepperRow(
+                    label = "每次“再学一些”的单词数量",
+                    value = settings.extraStudyCount,
+                    min = 1,
+                    max = AppSettings.MAX_EXTRA_STUDY_COUNT,
+                    onChange = viewModel::setExtraStudyCount,
+                )
+            }
+
+            SettingsGroup(title = "手势") {
+                SliderRow(
+                    label = "手势角度",
+                    initial = settings.gestureAngleDegrees.toFloat(),
+                    valueRange = AppSettings.MIN_GESTURE_ANGLE_DEGREES.toFloat()..
+                        AppSettings.MAX_GESTURE_ANGLE_DEGREES.toFloat(),
+                    display = { "${it.toInt()}°" },
+                    onCommit = { viewModel.setGestureAngleDegrees(it.toInt()) },
+                )
+                SliderRow(
+                    label = "摇一摇灵敏度",
+                    initial = settings.shakeSensitivity,
+                    valueRange = 0f..1f,
+                    display = { String.format("%.0f%%", it * 100) },
+                    onCommit = { viewModel.setShakeSensitivity(it) },
+                )
+                SegmentedRow(
+                    label = "摇一摇恢复策略",
+                    options = listOf(
+                        "关闭快速学习，手动恢复" to ShakeRecoveryStrategy.CLOSE_QUICK_LEARN,
+                        "暂停后自动继续" to ShakeRecoveryStrategy.PAUSE_THEN_RESUME,
+                    ),
+                    current = settings.shakeRecoveryStrategy,
+                    display = { strategy ->
+                        if (strategy == ShakeRecoveryStrategy.CLOSE_QUICK_LEARN) {
+                            "关闭快速学习，手动恢复"
+                        } else {
+                            "暂停后自动继续"
+                        }
+                    },
+                    onSelect = viewModel::setShakeRecoveryStrategy,
+                )
+                if (settings.shakeRecoveryStrategy == ShakeRecoveryStrategy.PAUSE_THEN_RESUME) {
+                    SliderRow(
+                        label = "摇一摇暂停时长",
+                        initial = settings.shakePauseSeconds.toFloat(),
+                        valueRange = AppConstants.MIN_BACKSCREEN_PAUSE_SECONDS.toFloat()..
+                            AppConstants.MAX_BACKSCREEN_PAUSE_SECONDS.toFloat(),
+                        steps = AppConstants.MAX_BACKSCREEN_PAUSE_SECONDS -
+                            AppConstants.MIN_BACKSCREEN_PAUSE_SECONDS - 1,
+                        display = { "${it.toInt()} 秒" },
+                        onCommit = { viewModel.setShakePauseSeconds(it.toInt()) },
+                    )
+                }
+            }
+
+            SettingsGroup(title = "外观") {
+                SegmentedRow(
+                    label = "标题/主体顺序",
+                    options = listOf(
+                        "标题在上" to ContentOrder.TITLE_FIRST,
+                        "主体在上" to ContentOrder.BODY_FIRST,
+                    ),
+                    current = settings.contentOrder,
+                    display = { order -> if (order == ContentOrder.TITLE_FIRST) "标题在上" else "主体在上" },
+                    onSelect = viewModel::setContentOrder,
+                )
+                Text(
+                    text = "底色、图片背景与遮罩等外观设置与词典 Tab 共用同一入口，后续层接入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(16.dp))
-                Button(onClick = onStartStudy) {
-                    Text("学习")
+            }
+
+            SettingsGroup(title = "背屏学习模式") {
+                SegmentedRow(
+                    label = "中英文发音顺序",
+                    options = listOf(
+                        "英文先" to BackscreenSpeechOrder.ENGLISH_FIRST,
+                        "中文先" to BackscreenSpeechOrder.CHINESE_FIRST,
+                    ),
+                    current = settings.backscreenSpeechOrder,
+                    display = { order ->
+                        if (order == BackscreenSpeechOrder.ENGLISH_FIRST) "英文先" else "中文先"
+                    },
+                    onSelect = viewModel::setBackscreenSpeechOrder,
+                )
+                Text(
+                    text = "背屏学习模式不设总开关，仅当应用处于前台时锁屏自动进入，后续层接入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/** 未选择学习词典时展示可选词典（只能选一本，需求 三.4）。 */
+@Composable
+private fun DictionaryPicker(
+    state: StudyUiState,
+    onSelect: (String) -> Unit,
+) {
+    val readyDictionaries = state.dictionaries.filter {
+        it.status == worlwindow.app.data.model.ParseStatus.READY
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = "选择学习词典（只能选择一本）",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.height(8.dp))
+            if (readyDictionaries.isEmpty()) {
+                Text(
+                    text = "暂无可用词典，请先在词典 Tab 导入",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                readyDictionaries.forEach { dictionary ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = false,
+                            onClick = { onSelect(dictionary.id) },
+                        )
+                        Text(
+                            text = dictionary.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** 当前词典书籍卡与学习入口（需求 三.1、三.5–3.6）。 */
+@Composable
+private fun StudyBookCard(
+    state: StudyUiState,
+    onStartGoal: () -> Unit,
+    onStartContentReview: () -> Unit,
+    onStartExtra: () -> Unit,
+) {
+    val dictionary = state.selectedDictionary ?: return
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = dictionary.name,
+                style = MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(4.dp))
+            // x/y 显示在这张卡上（需求 三.5）
+            Text(
+                text = "x/y：${state.x} / ${state.y}",
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "今日进度 a/b：${state.a} / ${state.b}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(16.dp))
+            if (!state.goalCompleted) {
+                Button(
+                    onClick = onStartGoal,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.goalWordsEmpty,
+                ) {
+                    Text(text = if (state.goalWordsEmpty) "今日暂无可学单词" else "学习")
+                }
+            } else {
+                // 每日目标完成后的两个入口，“今日内容复习”在上（需求 三.6）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onStartContentReview,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("今日内容复习")
+                    }
+                    OutlinedButton(
+                        onClick = onStartExtra,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("再学一些")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 分组设置标题（需求 三.2）。 */
+@Composable
+private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    label: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/** 数值步进行（点击 ± 提交，避免输入法未提交触发整页重算）。 */
+@Composable
+private fun StepperRow(
+    label: String,
+    value: Int,
+    min: Int,
+    max: Int,
+    display: (Int) -> String = { "$it" },
+    onChange: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
         Text(
-            text = "分组设置：学习 / 快速学习 / 发音与反馈 / 补充学习 / 手势 / 外观 / 背屏学习模式",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = "$label：${display(value)}",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = { if (value > min) onChange(value - 1) }) {
+            Text("−", style = MaterialTheme.typography.titleLarge)
+        }
+        IconButton(onClick = { if (value < max) onChange(value + 1) }) {
+            Text("+", style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
+
+/** 单选分段行。 */
+@Composable
+private fun <T> SegmentedRow(
+    label: String,
+    options: List<Pair<String, T>>,
+    current: T,
+    display: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "$label：${display(current)}",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (optionLabel, optionValue) ->
+                OutlinedButton(
+                    onClick = { onSelect(optionValue) },
+                    enabled = optionValue != current,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(optionLabel, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** 滑动条行：拖动结束才提交，避免重算风暴。 */
+@Composable
+private fun SliderRow(
+    label: String,
+    initial: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    display: (Float) -> String,
+    steps: Int = 0,
+    onCommit: (Float) -> Unit,
+) {
+    var value by remember(initial) { mutableFloatStateOf(initial) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "$label：${display(value)}",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Slider(
+            value = value,
+            onValueChange = { value = it },
+            valueRange = valueRange,
+            steps = steps,
+            onValueChangeFinished = { onCommit(value) },
+        )
+    }
+}
+
+/** 前缀剔除输入行：逗号分隔、大小写不敏感（需求 五.5）。 */
+@Composable
+private fun PrefixExclusionRow(
+    initial: String,
+    onCommit: (String) -> Unit,
+) {
+    var text by remember(initial) { mutableStateOf(initial) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "剔除前缀（逗号分隔，大小写不敏感）",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("例如：a, un, re") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onCommit(text) }),
+            trailingIcon = {
+                TextButton(onClick = { onCommit(text) }) { Text("保存") }
+            },
         )
     }
 }

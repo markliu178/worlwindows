@@ -1,5 +1,6 @@
 package worlwindow.app.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -20,8 +21,10 @@ data class GlobalWordProgressEntity(
     val nextReviewEpochDay: Long = 0,
     /** 当日剩余重现次数。 */
     val remainingToday: Int = 0,
-    /** 最后一次操作：KNOWN / UNKNOWN / VERY_FAMILIAR。 */
+    /** 最后一次操作：KNOWN / UNKNOWN / VERY_FAMILIAR / QUICK_LEARN。 */
     val lastAction: String? = null,
+    /** 最近一次操作发生在本地哪一天（EpochDay）；0 表示从未操作。第 5 层新增。 */
+    @ColumnInfo(defaultValue = "0") val lastActionEpochDay: Long = 0,
     val everMarkedVeryFamiliar: Boolean = false,
     val updatedAt: Long = 0,
 )
