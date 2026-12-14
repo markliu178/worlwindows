@@ -49,6 +49,15 @@ class StorageAccess(private val context: Context) {
         )
     }
 
+    /** 系统文件夹选择器（SAF 树）；用于选择词典文件夹后批量识别其中全部词典。 */
+    fun createOpenTreeIntent(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+        addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+        )
+    }
+
     /**
      * 持久化选择结果中的 URI 权限，重启后仍可访问。
      *

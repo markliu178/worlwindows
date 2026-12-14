@@ -152,6 +152,9 @@ data class AppSettings(
 
     // 背屏学习模式（无总开关，需求 九.1；仅中英文发音顺序可配）
     val backscreenSpeechOrder: BackscreenSpeechOrder = BackscreenSpeechOrder.ENGLISH_FIRST,
+
+    // 词典文件夹（需求变更：选择文件夹后自动识别并导入其中全部词典）
+    val dictionaryFolderUri: String? = null,
 ) {
     companion object {
         const val DEFAULT_DAILY_NEW_TARGET = 20

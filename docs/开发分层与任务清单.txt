@@ -769,6 +769,26 @@ Kotlin 源码：
   :app:assembleDebug 成功（debug APK 约 25MB）；aapt 权限检查仍仅
   READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
 
+2026-12-15  需求变更：词典导入改为文件夹式（对第 3 层的增强，不改变其已完成状态）：
+- 需求变更记录：原流程为逐本选择 MDX/MDD 导入；现改为“用户选择词典文件夹，
+  软件将其识别为词典文件夹并自动加载其中全部词典”，单文件导入保留为次要入口。
+- 新增 parser/DictionaryFolderScanner.kt：扫描文件夹（本层不递归子文件夹）内全部
+  .mdx 各为一本词典，同名 .mdd（含 demo.1.mdd 分卷）经 MddPairing 自动配对。
+- 新增 data/saf/StorageAccess.createOpenTreeIntent() 与
+  ui/common/rememberFolderPicker：ACTION_OPEN_DOCUMENT_TREE + 持久化整棵树权限。
+- 新增设置项 dictionary.folder_uri（SettingsKeys / AppSettings /
+  SettingsRepository.setDictionaryFolderUri）：文件夹 URI 持久化，schema 未变。
+- 修改 ui/screens/dictionary/DictionaryViewModel.kt：setFolder / rescanFolder /
+  scanFolder——导入新词典、自动重试解析失败的词典、跳过已就绪的同名词典；
+  启动时自动扫描文件夹导入新增词典（文件夹内词典自动可用）。
+- 修改 ui/screens/dictionary/DictionaryScreen.kt：主按钮改为“选择词典文件夹”，
+  显示当前文件夹名与“重新扫描文件夹”，保留“导入单个词典文件”次要入口。
+- 修改 data/AppContainer.kt：装配 dictionaryFolderScanner。
+- 验证：JDK 17 + Android SDK 34 下 :app:testDebugUnitTest 通过（84 个测试）、
+  :app:assembleDebug 成功；aapt 权限检查仍仅存储(maxSdk 29)与 VIBRATE，无 INTERNET。
+- 边界：仅扫描所选文件夹本层；MDD 与 MDX 需在同一个文件夹内；未做真机验证，
+  SAF 文件夹选择器在部分厂商 ROM 的交互差异待真机确认。
+
 ================================================
 8. 待确认问题
 ================================================
@@ -795,3 +815,6 @@ Kotlin 源码：
     无真实操作数据，a 保持 0、目标不会自动完成。完成弹窗第 5 层在学习前置页按
     “当日完成且未庆祝”展示一次，卡片页达成瞬间的弹窗、返回键退出时写缓存
     （StudySessionCache.save）需第 7 层接入；第 10 层背屏模式沿用本层结算与缓存。
+8.11 词典导入已按用户要求改为文件夹式（2026-12-15 变更，见第 7 节变更记录）：
+    选择文件夹后自动识别并导入其中全部 MDX/MDD；仅扫描本层、需 MDX 与 MDD 同目录；
+    单文件导入保留为次要入口。若后续要求递归子文件夹或多词典文件夹，再另行确认。

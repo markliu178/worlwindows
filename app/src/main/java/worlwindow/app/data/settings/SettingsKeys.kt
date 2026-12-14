@@ -50,4 +50,7 @@ object SettingsKeys {
 
     // 背屏学习模式（需求 九.7）
     const val BACKSCREEN_SPEECH_ORDER = "backscreen.speech_order"
+
+    // 词典文件夹（需求变更：文件夹式导入）
+    const val DICTIONARY_FOLDER_URI = "dictionary.folder_uri"
 }

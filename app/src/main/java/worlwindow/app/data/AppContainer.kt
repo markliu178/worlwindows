@@ -25,6 +25,7 @@ import worlwindow.app.engine.StudyDataProvider
 import worlwindow.app.engine.StudyQueueEngine
 import worlwindow.app.engine.StudySessionController
 import worlwindow.app.engine.WordProgressSnapshot
+import worlwindow.app.parser.DictionaryFolderScanner
 import worlwindow.app.parser.DictionaryImporter
 import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.MdxParser
@@ -53,6 +54,9 @@ class AppContainer(context: Context) {
 
     val dictionaryImporter: DictionaryImporter =
         DictionaryImporter(appContext, dictionaryRepository, mdxParser, storageAccess)
+
+    /** 词典文件夹扫描器（需求变更：文件夹式导入）。 */
+    val dictionaryFolderScanner: DictionaryFolderScanner = DictionaryFolderScanner(appContext)
 
     val progressRepository: ProgressRepository =
         ProgressRepository(database.progressDao())

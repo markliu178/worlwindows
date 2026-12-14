@@ -39,10 +39,11 @@ import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.ui.common.rememberDocumentPicker
+import worlwindow.app.ui.common.rememberFolderPicker
 import worlwindow.app.ui.common.rememberMultipleDocumentsPicker
 import worlwindow.app.ui.common.rememberStoragePermissionRequest
 
-/** 词典 Tab：仅覆盖导入、状态、排序、删除和词条列举。 */
+/** 词典 Tab：文件夹式导入、状态、排序、删除和词条列举。 */
 @Composable
 fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val dictionaries by viewModel.dictionaries.collectAsStateWithLifecycle()
@@ -51,10 +52,15 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val message by viewModel.message.collectAsStateWithLifecycle()
     val expandedEntries by viewModel.expandedEntries.collectAsStateWithLifecycle()
     val entries by viewModel.entries.collectAsStateWithLifecycle()
+    val folderUri by viewModel.folderUri.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<DictionarySummary?>(null) }
     var pendingMdx by remember { mutableStateOf<Uri?>(null) }
+    var showSingleFileImport by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val folderPicker = rememberFolderPicker { treeUri ->
+        if (treeUri != null) viewModel.setFolder(treeUri)
+    }
     val mddPicker = rememberMultipleDocumentsPicker { mddUris ->
         pendingMdx?.let { mdxUri -> viewModel.import(mdxUri, mddUris) }
         pendingMdx = null
@@ -66,7 +72,16 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
         }
     }
     val requestStoragePermission = rememberStoragePermissionRequest { granted ->
-        if (granted) mdxPicker() else viewModel.showStoragePermissionError()
+        if (!granted) {
+            viewModel.showStoragePermissionError()
+            return@rememberStoragePermissionRequest
+        }
+        if (showSingleFileImport) {
+            showSingleFileImport = false
+            mdxPicker()
+        } else {
+            folderPicker()
+        }
     }
 
     LaunchedEffect(message) {
@@ -113,15 +128,35 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     enabled = !importing,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (importing) "正在导入…" else "导入 MDX / MDD")
+                    Text(if (importing) "正在扫描导入…" else "选择词典文件夹")
                 }
             }
             item {
                 Text(
-                    text = stringResource(R.string.dictionary_placeholder),
+                    text = folderUri?.let { "词典文件夹：${folderDisplayName(it)}" }
+                        ?: "选择一个文件夹，其中的全部 MDX/MDD 会自动识别为词典",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (folderUri != null) {
+                item {
+                    TextButton(
+                        onClick = { viewModel.rescanFolder() },
+                        enabled = !importing,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("重新扫描文件夹") }
+                }
+            }
+            item {
+                TextButton(
+                    onClick = {
+                        showSingleFileImport = true
+                        requestStoragePermission()
+                    },
+                    enabled = !importing,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("导入单个词典文件（MDX + MDD）") }
             }
             if (dictionaries.isEmpty()) {
                 item {
@@ -257,3 +292,10 @@ private fun statusLabel(status: ParseStatus): String = when (status) {
     ParseStatus.READY -> "解析完成"
     ParseStatus.FAILED -> "解析失败"
 }
+
+/** 从 SAF 树 URI 提取可读的文件夹显示名。 */
+private fun folderDisplayName(treeUri: String): String =
+    Uri.decode(treeUri)
+        .removeSuffix("/")
+        .substringAfterLast('/')
+        .ifBlank { treeUri }

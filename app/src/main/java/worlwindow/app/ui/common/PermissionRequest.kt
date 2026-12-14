@@ -73,6 +73,31 @@ fun rememberDocumentPicker(
     }
 }
 
+/** SAF 文件夹选择（Compose 封装）：选择词典文件夹，持久化整棵树的访问权限。 */
+@Composable
+fun rememberFolderPicker(onPicked: (Uri?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val storageAccess = remember(context) { StorageAccess(context.applicationContext) }
+    val currentOnPicked by rememberUpdatedState(onPicked)
+
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        val uri = data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            storageAccess.persistPermission(uri, data.flags)
+            currentOnPicked(uri)
+        } else {
+            currentOnPicked(null)
+        }
+    }
+
+    return {
+        launcher.launch(storageAccess.createOpenTreeIntent())
+    }
+}
+
 /** 多选 SAF 文件，用于一次选择同一 MDX 的多个 MDD 分卷。 */
 @Composable
 fun rememberMultipleDocumentsPicker(

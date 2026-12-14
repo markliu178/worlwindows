@@ -146,6 +146,12 @@ class SettingsRepository(
     suspend fun setBackscreenSpeechOrder(order: BackscreenSpeechOrder) =
         put(SettingsKeys.BACKSCREEN_SPEECH_ORDER, order.name)
 
+    // ------------------------------------------------------------ 词典文件夹
+
+    /** 设置词典文件夹（SAF 树 URI）；传 null 取消文件夹。 */
+    suspend fun setDictionaryFolderUri(uri: String?) =
+        putOrDelete(SettingsKeys.DICTIONARY_FOLDER_URI, uri?.takeIf { it.isNotBlank() })
+
     // ------------------------------------------------------------------ 内部
 
     private suspend fun put(key: String, value: String) =
@@ -288,6 +294,8 @@ class SettingsRepository(
             backscreenSpeechOrder = values[SettingsKeys.BACKSCREEN_SPEECH_ORDER]
                 ?.let { BackscreenSpeechOrder.fromStorage(it) }
                 ?: defaults.backscreenSpeechOrder,
+            dictionaryFolderUri = values[SettingsKeys.DICTIONARY_FOLDER_URI]
+                ?.takeIf { it.isNotBlank() },
         )
     }
 }

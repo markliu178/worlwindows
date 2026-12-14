@@ -14,6 +14,7 @@ import worlwindow.app.WorlWindowApplication
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.parser.ImportResult
+import worlwindow.app.parser.mdd.MddPairing
 
 class DictionaryViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as WorlWindowApplication).container
@@ -37,6 +38,106 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     private val _entries = MutableStateFlow<Map<String, List<EntryEntity>>>(emptyMap())
     val entries: StateFlow<Map<String, List<EntryEntity>>> = _entries.asStateFlow()
 
+    /** 已设置的词典文件夹（SAF 树 URI）；null 表示尚未设置。 */
+    private val _folderUri = MutableStateFlow<String?>(null)
+    val folderUri: StateFlow<String?> = _folderUri.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val settings = container.settingsRepository.load()
+            val folder = settings.dictionaryFolderUri
+            _folderUri.value = folder
+            // 启动时自动扫描词典文件夹，导入新增的词典（需求：文件夹内所有词典自动可用）。
+            folder?.let { scanFolder(Uri.parse(it), userInitiated = false) }
+        }
+    }
+
+    /**
+     * 选择并设置词典文件夹（需求变更：文件夹式导入）。
+     * 持久化文件夹 URI 后扫描并导入其中全部 MDX；
+     * 已就绪的同名词典跳过，解析失败的自动重试。
+     */
+    fun setFolder(treeUri: Uri) {
+        if (_importing.value) return
+        viewModelScope.launch {
+            _folderUri.value = treeUri.toString()
+            container.settingsRepository.setDictionaryFolderUri(treeUri.toString())
+            scanFolder(treeUri, userInitiated = true)
+        }
+    }
+
+    /** 手动重新扫描已设置的词典文件夹。 */
+    fun rescanFolder() {
+        val folder = _folderUri.value ?: return
+        scanFolder(Uri.parse(folder), userInitiated = true)
+    }
+
+    /** 扫描文件夹：导入新词典、重试失败词典；已就绪词典跳过。 */
+    private fun scanFolder(treeUri: Uri, userInitiated: Boolean) {
+        if (_importing.value) return
+        viewModelScope.launch {
+            _importing.value = true
+            _message.value = null
+            try {
+                val scanned = container.dictionaryFolderScanner.scan(treeUri)
+                if (scanned.isEmpty()) {
+                    _message.value = "文件夹内未找到 MDX 词典"
+                    return@launch
+                }
+                val existing = repository.getAll().associateBy { it.name }
+                val pending = scanned.filter { scannedDict ->
+                    val current = existing[MddPairing.mdxBaseName(scannedDict.mdxName)]
+                    current == null || current.parseStatus == ParseStatus.FAILED.name
+                }
+                if (pending.isEmpty()) {
+                    _message.value = if (userInitiated) {
+                        "文件夹内没有新词典，共 ${scanned.size} 本已就绪"
+                    } else {
+                        null
+                    }
+                    return@launch
+                }
+                var totalEntries = 0L
+                var failedCount = 0
+                pending.forEach { scannedDict ->
+                    when (
+                        val result = container.dictionaryImporter.import(
+                            scannedDict.mdxUri,
+                            scannedDict.mddUris,
+                        ) { update ->
+                            _progress.value = _progress.value +
+                                (update.dictionaryId to update.percent)
+                            clearEntryPreview(update.dictionaryId)
+                        }
+                    ) {
+                        is ImportResult.Success -> {
+                            totalEntries += result.entryCount
+                            clearEntryPreview(result.dictionaryId)
+                        }
+
+                        is ImportResult.Failure -> {
+                            failedCount += 1
+                            result.dictionaryId?.let(::clearEntryPreview)
+                        }
+                    }
+                }
+                _message.value = when {
+                    failedCount == 0 ->
+                        "导入完成 ${pending.size} 本，共 $totalEntries 条词条"
+
+                    else ->
+                        "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败"
+                }
+            } catch (error: Exception) {
+                _message.value = "文件夹扫描失败，请重新选择词典文件夹"
+            } finally {
+                _importing.value = false
+                _progress.value = emptyMap()
+            }
+        }
+    }
+
+    /** 保留单文件导入：一次选择一本 MDX 及其 MDD（旧导入方式）。 */
     fun import(mdxUri: Uri, mddUris: List<Uri>) {
         if (_importing.value) return
         viewModelScope.launch {
