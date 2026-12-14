@@ -1,0 +1,184 @@
+package worlwindow.app.ui.components
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import worlwindow.app.R
+import worlwindow.app.data.settings.ContentOrder
+import worlwindow.app.ui.screens.card.CardContent
+
+/**
+ * 学习卡片内容（第 7 层，需求 七 竖屏布局 2–6）。
+ *
+ * - 标题（单词 + 音标）与主体（释义 + 例句）的顺序由 [contentOrder] 决定，
+ *   “交换”按钮切换（需求 五.14，顺序持久化）；
+ * - 释义每条一行、最多 6 行，超出提示“下滑查看详情”，卡片内不滚动；
+ * - 例句最多 2 行省略，完整内容在详情页；
+ * - 可点击区域仅音标文字本体（发音实现属第 9 层，此处回调占位）。
+ */
+@Composable
+fun WordCard(
+    content: CardContent,
+    contentOrder: ContentOrder,
+    onPronounceUk: () -> Unit,
+    onPronounceUs: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val titleBlock: @Composable () -> Unit = {
+                FamiliarityBadge(familiarity = content.familiarity)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = content.displayWord,
+                    style = MaterialTheme.typography.headlineMedium,
+                    letterSpacing = MaterialTheme.typography.headlineMedium.letterSpacing * 2,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                PhoneticRow(
+                    phoneticUk = content.phoneticUk?.takeUnless { it.isBlank() },
+                    phoneticUs = content.phoneticUs?.takeUnless { it.isBlank() },
+                    onPronounceUk = onPronounceUk,
+                    onPronounceUs = onPronounceUs,
+                )
+            }
+            val bodyBlock: @Composable () -> Unit = {
+                DefinitionBlock(
+                    definitions = content.definitions,
+                    hasMore = content.hasMoreDefinitions,
+                )
+                if (content.example != null) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = content.example,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            if (contentOrder == ContentOrder.TITLE_FIRST) {
+                titleBlock()
+                Spacer(Modifier.height(22.dp))
+                bodyBlock()
+            } else {
+                bodyBlock()
+                Spacer(Modifier.height(22.dp))
+                titleBlock()
+            }
+        }
+    }
+}
+
+/** 副标题：左英式、右美式音标；仅音标文字本体可点击（需求 七.3、七.6）。 */
+@Composable
+private fun PhoneticRow(
+    phoneticUk: String?,
+    phoneticUs: String?,
+    onPronounceUk: () -> Unit,
+    onPronounceUs: () -> Unit,
+) {
+    if (phoneticUk == null && phoneticUs == null) return
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (phoneticUk != null) {
+            Text(
+                text = "/$phoneticUk/",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                modifier = Modifier.clickable(onClick = onPronounceUk),
+            )
+        }
+        if (phoneticUk != null && phoneticUs != null) {
+            Spacer(Modifier.width(28.dp))
+        }
+        if (phoneticUs != null) {
+            Text(
+                text = "/$phoneticUs/",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                modifier = Modifier.clickable(onClick = onPronounceUs),
+            )
+        }
+    }
+}
+
+/** 释义条目：每条单独一行、最多 6 行；超出显示“下滑查看详情”（需求 七.4）。 */
+@Composable
+private fun DefinitionBlock(
+    definitions: List<String>,
+    hasMore: Boolean,
+) {
+    if (definitions.isEmpty()) {
+        Text(
+            text = stringResource(R.string.search_no_result),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        definitions.forEach { definition ->
+            Text(
+                text = definition,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (hasMore) {
+            Text(
+                text = stringResource(R.string.card_see_detail),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}

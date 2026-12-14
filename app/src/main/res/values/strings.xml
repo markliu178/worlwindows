@@ -25,5 +25,24 @@
     <string name="card_placeholder">卡片学习页（第 7 层实现）</string>
     <string name="detail_placeholder">详情页（第 4 层实现）</string>
 
+    <!-- 学习卡片页（第 7 层，需求 七） -->
+    <string name="card_familiarity">熟悉度 %1$d</string>
+    <string name="card_mastered">已掌握</string>
+    <string name="card_see_detail">下滑查看详情</string>
+    <string name="card_search_description">搜索</string>
+    <string name="card_empty_queue">暂无可学习的单词，请先在“学习”页选择词典</string>
+    <string name="card_queue_done">今日队列已完成，返回“学习”页查看进度</string>
+    <string name="card_goal_done_title">每日目标</string>
+    <!-- 固定文案：今日学习已完成，离出国更进一步啦！ -->
+    <string name="card_goal_done_message">今日学习已完成，离出国更进一步啦！</string>
+
+    <!-- 底部快捷按钮名称（长按显示，需求 七.8） -->
+    <string name="quick_button_exchange">交换</string>
+    <string name="quick_button_pronounce">发音</string>
+    <string name="quick_button_quick_learn">快速学习</string>
+    <string name="quick_button_unknown">不认识</string>
+
+    <string name="dialog_confirm">好的</string>
+
     <string name="back">返回</string>
 </resources>

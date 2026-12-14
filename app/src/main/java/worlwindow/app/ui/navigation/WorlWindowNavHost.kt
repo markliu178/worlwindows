@@ -59,7 +59,9 @@ fun WorlWindowNavHost(
             composable(Routes.CARD) {
                 CardScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenDetail = { word -> navController.navigate(Routes.detail(word)) },
+                    onOpenDetail = { word, dictionaryId, origin ->
+                        navController.navigate(Routes.detail(word, dictionaryId, origin))
+                    },
                 )
             }
             composable(
@@ -71,11 +73,16 @@ fun WorlWindowNavHost(
                         nullable = true
                         defaultValue = null
                     },
+                    navArgument(Routes.ARG_ORIGIN) {
+                        type = NavType.StringType
+                        defaultValue = Routes.ORIGIN_NONE
+                    },
                 ),
             ) { entry ->
                 DetailScreen(
                     word = entry.arguments?.getString(Routes.ARG_WORD).orEmpty(),
                     dictionaryId = entry.arguments?.getString(Routes.ARG_DICTIONARY_ID),
+                    origin = entry.arguments?.getString(Routes.ARG_ORIGIN) ?: Routes.ORIGIN_NONE,
                     onBack = { navController.popBackStack() },
                 )
             }

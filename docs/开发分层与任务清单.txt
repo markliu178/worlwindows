@@ -34,7 +34,7 @@
 [x] 第 4 层  查词、搜索历史与详情页                              已完成
 [x] 第 5 层  学习队列、筛选器与每日目标                          已完成
 [x] 第 6 层  熟悉度、复习计划、撤回、快速学习核心                 已完成
-[ ] 第 7 层  学习卡片竖屏 UI、手势与快捷按钮                      未开始
+[x] 第 7 层  学习卡片竖屏 UI、手势与快捷按钮                      已完成
 [ ] 第 8 层  横屏四栏布局与按钮顺序自定义                         未开始
 [ ] 第 9 层  发音、音效与振动                                    未开始
 [ ] 第 10 层 背屏学习模式                                       未开始
@@ -788,6 +788,48 @@ Kotlin 源码：
   :app:assembleDebug 成功；aapt 权限检查仍仅存储(maxSdk 29)与 VIBRATE，无 INTERNET。
 - 边界：仅扫描所选文件夹本层；MDD 与 MDX 需在同一个文件夹内；未做真机验证，
   SAF 文件夹选择器在部分厂商 ROM 的交互差异待真机确认。
+
+2026-12-15  第 7 层  完成学习卡片竖屏 UI、手势与快捷按钮：
+- 新增 ui/screens/card/CardGestureHandler.kt：纯 JVM 手势分类器，按设置角度推导
+  右/左/上/下四个方向区间（清单 8.9：右 |θ|≤A、左 |θ−180°|≤A、上 |θ−90°|≤A、
+  下 |θ+90°|≤A），角度限制 10–80°；距离不足或落入盲区返回 null（卡片回弹）。
+- 新增 ui/screens/card/CardViewModel.kt：进入时恢复 StudySessionCache 队列与当前卡，
+  经 StudySessionController 执行认识/不认识/很熟悉/撤回（只调用不改规则）；
+  快速学习按 QuickLearnController 调度（动画反馈后等待设置间隔推进、按住暂停、
+  松开顺延、目标达成自动停止并关开关）；摇一摇经策略决策后撤回上一卡；
+  搜索期间暂停快速学习、退出恢复；返回键退出时把队列与当前卡写回缓存；
+  goalJustCompleted 时弹固定文案并标记已庆祝。
+- 重写 ui/screens/card/CardScreen.kt：顶部搜索框显示 a/b，点击变空白进入搜索
+  （结果层复用第 4 层查词用例），退出恢复 a/b；中部可滑动卡片；底部四按钮。
+- 新增 ui/components/WordCard.kt：标题居中 + 熟悉度小字（>13 绿色“已掌握”）、
+  左英右美音标（仅文字本体可点击，发音回调占位属第 9 层）、释义每条一行最多 6 行
+  超出提示“下滑查看详情”、例句最多 2 行省略、卡片内不滚动、可点击区域仅
+  音标文字；标题/主体顺序按设置切换（“交换”按钮持久化）。
+- 新增 ui/components/FamiliarityBadge.kt：熟悉度小字与绿色“已掌握”。
+- 新增 ui/components/SwipeAnimation.kt（SwipeableStudyCard）：拖拽跟手、阈值与
+  角度判定、提交后旧卡沿手势方向飞出 + 新卡对侧滑入（切换/右滑动画，
+  快速学习自动推进按右滑飞出）；下滑回弹不进详情动画（由导航进详情）。
+- 新增 ui/components/StudyQuickButtons.kt：四按钮仅图标、长按显示名称提示、
+  长按拖拽实时预览排序，结束持久化竖屏顺序（仅四按钮、不可隐藏/改大小、
+  无恢复默认）；横屏顺序与布局属第 8 层。
+- 新增 ui/components/QuickButtonIcons.kt：交换/发音/快速学习/不认识四个占位图标
+  （Material 图标路径，正式图标体系第 12 层替换）；快速学习开/关以颜色区分。
+- 修改 ui/navigation/Routes.kt、WorlWindowNavHost.kt、ui/screens/detail/DetailScreen.kt：
+  详情路由新增 origin 参数；从学习卡进详情（origin=study）左右滑生效
+  （右滑认识、左滑撤回，经容器内 StudySessionController），上下滑不生效；
+  从查词/卡片搜索层进详情全部手势不生效（需求 七.5、十六.16）。
+- 新增摇一摇接入（加速度传感器，无需权限）：灵敏度按设置（0–1 映射阈值），
+  900ms 冷却；触发等同左滑撤回，恢复策略由第 6 层 ShakeRecoveryPolicy 决定。
+- 新增测试 CardGestureClassifierTest（6 项）：四个方向区间边界、距离不足、
+  角度越界钳制。
+- 修改 res/values/strings.xml：卡片页文案（熟悉度/已掌握/下滑查看详情/完成弹窗
+  固定文案“今日学习已完成，离出国更进一步啦！”/按钮名称等）。
+- 验证：JDK 17 + Android SDK 34 下 :app:assembleDebug 成功；:app:testDebugUnitTest
+  通过（90 个测试，含新增手势 6 项）；aapt 权限检查仍仅
+  READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
+- 边界：横屏四栏与竖向搜索框（第 8 层）、真实音频播放/滑动音效/振动反馈
+  （第 9 层）、背屏模式（第 10 层）未接入；发音按钮与音标点击为占位回调；
+  未做真机交互验证（滑动手感、拖拽排序手感、摇一摇灵敏度待真机确认）。
 
 ================================================
 8. 待确认问题

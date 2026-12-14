@@ -2,6 +2,7 @@ package worlwindow.app.ui.screens.detail
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,15 +22,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import worlwindow.app.R
+import worlwindow.app.WorlWindowApplication
+import worlwindow.app.engine.StudyAction
+import worlwindow.app.ui.screens.card.CardGestureClassifier
+import worlwindow.app.ui.screens.card.SwipeDirection
 import worlwindow.app.ui.web.ArticleWebView
 
 /**
@@ -37,12 +47,17 @@ import worlwindow.app.ui.web.ArticleWebView
  *
  * 顶部返回按钮 + 当前词典名；正文 WebView 禁 JavaScript、禁网络，
  * 只渲染本地 MDX 内容并从 MDD 读取图片/音频。
- * 从查词进入时不存在任何滑动手势（滑动逻辑仅在学习卡片入口接入）。
+ *
+ * 滑动手势按入口区分（需求 七.5）：
+ * - 从学习卡片下滑进入（origin = study）：左右滑仍生效（右滑认识、左滑撤回），
+ *   上下滑不生效；
+ * - 从查词进入（缺省）：上下左右都不生效。
  */
 @Composable
 fun DetailScreen(
     word: String,
     dictionaryId: String?,
+    origin: String = worlwindow.app.ui.navigation.Routes.ORIGIN_NONE,
     onBack: () -> Unit,
     viewModel: DetailViewModel = viewModel(
         key = "detail:$word:${dictionaryId.orEmpty()}",
@@ -54,7 +69,31 @@ fun DetailScreen(
     val selectedSection = content?.sections
         ?.firstOrNull { it.dictionaryId == content.selectedDictionaryId }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    // 从学习卡进入的详情：左右滑生效（经第 6 层会话控制器，只调用不改规则）。
+    val studyGestures = origin == worlwindow.app.ui.navigation.Routes.ORIGIN_STUDY
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val gestureModifier = if (studyGestures) {
+        Modifier.swipeFromStudyGesture(
+            onSwipeLeft = {
+                scope.launch {
+                    (context.applicationContext as WorlWindowApplication)
+                        .container.studySessionController.undoLast()
+                }
+            },
+            onSwipeRight = {
+                scope.launch {
+                    (context.applicationContext as WorlWindowApplication)
+                        .container.studySessionController
+                        .perform(StudyAction.KNOWN, System.currentTimeMillis())
+                }
+            },
+        )
+    } else {
+        Modifier
+    }
+
+    Column(modifier = Modifier.fillMaxSize().then(gestureModifier)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -115,6 +154,38 @@ fun DetailScreen(
             }
         }
     }
+}
+
+/**
+ * 学习卡来源详情的左右滑手势（上下滑不生效，需求 七.5）。
+ * 仅识别水平方向的大距离拖动；不消费事件，不影响 WebView 内部滚动。
+ */
+private fun Modifier.swipeFromStudyGesture(
+    onSwipeLeft: () -> Unit,
+    onSwipeRight: () -> Unit,
+): Modifier = this.pointerInput(onSwipeLeft, onSwipeRight) {
+    var drag = Offset.Zero
+    detectDragGestures(
+        onDragStart = { drag = Offset.Zero },
+        onDrag = { change, amount ->
+            change.consume()
+            drag += amount
+        },
+        onDragCancel = { drag = Offset.Zero },
+        onDragEnd = {
+            val direction = CardGestureClassifier.classify(
+                totalDrag = drag,
+                angleDegrees = 36,
+                minDistancePx = size.width.toFloat() * 0.3f,
+            )
+            when (direction) {
+                SwipeDirection.LEFT -> onSwipeLeft()
+                SwipeDirection.RIGHT -> onSwipeRight()
+                else -> Unit // 上下滑与无效拖动不处理
+            }
+            drag = Offset.Zero
+        },
+    )
 }
 
 @Composable

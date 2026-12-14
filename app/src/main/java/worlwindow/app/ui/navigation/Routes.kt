@@ -8,15 +8,30 @@ object Routes {
     const val STUDY = "study"
     const val DICTIONARY = "dictionary"
     const val CARD = "card"
-    const val DETAIL = "detail/{word}?dictionaryId={dictionaryId}"
+    const val DETAIL = "detail/{word}?dictionaryId={dictionaryId}&origin={origin}"
 
     const val ARG_WORD = "word"
     const val ARG_DICTIONARY_ID = "dictionaryId"
+    const val ARG_ORIGIN = "origin"
 
-    fun detail(word: String, dictionaryId: String? = null): String =
-        if (dictionaryId.isNullOrBlank()) {
-            "detail/${Uri.encode(word)}"
-        } else {
-            "detail/${Uri.encode(word)}?dictionaryId=${Uri.encode(dictionaryId)}"
+    /** 详情手势来源：从学习卡进入时左右滑生效；缺省（查词进入）全部不生效。 */
+    const val ORIGIN_STUDY = "study"
+    const val ORIGIN_NONE = "none"
+
+    fun detail(
+        word: String,
+        dictionaryId: String? = null,
+        origin: String = ORIGIN_NONE,
+    ): String {
+        val base = "detail/${Uri.encode(word)}"
+        val params = buildList {
+            if (!dictionaryId.isNullOrBlank()) {
+                add("$ARG_DICTIONARY_ID=${Uri.encode(dictionaryId)}")
+            }
+            if (origin != ORIGIN_NONE) {
+                add("$ARG_ORIGIN=${Uri.encode(origin)}")
+            }
         }
+        return if (params.isEmpty()) base else "$base?${params.joinToString("&")}"
+    }
 }

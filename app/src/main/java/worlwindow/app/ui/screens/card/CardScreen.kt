@@ -1,6 +1,17 @@
 package worlwindow.app.ui.screens.card
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,62 +19,416 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import worlwindow.app.R
+import worlwindow.app.data.settings.Accent
+import worlwindow.app.data.settings.QuickButton
+import worlwindow.app.domain.search.SearchResultGroup
+import worlwindow.app.ui.components.StudyQuickButtons
+import worlwindow.app.ui.components.SwipeableStudyCard
+import worlwindow.app.ui.components.WordCard
+import kotlin.math.abs
 
 /**
- * 卡片学习页（全屏）。
+ * 学习卡片页（竖屏，第 7 层）。
  *
- * 第 1 层：返回与详情入口占位。
- * 第 7/8 层：竖屏卡片、手势、快捷按钮；横屏四栏布局。
+ * 布局（需求 七 竖屏 1–8）：顶部搜索框 a/b（点击变空白进入搜索，
+ * 退出恢复；搜索期间暂停快速学习）、中部可滑动的学习卡、底部四快捷按钮。
+ * 横屏四栏布局属第 8 层。
  */
 @Composable
 fun CardScreen(
     onBack: () -> Unit,
-    onOpenDetail: (String) -> Unit,
+    onOpenDetail: (word: String, dictionaryId: String?, origin: String) -> Unit,
+    viewModel: CardViewModel = viewModel(),
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start,
+    val ui by viewModel.state.collectAsStateWithLifecycle()
+    val card by viewModel.card.collectAsStateWithLifecycle()
+
+    var searchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<SearchResultGroup>>(emptyList()) }
+
+    // 下滑手势 → 进入当前词典详情（从卡片进入：详情页左右滑仍生效）。
+    LaunchedEffect(Unit) {
+        viewModel.openDetail.collect { request ->
+            onOpenDetail(request.word, request.dictionaryId, DetailOrigin.FROM_STUDY)
+        }
+    }
+
+    // 返回键退出学习：立即缓存队列与当前卡。
+    BackHandler {
+        viewModel.onExit()
+        onBack()
+    }
+    BackHandler(searchActive) {
+        searchActive = false
+        searchQuery = ""
+        searchResults = emptyList()
+        viewModel.onSearchInactive()
+    }
+
+    // 摇一摇（加速度传感器，无需权限）：等同左滑撤回。
+    ShakeEffect(
+        sensitivity = ui.shakeSensitivity,
+        onShake = { viewModel.onShake() },
+    )
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        CardTopSearchBar(
+            a = ui.a,
+            b = ui.b,
+            searchActive = searchActive,
+            query = searchQuery,
+            onQueryChange = { query ->
+                searchQuery = query
+                if (query.isBlank()) {
+                    searchResults = emptyList()
+                } else {
+                    viewModel.search(query) { searchResults = it }
+                }
+            },
+            onActivateSearch = {
+                searchActive = true
+                viewModel.onSearchActive()
+            },
+            onCloseSearch = {
+                searchActive = false
+                searchQuery = ""
+                searchResults = emptyList()
+                viewModel.onSearchInactive()
+            },
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
-            TextButton(onClick = onBack) {
-                Text(stringResource(R.string.back))
+            when {
+                ui.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                ui.emptyQueue -> CardMessage(
+                    text = stringResource(R.string.card_empty_queue),
+                )
+                ui.exhausted -> CardMessage(
+                    text = stringResource(R.string.card_queue_done),
+                )
+                else -> {
+                    // 手指按住屏幕暂停快速学习、松开继续（需求 八.9）。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .holdToPauseQuickLearn(
+                                onPress = viewModel::onHoldPress,
+                                onRelease = viewModel::onHoldRelease,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SwipeableStudyCard(
+                            card = card,
+                            gestureAngleDegrees = ui.gestureAngleDegrees,
+                            exitDirection = SwipeDirection.RIGHT,
+                            onSwipe = viewModel::onSwipe,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { content ->
+                            WordCard(
+                                content = content,
+                                contentOrder = ui.contentOrder,
+                                onPronounceUk = { viewModel.onPhoneticPronounce(Accent.BRITISH) },
+                                onPronounceUs = { viewModel.onPhoneticPronounce(Accent.AMERICAN) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 搜索层：覆盖卡片区域；结果进入详情时全部手势不生效（需求 七.5）。
+            if (searchActive) {
+                CardSearchOverlay(
+                    query = searchQuery,
+                    results = searchResults,
+                    onResultClick = { group ->
+                        val entry = group.entries.firstOrNull() ?: return@CardSearchOverlay
+                        searchActive = false
+                        searchQuery = ""
+                        searchResults = emptyList()
+                        viewModel.onSearchInactive()
+                        onOpenDetail(entry.word, group.dictionaryId, DetailOrigin.NONE)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
-        Spacer(Modifier.height(32.dp))
-        Text(
-            text = "world",
-            style = MaterialTheme.typography.displaySmall,
-            modifier = Modifier.fillMaxWidth(),
+
+        StudyQuickButtons(
+            order = ui.buttonOrder,
+            quickLearnEnabled = ui.quickLearnEnabled,
+            onClick = { button ->
+                when (button) {
+                    QuickButton.EXCHANGE -> viewModel.onExchange()
+                    QuickButton.PRONOUNCE -> viewModel.onPronounce()
+                    QuickButton.QUICK_LEARN -> viewModel.onToggleQuickLearn()
+                    QuickButton.UNKNOWN -> viewModel.onUnknown()
+                }
+            },
+            onOrderChanged = viewModel::onButtonOrderChanged,
         )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "熟悉度 0",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    }
+
+    // 达成每日目标：固定文案弹窗，仅一次（需求 六.5）。
+    if (ui.showCompletionDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::onCompletionDialogDismissed,
+            confirmButton = {
+                TextButton(onClick = viewModel::onCompletionDialogDismissed) {
+                    Text(stringResource(R.string.dialog_confirm))
+                }
+            },
+            title = { Text(stringResource(R.string.card_goal_done_title)) },
+            text = { Text(stringResource(R.string.card_goal_done_message)) },
         )
-        Spacer(Modifier.height(24.dp))
-        Text(
-            text = stringResource(R.string.card_placeholder),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(24.dp))
-        OutlinedButton(onClick = { onOpenDetail("world") }) {
-            Text("查看详情")
+    }
+}
+
+/** 详情手势来源（需求 七.5）：从学习卡进入详情左右滑生效；从查词进入全部不生效。 */
+object DetailOrigin {
+    const val FROM_STUDY = "study"
+    const val NONE = "none"
+}
+
+/** 顶部搜索框：默认显示 a/b；点击进入空白搜索输入（需求 七.1）。 */
+@Composable
+private fun CardTopSearchBar(
+    a: Int,
+    b: Int,
+    searchActive: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onActivateSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(28.dp),
+        tonalElevation = 2.dp,
+    ) {
+        if (!searchActive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onActivateSearch,
+                    )
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = stringResource(R.string.card_search_description),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "$a/$b",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            TextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text(stringResource(R.string.search_hint)) },
+                singleLine = true,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
+                trailingIcon = {
+                    IconButton(onClick = {
+                        focusManager.clearFocus()
+                        onCloseSearch()
+                    }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.search_clear_query),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
+
+/** 卡片页内搜索结果层（只读查词，复用第 4 层匹配规则）。 */
+@Composable
+private fun CardSearchOverlay(
+    query: String,
+    results: List<SearchResultGroup>,
+    onResultClick: (SearchResultGroup) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        tonalElevation = 1.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+        ) {
+            Spacer(Modifier.height(8.dp))
+            if (query.isNotBlank() && results.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = stringResource(R.string.search_no_result),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    results.forEach { group ->
+                        item(key = "header_${group.dictionaryId}") {
+                            Text(
+                                text = group.dictionaryName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                        items(group.entries, key = { "${group.dictionaryId}_${it.word}" }) { entry ->
+                            Surface(
+                                onClick = { onResultClick(group) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            ) {
+                                Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                    Text(
+                                        text = entry.word,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    entry.definitions.firstOrNull()?.let { definition ->
+                                        Text(
+                                            text = definition,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 空队列 / 完成后的占位提示。 */
+@Composable
+private fun CardMessage(text: String) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(text = text, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/**
+ * 按住屏幕暂停快速学习的指针处理（不消费事件，不影响滑动手势）。
+ */
+private fun Modifier.holdToPauseQuickLearn(
+    onPress: () -> Unit,
+    onRelease: () -> Unit,
+): Modifier = this.pointerInput(onPress, onRelease) {
+    awaitEachGesture {
+        awaitFirstDown()
+        onPress()
+        do {
+            val event = awaitPointerEvent()
+        } while (event.changes.any { it.pressed })
+        onRelease()
+    }
+}
+
+/** 摇一摇监听：加速度传感器，灵敏度来自设置（需求 五.12、八.7）。 */
+@Composable
+private fun ShakeEffect(
+    sensitivity: Float,
+    onShake: () -> Unit,
+) {
+    val context = LocalContext.current
+    DisposableEffect(context, sensitivity) {
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        var lastShakeAt = 0L
+        val threshold = 14f - 12f * sensitivity.coerceIn(0f, 1f)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val now = System.currentTimeMillis()
+                if (now - lastShakeAt < SHAKE_COOLDOWN_MS) return
+                val x = event.values.getOrNull(0) ?: return
+                val y = event.values.getOrNull(1) ?: return
+                val z = event.values.getOrNull(2) ?: return
+                val delta = abs(x) + abs(y) + abs(z) - SensorManager.GRAVITY_EARTH
+                if (delta > threshold) {
+                    lastShakeAt = now
+                    onShake()
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        sensorManager.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_UI)
+        onDispose { sensorManager.unregisterListener(listener) }
+    }
+}
+
+private const val SHAKE_COOLDOWN_MS = 900L
