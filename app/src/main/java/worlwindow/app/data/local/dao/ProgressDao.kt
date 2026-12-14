@@ -26,6 +26,14 @@ interface ProgressDao {
     @Query("SELECT * FROM word_progress")
     suspend fun getAll(): List<GlobalWordProgressEntity>
 
+    /** 第 6 层：批量读取（目标完成判定与 a 统计）。 */
+    @Query("SELECT * FROM word_progress WHERE wordKey IN (:wordKeys)")
+    suspend fun findByKeys(wordKeys: List<String>): List<GlobalWordProgressEntity>
+
+    /** 第 6 层：撤回到“从未学过”时删除该词的进度记录。 */
+    @Query("DELETE FROM word_progress WHERE wordKey = :wordKey")
+    suspend fun delete(wordKey: String)
+
     /**
      * 第 5 层：把复习日期提前到 [epochDay]
      * （仅当当前未安排或比 [epochDay] 更晚时生效）。

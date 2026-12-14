@@ -33,7 +33,7 @@
 [x] 第 3 层  MDX/MDD 解析与词典导入                             已完成
 [x] 第 4 层  查词、搜索历史与详情页                              已完成
 [x] 第 5 层  学习队列、筛选器与每日目标                          已完成
-[ ] 第 6 层  熟悉度、复习计划、撤回、快速学习核心                 未开始
+[x] 第 6 层  熟悉度、复习计划、撤回、快速学习核心                 已完成
 [ ] 第 7 层  学习卡片竖屏 UI、手势与快捷按钮                      未开始
 [ ] 第 8 层  横屏四栏布局与按钮顺序自定义                         未开始
 [ ] 第 9 层  发音、音效与振动                                    未开始
@@ -725,6 +725,49 @@ Kotlin 源码：
   READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
 - 边界：完成弹窗在第 5 层由学习前置页按“当日完成且未庆祝”展示一次，
   卡片页即时弹窗与退出时写缓存由第 7 层接入；熟悉度状态转移属第 6 层（见 8.10）。
+
+2026-12-15  第 6 层  完成熟悉度、复习计划、撤回与快速学习核心：
+- 实现 engine/FamiliarityEngine.kt：FamiliarityRules.reviewIntervalDays 完整区间映射
+  （≤-3 次日、-2..0 隔 1 天、1..2 隔 2 天、3..4 隔 4 天、5..7 隔 7 天、8..12 隔 15 天、
+  ≥13 隔 30 天）；新增纯函数 transition：首次认识 +1 且操作前 ≤15 重现 2 次 / >15 重现 1 次、
+  首次不认识设 -3 重现 3 次、很熟悉 +15 取消当日重现并置 everMarkedVeryFamiliar、
+  重现卡认识不变不追加（仅消耗本次）、重现卡不认识设 -3 且剩余重现在消耗本次后 +3、
+  QUICK_LEARN 与 KNOWN 完全等价。
+- 实现 engine/ReviewScheduler.kt：nextReviewEpochDay = 操作当天 + 间隔，
+  每次操作按当天最后一次操作后的熟悉度重排复习计划。
+- 新增 engine/StudySessionController.kt：当前卡、操作执行、当日重现队列维护
+  （按 remainingToday 在队尾补足/移除重现卡）、单步撤回（保存操作前完整队列与进度，
+  回滚熟悉度、nextReviewEpochDay、remainingToday 并返回上一张，最多撤回一个单词，
+  快速学习自动推进卡同样可撤回）、GOAL 模式 a 刷新与目标完成判定、
+  goalJustCompleted 瞬时标记供第 7 层即时弹窗与停止快速学习；cacheState() 输出队列与
+  当前卡供第 5 层 StudySessionCache 保存；缓存恢复时重复出现的单词视为重现卡。
+- 新增 engine/QuickLearnController.kt：间隔限制 500–3333ms；推进点 =
+  当前时刻 + max(动画、音效、自动发音时长) + 间隔；按住屏幕暂停、松开按时长顺延；
+  目标达成自动停止并关闭开关；开关状态供 UI 图标读取。
+- 新增 engine/ShakeRecoveryPolicy.kt：默认关闭快速学习手动恢复，或暂停 1–30 秒
+  （默认 5 秒，非法值回退默认）后自动继续；多次摇一摇重置计时不叠加。
+- 修改 engine/StudyContracts.kt：WordProgressSnapshot 增加 displayWord / updatedAt；
+  新增 WordProgressStore（find/progressFor/save/restore）、StudyOperationEntry 与
+  StudyOperationLog（append / markLastOperationUndone）接口，engine 保持纯 JVM。
+- 修改 data/local/dao/ProgressDao.kt：新增 findByKeys 批量查询与 delete（撤回到
+  “从未学过”时删除记录）；schema 未变，数据库仍为 version 3。
+- 修改 data/repository/ProgressRepository.kt：实现 WordProgressStore，保存时保留
+  原 displayWord，撤回可恢复或删除进度；提供实体 → 快照映射。
+- 修改 data/repository/SessionRepository.kt 与 DailySessionDao.kt：实现
+  StudyOperationLog，当日操作记录写入 daily_sessions.operationsJson（JSONArray），
+  撤回仅把对应记录标记 undone，不删除痕迹；新增 updateOperations 单列更新。
+- 修改 data/AppContainer.kt：装配 studySessionController 与
+  createQuickLearnController(settings) 工厂（按当前设置注入间隔与摇一摇策略）。
+- 新增测试 FamiliarityRulesTest（11 项）、StudySessionControllerTest（14 项）、
+  QuickLearnControllerTest（12 项）、ShakeRecoveryPolicyTest（3 项），
+  覆盖验收 十六.12、13、14 的全部规则。
+- 边界（与第 7 层的接口）：卡片手势、动画、音效、真实发音、传感器接入与
+  卡片页即时完成弹窗由第 7 层接入；第 7 层在 goalJustCompleted 时调用
+  QuickLearnController.onGoalCompleted 并弹固定文案；退出学习时以 cacheState()
+  写 StudySessionCache。本层未改 UI、未加权限。
+- 验证：JDK 17 + Android SDK 34 下 :app:testDebugUnitTest 通过（84 个测试）、
+  :app:assembleDebug 成功（debug APK 约 25MB）；aapt 权限检查仍仅
+  READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
 
 ================================================
 8. 待确认问题

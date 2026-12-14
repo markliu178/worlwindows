@@ -20,6 +20,10 @@ data class WordProgressSnapshot(
     /** 最近一次操作发生在本地哪一天（EpochDay）；0 表示从未操作。 */
     val lastActionEpochDay: Long = 0,
     val everMarkedVeryFamiliar: Boolean = false,
+    /** 用于展示的原始单词文本（第 6 层：新建进度时需要写入实体）。 */
+    val displayWord: String = "",
+    /** 最近更新时间（毫秒时间戳，由调用方注入）。 */
+    val updatedAt: Long = 0,
 )
 
 /** 每日学习会话快照（对应 daily_sessions 表）。 */
@@ -94,3 +98,45 @@ interface DailySessionStore {
     /** 日期早于 [epochDay] 且未结算的会话。 */
     suspend fun unsettledBefore(epochDay: Long): List<SessionSnapshot>
 }
+
+/**
+ * 全局单词进度的读写入口（第 6 层），由 ProgressRepository 实现。
+ * 学习行为统一走 engine，UI 不直接改熟悉度（跨层契约 5.4）。
+ */
+interface WordProgressStore {
+
+    suspend fun findProgress(wordKey: String): WordProgressSnapshot?
+
+    /** 批量读取（目标完成判定 / a 统计用）。 */
+    suspend fun progressFor(wordKeys: Collection<String>): List<WordProgressSnapshot>
+
+    /** 全量写入操作后的进度（新建或覆盖同一 wordKey）。 */
+    suspend fun saveProgress(snapshot: WordProgressSnapshot)
+
+    /** 撤回：恢复到操作前的进度；[snapshot] 为 null 表示删除该词的进度记录。 */
+    suspend fun restoreProgress(wordKey: String, snapshot: WordProgressSnapshot?)
+}
+
+/** 一条当日操作记录（需求 二.8 DailySession.operationsJson）。 */
+data class StudyOperationEntry(
+    val wordKey: String,
+    val action: StudyAction,
+    val epochDay: Long,
+    val timestampMillis: Long,
+    /** 是否当日重现卡上的操作。 */
+    val reappearance: Boolean,
+    /** 学习模式：GOAL / CONTENT_REVIEW / EXTRA。 */
+    val mode: StudyMode,
+    /** 该操作是否已被撤回（撤回保留记录但标记回滚）。 */
+    val undone: Boolean = false,
+)
+
+/** 当日操作记录写入入口（第 6 层），由 SessionRepository 实现。 */
+interface StudyOperationLog {
+
+    suspend fun appendOperation(entry: StudyOperationEntry)
+
+    /** 撤回时把该词当日最后一条未撤回记录标记为已撤回。 */
+    suspend fun markLastOperationUndone(epochDay: Long, wordKey: String)
+}
+

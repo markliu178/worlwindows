@@ -1,0 +1,348 @@
+package worlwindow.app.engine
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 学习会话控制器测试（需求 七、十六.12–13）。 */
+private const val TODAY = 100L
+
+class StudySessionControllerTest {
+
+
+
+    // ------------------------------------------------------------ 测试替身
+
+    private class InMemoryProgressStore : WordProgressStore {
+        val data = linkedMapOf<String, WordProgressSnapshot>()
+
+        override suspend fun findProgress(wordKey: String): WordProgressSnapshot? = data[wordKey]
+
+        override suspend fun progressFor(wordKeys: Collection<String>): List<WordProgressSnapshot> =
+            wordKeys.distinct().mapNotNull { data[it] }
+
+        override suspend fun saveProgress(snapshot: WordProgressSnapshot) {
+            data[snapshot.wordKey] = snapshot
+        }
+
+        override suspend fun restoreProgress(wordKey: String, snapshot: WordProgressSnapshot?) {
+            if (snapshot == null) data.remove(wordKey) else data[wordKey] = snapshot
+        }
+    }
+
+    private class InMemorySessionStore : DailySessionStore {
+        val sessions = linkedMapOf<Long, SessionSnapshot>()
+
+        override suspend fun findSession(epochDay: Long): SessionSnapshot? = sessions[epochDay]
+
+        override suspend fun saveSession(snapshot: SessionSnapshot) {
+            sessions[snapshot.dateEpochDay] = snapshot
+        }
+
+        override suspend fun unsettledBefore(epochDay: Long): List<SessionSnapshot> =
+            sessions.values.filter { it.dateEpochDay < epochDay && !it.settled }
+    }
+
+    private class RecordingOperationLog : StudyOperationLog {
+        val entries = mutableListOf<StudyOperationEntry>()
+
+        override suspend fun appendOperation(entry: StudyOperationEntry) {
+            entries.add(entry)
+        }
+
+        override suspend fun markLastOperationUndone(epochDay: Long, wordKey: String) {
+            val index = entries.indexOfLast {
+                it.epochDay == epochDay && it.wordKey == wordKey && !it.undone
+            }
+            if (index >= 0) entries[index] = entries[index].copy(undone = true)
+        }
+    }
+
+    private class Fixture(
+        goalWords: List<String>,
+        val mode: StudyMode = StudyMode.GOAL,
+    ) {
+        val progress = InMemoryProgressStore()
+        val sessions = InMemorySessionStore()
+        val operations = RecordingOperationLog()
+        val controller = StudySessionController(progress, sessions, operations)
+        val session = SessionSnapshot(
+            dateEpochDay = TODAY,
+            newTarget = goalWords.size,
+            goalWords = goalWords,
+            plannedTotal = goalWords.size,
+            sourceDictionaryId = "d1",
+        )
+
+        suspend fun start(): StudySessionState =
+            controller.start(session, mode, session.goalWords)
+    }
+
+    private fun fixture(vararg words: String, mode: StudyMode = StudyMode.GOAL) =
+        Fixture(words.toList(), mode)
+
+    // ------------------------------------------------------------ 首次认识与重现队列
+
+    @Test
+    fun `首次认识后追加两次当日重现并安排复习`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        val state = f.controller.perform(StudyAction.KNOWN, nowMillis = 1000)
+
+        val saved = f.progress.data["apple"]
+        assertNotNull(saved)
+        assertEquals(1, saved!!.familiarity)
+        assertEquals(2, saved.remainingToday)
+        assertEquals(TODAY + 2, saved.nextReviewEpochDay)
+        assertEquals("KNOWN", saved.lastAction)
+        assertEquals(TODAY, saved.lastActionEpochDay)
+        assertEquals(1000L, saved.updatedAt)
+        // 队尾追加 2 张重现卡
+        assertEquals(listOf("apple", "apple", "apple"), state.cards.map { it.wordKey })
+        assertEquals(1, state.currentIndex)
+        assertTrue(state.cards[1].reappearance)
+        assertTrue(state.canUndo)
+        // 重现已排但尚未完成，a 仍为 0
+        assertEquals(0, state.completedCount)
+        assertFalse(state.goalCompleted)
+        assertEquals(1, f.operations.entries.size)
+        assertFalse(f.operations.entries[0].reappearance)
+    }
+
+    @Test
+    fun `重现卡认识不追加重现且清空后目标完成`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.perform(StudyAction.KNOWN, 1000)
+        // 第 1 次重现
+        val second = f.controller.perform(StudyAction.KNOWN, 2000)
+        assertEquals(1, f.progress.data["apple"]!!.familiarity)
+        assertEquals(1, f.progress.data["apple"]!!.remainingToday)
+        assertEquals(3, second.cards.size)
+        assertTrue(f.operations.entries[1].reappearance)
+        assertEquals(0, second.completedCount)
+
+        // 第 2 次重现：清空，目标完成
+        val third = f.controller.perform(StudyAction.KNOWN, 3000)
+        assertEquals(0, f.progress.data["apple"]!!.remainingToday)
+        assertEquals(1, third.completedCount)
+        assertTrue(third.goalCompleted)
+        assertTrue(third.goalJustCompleted)
+        assertTrue(third.exhausted)
+        // 复习计划按当天最后一次操作后的熟悉度安排
+        assertEquals(TODAY + 2, f.progress.data["apple"]!!.nextReviewEpochDay)
+        assertEquals(1, f.sessions.sessions[TODAY]!!.completedCount)
+        // 目标已完成后再次操作不再重复“刚完成”
+        val again = f.controller.perform(StudyAction.KNOWN, 4000)
+        assertFalse(again.goalJustCompleted)
+    }
+
+    @Test
+    fun `首次不认识重现3次且目标不完成`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        val state = f.controller.perform(StudyAction.UNKNOWN, 1000)
+        val saved = f.progress.data["apple"]!!
+        assertEquals(-3, saved.familiarity)
+        assertEquals(3, saved.remainingToday)
+        assertEquals(TODAY + 1, saved.nextReviewEpochDay)
+        assertEquals(4, state.cards.size)
+        assertFalse(state.goalCompleted)
+        assertEquals(0, state.completedCount)
+    }
+
+    @Test
+    fun `重现卡不认识剩余重现加3`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.perform(StudyAction.KNOWN, 1000)
+        val state = f.controller.perform(StudyAction.UNKNOWN, 2000)
+        val saved = f.progress.data["apple"]!!
+        assertEquals(-3, saved.familiarity)
+        assertEquals(4, saved.remainingToday)
+        assertEquals(TODAY + 1, saved.nextReviewEpochDay)
+        // 已过去的 2 张 + 待重现 4 张
+        assertEquals(6, state.cards.size)
+        assertEquals(4, state.cards.size - state.currentIndex)
+        assertFalse(state.goalCompleted)
+    }
+
+    @Test
+    fun `很熟悉取消当日剩余重现并立即完成`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.perform(StudyAction.KNOWN, 1000)
+        val state = f.controller.perform(StudyAction.VERY_FAMILIAR, 2000)
+        val saved = f.progress.data["apple"]!!
+        assertEquals(16, saved.familiarity)
+        assertEquals(0, saved.remainingToday)
+        assertTrue(saved.everMarkedVeryFamiliar)
+        assertEquals(TODAY + 30, saved.nextReviewEpochDay)
+        assertEquals(2, state.cards.size)
+        assertTrue(state.exhausted)
+        assertTrue(state.goalCompleted)
+        assertTrue(state.goalJustCompleted)
+        assertEquals(1, state.completedCount)
+    }
+
+    @Test
+    fun `快速学习等同右滑认识`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.performQuickLearn(1000)
+        val saved = f.progress.data["apple"]!!
+        assertEquals(1, saved.familiarity)
+        assertEquals(2, saved.remainingToday)
+        assertEquals("QUICK_LEARN", saved.lastAction)
+    }
+
+    @Test
+    fun `操作前熟悉度大于15时首次认识只重现1次`() = runBlocking {
+        val f = fixture("apple")
+        f.progress.data["apple"] = WordProgressSnapshot(
+            wordKey = "apple",
+            displayWord = "Apple",
+            familiarity = 16,
+            lastAction = "KNOWN",
+            lastActionEpochDay = 99,
+        )
+        f.start()
+        f.controller.perform(StudyAction.KNOWN, 1000)
+        assertEquals(17, f.progress.data["apple"]!!.familiarity)
+        assertEquals(1, f.progress.data["apple"]!!.remainingToday)
+        assertEquals(2, f.controller.state.cards.size)
+        // 展示文本沿用已有记录
+        assertEquals("Apple", f.progress.data["apple"]!!.displayWord)
+    }
+
+    // ------------------------------------------------------------ 撤回
+
+    @Test
+    fun `撤回回滚进度复习计划与当日重现并返回上一张`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.perform(StudyAction.UNKNOWN, 1000)
+        val state = f.controller.undoLast()
+
+        assertNull(f.progress.data["apple"])
+        assertEquals(1, state.cards.size)
+        assertEquals(0, state.currentIndex)
+        assertEquals("apple", state.currentCard!!.wordKey)
+        assertFalse(state.canUndo)
+        assertTrue(f.operations.entries[0].undone)
+        // 撤回后重新学习
+        f.controller.perform(StudyAction.KNOWN, 2000)
+        assertEquals(1, f.progress.data["apple"]!!.familiarity)
+        assertTrue(f.controller.state.canUndo)
+    }
+
+    @Test
+    fun `撤回快速学习自动推进的卡`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.performQuickLearn(1000)
+        val state = f.controller.undoLast()
+        assertNull(f.progress.data["apple"])
+        assertEquals(0, state.currentIndex)
+        assertFalse(state.canUndo)
+    }
+
+    @Test
+    fun `最多撤回一个单词`() = runBlocking {
+        val f = fixture("apple", "banana")
+        f.start()
+        f.controller.perform(StudyAction.KNOWN, 1000)
+        f.controller.perform(StudyAction.KNOWN, 2000)
+        val undone = f.controller.undoLast()
+        // 撤回到 banana，apple 的操作保留
+        assertEquals("banana", undone.currentCard!!.wordKey)
+        assertEquals(1, f.progress.data["apple"]!!.familiarity)
+        assertNull(f.progress.data["banana"])
+        // 再次撤回无效
+        val again = f.controller.undoLast()
+        assertEquals(undone, again)
+        assertNotNull(f.progress.data["apple"])
+    }
+
+    @Test
+    fun `撤回后a与完成状态回滚`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.perform(StudyAction.VERY_FAMILIAR, 1000)
+        assertTrue(f.controller.state.goalCompleted)
+        val state = f.controller.undoLast()
+        assertFalse(state.goalCompleted)
+        assertEquals(0, state.completedCount)
+        assertEquals(0, f.sessions.sessions[TODAY]!!.completedCount)
+    }
+
+    // ------------------------------------------------------------ 目标计数与模式
+
+    @Test
+    fun `a只统计当日目标队列中已完成的不同单词`() = runBlocking {
+        val f = fixture("apple", "banana")
+        f.start()
+        // 队列 [apple, banana]：apple 认识后重现卡追加到队尾
+        f.controller.perform(StudyAction.KNOWN, 1000) // apple 首次：重现 2
+        val b = f.controller.perform(StudyAction.KNOWN, 2000) // banana 首次：重现 2
+        assertEquals(0, b.completedCount)
+        // apple 两张重现卡走完
+        f.controller.perform(StudyAction.KNOWN, 3000)
+        val done = f.controller.perform(StudyAction.KNOWN, 4000)
+        assertEquals(1, done.completedCount)
+        assertFalse(done.goalCompleted)
+        assertEquals(2, done.plannedTotal)
+        // banana 重现卡不认识：不算完成，a 不变
+        val unknown = f.controller.perform(StudyAction.UNKNOWN, 5000)
+        assertEquals(1, unknown.completedCount)
+        assertFalse(unknown.goalCompleted)
+    }
+
+    @Test
+    fun `补充学习与今日内容复习不改变目标计数`() = runBlocking {
+        val f = fixture("apple", mode = StudyMode.EXTRA)
+        f.start()
+        val state = f.controller.perform(StudyAction.VERY_FAMILIAR, 1000)
+        assertEquals(0, state.completedCount)
+        assertFalse(state.goalCompleted)
+        assertFalse(state.goalJustCompleted)
+        // 进度与复习计划仍更新（需求 六.10–11）
+        assertEquals(15, f.progress.data["apple"]!!.familiarity)
+        assertEquals(StudyMode.EXTRA, f.operations.entries[0].mode)
+    }
+
+    @Test
+    fun `缓存恢复时重复出现的单词视为重现卡`() = runBlocking {
+        val f = fixture("apple")
+        val state = f.controller.start(
+            session = f.session,
+            mode = StudyMode.GOAL,
+            queueWords = listOf("apple", "apple"),
+            currentIndex = 1,
+        )
+        assertTrue(state.currentCard!!.reappearance)
+        assertEquals(1, state.currentIndex)
+        assertEquals(listOf("apple", "apple") to 1, f.controller.cacheState())
+    }
+
+    @Test
+    fun `当前卡操作后复习日期按最后一次操作熟悉度重排`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.perform(StudyAction.KNOWN, 1000)
+        assertEquals(TODAY + 2, f.progress.data["apple"]!!.nextReviewEpochDay)
+        f.controller.perform(StudyAction.UNKNOWN, 2000)
+        assertEquals(TODAY + 1, f.progress.data["apple"]!!.nextReviewEpochDay)
+        f.controller.perform(StudyAction.VERY_FAMILIAR, 3000)
+        // -3 + 15 = 12 → 15 天后
+        assertEquals(12, f.progress.data["apple"]!!.familiarity)
+        assertEquals(TODAY + 15, f.progress.data["apple"]!!.nextReviewEpochDay)
+        // 很熟悉后当日重现被移除，队列中不再有该词
+        assertFalse(f.controller.state.cards.drop(f.controller.state.currentIndex)
+            .any { it.wordKey == "apple" })
+    }
+}

@@ -16,4 +16,8 @@ interface DailySessionDao {
 
     @Query("SELECT * FROM daily_sessions WHERE dateEpochDay < :epochDay AND settled = 0")
     suspend fun findUnsettledBefore(epochDay: Long): List<DailySessionEntity>
+
+    /** 第 6 层：单独更新当日操作记录，避免覆盖其他会话字段。 */
+    @Query("UPDATE daily_sessions SET operationsJson = :operationsJson WHERE dateEpochDay = :epochDay")
+    suspend fun updateOperations(epochDay: Long, operationsJson: String)
 }

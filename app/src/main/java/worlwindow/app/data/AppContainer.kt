@@ -10,14 +10,20 @@ import worlwindow.app.data.repository.DictionaryRepository
 import worlwindow.app.data.repository.ProgressRepository
 import worlwindow.app.data.repository.SessionRepository
 import worlwindow.app.data.repository.SettingsRepository
+import worlwindow.app.data.repository.toSnapshot
 import worlwindow.app.data.saf.StorageAccess
 import worlwindow.app.data.search.SearchHistoryStore
 import worlwindow.app.data.session.StudySessionCache
+import worlwindow.app.data.settings.AppSettings
+import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.domain.search.SearchUseCase
 import worlwindow.app.engine.DictionaryRef
+import worlwindow.app.engine.QuickLearnController
 import worlwindow.app.engine.SessionManager
+import worlwindow.app.engine.ShakeRecoveryPolicy
 import worlwindow.app.engine.StudyDataProvider
 import worlwindow.app.engine.StudyQueueEngine
+import worlwindow.app.engine.StudySessionController
 import worlwindow.app.engine.WordProgressSnapshot
 import worlwindow.app.parser.DictionaryImporter
 import worlwindow.app.parser.MddResourceProvider
@@ -78,6 +84,31 @@ class AppContainer(context: Context) {
     val studySessionCache: StudySessionCache = StudySessionCache(appContext)
 
     /**
+     * 学习会话控制器（第 6 层）：当前卡、操作、当日重现、单步撤回与目标完成判定。
+     * 由第 7 层卡片页使用；每次进入学习会话调用 start 重置状态。
+     */
+    val studySessionController: StudySessionController =
+        StudySessionController(progressRepository, sessionRepository, sessionRepository)
+
+    /**
+     * 快速学习控制器工厂（第 6 层）：按当前设置创建计时/暂停/恢复状态机。
+     * 设置为“每个会话一个实例”，避免不同会话间残留暂停状态。
+     */
+    fun createQuickLearnController(settings: AppSettings): QuickLearnController =
+        QuickLearnController(
+            intervalMs = settings.quickLearnIntervalMs,
+            shakePolicy = ShakeRecoveryPolicy(
+                strategy = when (settings.shakeRecoveryStrategy) {
+                    ShakeRecoveryStrategy.CLOSE_QUICK_LEARN ->
+                        ShakeRecoveryPolicy.Strategy.CLOSE_QUICK_LEARN
+                    ShakeRecoveryStrategy.PAUSE_THEN_RESUME ->
+                        ShakeRecoveryPolicy.Strategy.PAUSE_THEN_RESUME
+                },
+                pauseSeconds = settings.shakePauseSeconds,
+            ),
+        )
+
+    /**
      * 按词典记录的 MDD URI 建立合并资源读取器。
      *
      * base.mdd、base.1.mdd… 按存储顺序串联，任一命中即返回；无 MDD 时返回空实现。
@@ -132,13 +163,3 @@ private class RepositoryStudyDataProvider(
         progress.pullReviewForward(wordKeys, epochDay)
 }
 
-private fun worlwindow.app.data.local.entity.GlobalWordProgressEntity.toSnapshot() =
-    WordProgressSnapshot(
-        wordKey = wordKey,
-        familiarity = familiarity,
-        nextReviewEpochDay = nextReviewEpochDay,
-        remainingToday = remainingToday,
-        lastAction = lastAction,
-        lastActionEpochDay = lastActionEpochDay,
-        everMarkedVeryFamiliar = everMarkedVeryFamiliar,
-    )
