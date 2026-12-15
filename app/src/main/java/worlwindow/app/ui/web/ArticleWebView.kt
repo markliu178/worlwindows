@@ -3,6 +3,7 @@ package worlwindow.app.ui.web
 import android.annotation.SuppressLint
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +76,8 @@ private fun createWebView(
     settings.displayZoomControls = false
     settings.setSupportZoom(true)
     settings.mediaPlaybackRequiresUserGesture = true
+    // 横屏常驻详情每次切卡都会重新加载；不走缓存可减少 WebView 侧的内存驻留。
+    settings.cacheMode = WebSettings.LOAD_NO_CACHE
     setBackgroundColor(android.graphics.Color.TRANSPARENT)
     webViewClient = LocalOnlyWebViewClient(interceptor)
 }

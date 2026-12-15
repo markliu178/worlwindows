@@ -10,6 +10,7 @@ import worlwindow.app.audio.SystemTtsSpeaker
 import worlwindow.app.backup.BackupManager
 import worlwindow.app.data.local.AppDatabase
 import worlwindow.app.data.repository.DictionaryRepository
+import worlwindow.app.data.repository.EntryContentLoader
 import worlwindow.app.data.repository.ProgressRepository
 import worlwindow.app.data.repository.SessionRepository
 import worlwindow.app.data.repository.SettingsRepository
@@ -32,6 +33,7 @@ import worlwindow.app.feedback.VibrationFeedback
 import worlwindow.app.parser.DictionaryFolderScanner
 import worlwindow.app.parser.DictionaryImporter
 import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.parser.MdxEntryContentLoader
 import worlwindow.app.parser.MdxParser
 import worlwindow.app.parser.mdd.CompositeMddResourceProvider
 import worlwindow.app.parser.mdd.MddResourceProviderImpl
@@ -50,10 +52,13 @@ class AppContainer(context: Context) {
 
     val database: AppDatabase = AppDatabase.get(appContext)
 
-    val dictionaryRepository: DictionaryRepository =
-        DictionaryRepository(database)
-
     val mdxParser: MdxParser = MdxParserImpl(appContext)
+
+    /** 词条正文按需解析（索引导入配套）：首次用到某词时回读 MDX 并写回词条行。 */
+    val entryContentLoader: EntryContentLoader = MdxEntryContentLoader(mdxParser)
+
+    val dictionaryRepository: DictionaryRepository =
+        DictionaryRepository(database, entryContentLoader)
 
     val storageAccess: StorageAccess = StorageAccess(appContext)
 

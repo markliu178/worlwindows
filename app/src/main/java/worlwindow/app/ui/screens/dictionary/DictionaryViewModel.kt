@@ -328,7 +328,7 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
         _expandedEntries.value = _expandedEntries.value + id
         if (_entries.value.containsKey(id)) return
         viewModelScope.launch {
-            runCatching { repository.getEntries(id) }
+            runCatching { repository.getEntriesWithContent(id) }
                 .onSuccess { result -> _entries.value = _entries.value + (id to result) }
                 .onFailure { _message.value = "解析失败" }
         }

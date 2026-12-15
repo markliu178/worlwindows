@@ -27,6 +27,11 @@ class MddIndex internal constructor(
     }
 
     companion object {
+        /** 结构校验：读取并核对文件头、索引块信息与记录块表，不加载文件名。 */
+        fun validate(channel: SeekableByteChannel, reader: MdxReader = MdxReader()) {
+            reader.readStructure(channel)
+        }
+
         fun read(channel: SeekableByteChannel, reader: MdxReader = MdxReader()): MddIndex {
             val structure = reader.readStructure(channel)
             val keys = reader.readKeys(channel, structure).toList()

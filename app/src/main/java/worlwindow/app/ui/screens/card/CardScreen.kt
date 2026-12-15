@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -219,10 +220,12 @@ private fun CardScreenPortrait(
                     text = stringResource(R.string.card_queue_done),
                 )
                 else -> {
-                    // 手指按住屏幕暂停快速学习、松开继续（需求 八.9）。
+                    // 卡片占满中部空区（需求：内容多少不影响卡片大小）；裁切到区域内，
+                    // 滑出动画不会画到顶部搜索框与底部按钮上。手指按住屏幕暂停快速学习（需求 八.9）。
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .clipToBounds()
                             .padding(horizontal = 20.dp, vertical = 12.dp)
                             .holdToPauseQuickLearn(
                                 onPress = viewModel::onHoldPress,
@@ -235,7 +238,7 @@ private fun CardScreenPortrait(
                             gestureAngleDegrees = ui.gestureAngleDegrees,
                             exitDirection = SwipeDirection.RIGHT,
                             onSwipe = viewModel::onSwipe,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxSize(),
                         ) { content ->
                             WordCard(
                                 content = content,

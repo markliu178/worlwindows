@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -168,11 +169,12 @@ fun CardScreenLandscape(
         // ---------------------------------------- 右两栏：卡片 + 竖排按钮
         Box(modifier = Modifier.weight(1f)) {
             Row(modifier = Modifier.fillMaxSize()) {
-                // 中右：卡片（无例句无搜索框，需求 十二.4；左右滑生效，上下滑不生效）。
+                // 中右：卡片占满本栏空区（无例句无搜索框，需求 十二.4；左右滑生效，上下滑不生效）。
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxSize()
+                        .clipToBounds()
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                         .holdToPauseQuickLearn(
                             onPress = viewModel::onHoldPress,
@@ -193,7 +195,7 @@ fun CardScreenLandscape(
                                 exitDirection = SwipeDirection.RIGHT,
                                 onSwipe = viewModel::onSwipe,
                                 allowedDirections = HORIZONTAL_SWIPE_ONLY,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxSize(),
                             ) { content ->
                                 WordCard(
                                     content = content,

@@ -1,6 +1,7 @@
 package worlwindow.app.data.repository
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -13,9 +14,24 @@ import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.model.toSummary
 
-/** 词典与词条的唯一数据入口；全局单词进度不在此处修改。 */
+/** 按需解析 MDX 正文的入口（parser 层实现，数据层通过接口调用，保持分层）。 */
+fun interface EntryContentLoader {
+    /**
+     * 按 [entries] 的记录位置读取并解析正文，返回更新后的词条（contentParsed = true）。
+     * 实现应只解析一次文件头；单条解析失败时保持该条原样返回。
+     */
+    suspend fun load(mdxUri: String, entries: List<EntryEntity>): List<EntryEntity>
+}
+
+/**
+ * 词典与词条的唯一数据入口；全局单词进度不在此处修改。
+ *
+ * 词条正文按需解析：导入只写索引，首次用到某词时经 [EntryContentLoader] 回读 MDX 并写回；
+ * 之后直接读库。带 `WithContent` 的查询返回已含释义/音标等字段的词条。
+ */
 class DictionaryRepository(
     private val database: AppDatabase,
+    private val contentLoader: EntryContentLoader? = null,
 ) {
     private val dictionaryDao = database.dictionaryDao()
     private val entryDao = database.entryDao()
@@ -97,13 +113,39 @@ class DictionaryRepository(
         offset: Int = 0,
     ): List<EntryEntity> = entryDao.getByDictionary(dictionaryId, limit, offset)
 
+    /** 词典页词条预览：前 limit 条，含按需解析后的词性与音标。 */
+    suspend fun getEntriesWithContent(
+        dictionaryId: String,
+        limit: Int = 100,
+        offset: Int = 0,
+    ): List<EntryEntity> =
+        withContent(entryDao.getByDictionary(dictionaryId, limit, offset))
+
     // ------------------------------------------------------------ 查词（第 4 层）
 
+    /** 仅索引查询（单词、记录位置），不触发正文解析；供只要单词文本的场景使用。 */
     suspend fun findExactEntries(
         dictionaryId: String,
         wordFolded: String,
         limit: Int = 20,
     ): List<EntryEntity> = entryDao.findExact(dictionaryId, wordFolded, limit)
+
+    suspend fun findExactEntriesWithContent(
+        dictionaryId: String,
+        wordFolded: String,
+        limit: Int = 20,
+    ): List<EntryEntity> = withContent(entryDao.findExact(dictionaryId, wordFolded, limit))
+
+    /** 前缀（[prefixOnly] = true）或包含匹配，结果含正文派生字段。 */
+    suspend fun findLikeEntriesWithContent(
+        dictionaryId: String,
+        foldedQuery: String,
+        prefixOnly: Boolean,
+        limit: Int,
+    ): List<EntryEntity> {
+        val pattern = escapeLike(foldedQuery).let { if (prefixOnly) "$it%" else "%$it%" }
+        return withContent(entryDao.findLike(dictionaryId, pattern, limit))
+    }
 
     suspend fun findPrefixEntries(
         dictionaryId: String,
@@ -133,6 +175,44 @@ class DictionaryRepository(
 
     suspend fun getEntriesByIds(ids: List<Long>): List<EntryEntity> =
         if (ids.isEmpty()) emptyList() else entryDao.getByIds(ids)
+
+    suspend fun getEntriesByIdsWithContent(ids: List<Long>): List<EntryEntity> =
+        if (ids.isEmpty()) emptyList() else withContent(entryDao.getByIds(ids))
+
+    // -------------------------------------------------------- 正文按需解析
+
+    /**
+     * 对尚未解析正文的词条回读 MDX 并写回；解析失败的条目原样返回（卡片显示“无”），
+     * 单个词条失败不影响其余词条，也不向上抛出。结果按词典分组，各打开一次文件。
+     */
+    private suspend fun withContent(entries: List<EntryEntity>): List<EntryEntity> {
+        val loader = contentLoader ?: return entries
+        val pending = entries.filterNot { it.contentParsed }
+        if (pending.isEmpty()) return entries
+        val parsed = pending
+            .groupBy { it.dictionaryId }
+            .flatMap { (dictionaryId, group) ->
+                val dictionary = dictionaryDao.findById(dictionaryId)
+                    ?: return@flatMap emptyList()
+                loader.loadSafely(dictionary.mdxUri, group)
+            }
+        if (parsed.isEmpty()) return entries
+        entryDao.updateAll(parsed)
+        val byId = parsed.associateBy { it.id }
+        return entries.map { byId[it.id] ?: it }
+    }
+
+    /** 取消异常照常向上传播；其余失败按“解析失败”处理，不阻断调用方。 */
+    private suspend fun EntryContentLoader.loadSafely(
+        mdxUri: String,
+        entries: List<EntryEntity>,
+    ): List<EntryEntity> = try {
+        load(mdxUri, entries)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        emptyList()
+    }
 
     suspend fun move(id: String, moveUp: Boolean, updatedAt: Long): Boolean =
         database.withTransaction {

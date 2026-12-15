@@ -6,7 +6,6 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.ParseStatus
@@ -84,15 +83,18 @@ class DictionaryImporter(
                 )
                 onProgress(ImportProgress(id, 0, header.entryCount.toLong()))
 
-                // 导入时即校验全部 MDD 索引，损坏的分卷只使当前词典失败。
+                // 导入时校验全部 MDD 的文件头与块索引（不读取全部文件名），
+                // 损坏的分卷只使当前词典失败。
                 pairedMdds.forEach { mdd ->
-                    MddResourceProviderImpl(context, mdd.uri).listFiles()
+                    MddResourceProviderImpl(context, mdd.uri).validate()
                 }
 
+                // 与欧路 / MDict 等阅读器一致：只读取词条索引（单词 → 记录位置），
+                // 不解压正文、不解析 HTML、不整库保存原文；正文在查词/学习到该词时按需解析。
                 val batch = ArrayList<EntryEntity>(BATCH_SIZE)
                 var imported = 0L
-                mdxParser.forEachEntry(mdxUri) { entry ->
-                    batch += entry.toEntity(id)
+                mdxParser.forEachKey(mdxUri) { key ->
+                    batch += key.toEntity(id)
                     if (batch.size >= BATCH_SIZE) {
                         dictionaryRepository.appendEntries(batch)
                         imported += batch.size
@@ -159,23 +161,19 @@ class DictionaryImporter(
         return fallback?.let(Uri::decode)?.takeIf { it.isNotBlank() } ?: throw MdxParseException()
     }
 
-    private fun MdxEntry.toEntity(dictionaryId: String): EntryEntity = EntryEntity(
+    /** 索引行：只有单词与记录位置，正文派生字段留给按需解析。 */
+    private fun MdxKeyLocation.toEntity(dictionaryId: String): EntryEntity = EntryEntity(
         dictionaryId = dictionaryId,
         word = word,
         wordFolded = word.trim().lowercase(Locale.ROOT),
-        phoneticUk = phoneticUk,
-        phoneticUs = phoneticUs,
-        definitionsJson = JSONArray(definitions).toString(),
-        examplesJson = JSONArray(examples).toString(),
-        partOfSpeech = partOfSpeech,
-        rawHtml = rawHtml,
-        articleOffset = articleOffset,
-        articleLength = articleLength,
+        articleOffset = offset,
+        articleLength = length,
     )
 
     private data class NamedUri(val uri: Uri, val name: String)
 
     private companion object {
-        const val BATCH_SIZE = 200
+        /** 每批写入的索引行数；索引行很小，大批量事务可显著缩短大词典的导入时间。 */
+        const val BATCH_SIZE = 1000
     }
 }

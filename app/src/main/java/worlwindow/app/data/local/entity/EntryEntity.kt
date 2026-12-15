@@ -10,6 +10,10 @@ import androidx.room.PrimaryKey
  *
  * 需求 2.8 / 四.4：所属词典、单词、英式/美式音标、翻译条目、例句、原始 HTML、MDD 资源索引。
  * 翻译条目与例句以 JSON 数组存储，避免为第 1 层引入额外表。
+ *
+ * 导入只写入单词与记录位置（[articleOffset] / [articleLength]，[contentParsed] = false）；
+ * 音标、释义、例句、词性与音频引用在该词首次被查到或学到时从 MDX 按需解析并写回。
+ * 原文不再整库保存（[rawHtml] 仅旧版本导入的数据保留），详情页按记录位置回读 MDX。
  */
 @Entity(
     tableName = "entries",
@@ -44,4 +48,8 @@ data class EntryEntity(
     /** MDX 记录定位信息，按需读取原文。 */
     val articleOffset: Long = 0,
     val articleLength: Int = 0,
+    /** JSON: List<String>，词条内 sound:// 音频引用（第 9 层发音优先命中）。 */
+    val soundRefsJson: String = "[]",
+    /** 正文是否已按需解析并写回；false 表示各释义字段为空、需回读 MDX。 */
+    val contentParsed: Boolean = false,
 )

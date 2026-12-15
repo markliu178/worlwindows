@@ -25,6 +25,16 @@ class MddResourceProviderImpl(
 
     override suspend fun listFiles(): List<String> = requireIndex().listFiles()
 
+    /**
+     * 只校验文件头、校验和与索引块布局，不读取全部文件名。
+     * 导入时用它代替 [listFiles]：带大量音频/图片的 MDD 不再因建全量索引拖慢导入。
+     */
+    suspend fun validate() {
+        withContext(Dispatchers.IO) {
+            withMdictChannel(appContext, uri) { channel -> MddIndex.validate(channel) }
+        }
+    }
+
     override suspend fun open(name: String): InputStream? {
         val index = requireIndex()
         if (index.find(name) == null) return null

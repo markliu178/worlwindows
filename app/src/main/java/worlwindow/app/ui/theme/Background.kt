@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import worlwindow.app.data.settings.AppearanceSettings
-import java.util.Collections
 
 /**
  * 应用背景（第 12 层，需求 14.3）。
@@ -87,26 +86,29 @@ private fun rememberBackgroundImage(uri: String): ImageBitmap? {
     return bitmap
 }
 
-/** 背景图内存缓存（最多 4 张）。 */
+/**
+ * 背景图内存缓存：只保留当前这一张（全屏位图约数 MB，多张并存是内存占用的主要来源之一），
+ * 切换背景时旧图立即移出。
+ */
 private object BackgroundImageCache {
-    private val cache: MutableMap<String, ImageBitmap> =
-        Collections.synchronizedMap(object : LinkedHashMap<String, ImageBitmap>(4, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
-                size > 4
-        })
+    @Volatile
+    private var cached: Pair<String, ImageBitmap>? = null
 
-    fun get(uri: String): ImageBitmap? = cache[uri]
+    fun get(uri: String): ImageBitmap? = cached?.takeIf { it.first == uri }?.second
 
     fun put(uri: String, image: ImageBitmap) {
-        cache[uri] = image
+        cached = uri to image
     }
 
     fun evict(uri: String) {
-        cache.remove(uri)
+        if (cached?.first == uri) cached = null
     }
 }
 
-/** 两步解码：先读边界，再按目标尺寸降采样，避免整张大图进入内存。 */
+/**
+ * 两步解码：先读边界，再按目标尺寸降采样，避免整张大图进入内存；
+ * 使用 RGB_565（每像素 2 字节而非 4 字节），背景图不需要透明通道。
+ */
 private fun decodeDownsampled(context: Context, uri: Uri, target: IntSize): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -124,7 +126,10 @@ private fun decodeDownsampled(context: Context, uri: Uri, target: IntSize): Bitm
         sampleSize *= 2
     }
 
-    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
     return context.contentResolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, options)
     }

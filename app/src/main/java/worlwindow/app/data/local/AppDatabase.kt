@@ -25,6 +25,9 @@ import worlwindow.app.data.local.entity.SettingEntity
  * 第 3 层：version = 2，新增词条词性字段并提供 1→2 迁移。
  * 第 5 层：version = 3，word_progress 增加 lastActionEpochDay；
  *          daily_sessions 增加 goalWords / plannedTotal / completionCelebrated。
+ * 索引导入：version = 4，entries 增加 soundRefsJson 与 contentParsed；
+ *          旧数据原有字段保留，全部标记为未解析，首次使用时回读 MDX 补齐音频引用等字段
+ *          （MDX 不可用时沿用旧字段）。
  */
 @Database(
     entities = [
@@ -34,7 +37,7 @@ import worlwindow.app.data.local.entity.SettingEntity
         DailySessionEntity::class,
         SettingEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -75,7 +78,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+        /** 索引导入：entries 增加音频引用与“正文已解析”标记，已有数据全部保留。 */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE entries ADD COLUMN soundRefsJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE entries ADD COLUMN contentParsed INTEGER NOT NULL DEFAULT 0")
+                // 旧数据保持 contentParsed = 0：首次使用时回读 MDX 补齐音频引用，
+                // MDX 不可用时加载失败、原有释义字段原样保留。
+            }
+        }
+
+        private val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 
         @Volatile
         private var instance: AppDatabase? = null

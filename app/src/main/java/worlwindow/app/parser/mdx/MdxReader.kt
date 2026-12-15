@@ -5,6 +5,7 @@ import org.anarres.lzo.LzoLibrary
 import org.anarres.lzo.lzo_uintp
 import worlwindow.app.parser.MdxEntry
 import worlwindow.app.parser.MdxHeader
+import worlwindow.app.parser.MdxKeyLocation
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
@@ -110,10 +111,63 @@ class MdxReader {
         length: Int,
     ): String {
         val structure = readStructure(channel)
+        return readArticle(channel, structure, offset, length)
+    }
+
+    /** 已持有结构信息时的单条正文读取（调用方缓存 [MdxStructure]，避免重复解析文件头）。 */
+    internal fun readArticle(
+        channel: SeekableByteChannel,
+        structure: MdxStructure,
+        offset: Long,
+        length: Int,
+    ): String {
         val bytes = openRecord(channel, structure, offset, length.toLong()).use { input ->
             readFully(input, length)
         }
         return decodeArticle(bytes, structure)
+    }
+
+    /** 批量正文读取：只解析一次文件头，每条只解压其所在的记录块。 */
+    internal fun readArticles(
+        channel: SeekableByteChannel,
+        structure: MdxStructure,
+        locations: List<MdxKeyLocation>,
+    ): List<String> = locations.map { location ->
+        readArticle(channel, structure, location.offset, location.length)
+    }
+
+    /**
+     * 仅读取词条索引（不解压记录块、不解析 HTML）：依次给出单词、记录偏移与记录长度。
+     * 记录长度 = 下一个不同偏移（或记录区末尾）− 当前偏移，与 [readEntries] 的正文切分一致。
+     */
+    fun readKeyLocations(channel: SeekableByteChannel): Sequence<MdxKeyLocation> = sequence {
+        val structure = readStructure(channel)
+        val keys = readKeys(channel, structure).iterator()
+        if (!keys.hasNext()) return@sequence
+
+        var current = keys.next()
+        while (true) {
+            val groupOffset = current.offset
+            val words = ArrayList<String>(1)
+            var next: MdxKeyRecord? = null
+            while (true) {
+                if (current.offset != groupOffset) {
+                    next = current
+                    break
+                }
+                words += current.word
+                if (!keys.hasNext()) break
+                current = keys.next()
+            }
+            val end = next?.offset ?: structure.totalRecordsSize
+            if (end < groupOffset) throw MdxParseException()
+            val length = checkedLength(end - groupOffset)
+            words.forEach { word ->
+                yield(MdxKeyLocation(word = word, offset = groupOffset, length = length))
+            }
+            if (next == null) break
+            current = next
+        }
     }
 
     internal fun readKeys(

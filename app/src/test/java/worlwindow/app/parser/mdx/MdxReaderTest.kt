@@ -111,4 +111,44 @@ class MdxReaderTest {
             assertEquals("word", reader.readEntries(channel).single().word)
         }
     }
+
+    @Test
+    fun `仅索引读取的位置与长度和全文读取一致，按需读出的正文相同`() {
+        val bytes = MdictFixture.createMdx(
+            entries = listOf(
+                "Apple" to "<div class=\"definition\">苹果</div>",
+                "example" to "<div>Example</div><div class=\"definition\">示例</div>",
+                "zebra" to "<div class=\"definition\">斑马</div>",
+            ),
+            recordChunkSize = 11,
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            val entries = reader.readEntries(channel).toList()
+            val keys = reader.readKeyLocations(channel).toList()
+            assertEquals(entries.size, keys.size)
+            assertEquals(
+                entries.map { Triple(it.word, it.articleOffset, it.articleLength) },
+                keys.map { Triple(it.word, it.offset, it.length) },
+            )
+            // 每条正文都落在这本小词典的记录区范围内，且首尾相接无空洞。
+            val structure = reader.readStructure(channel)
+            assertEquals(structure.totalRecordsSize, keys.sumOf { it.length.toLong() })
+            assertEquals(entries.map { it.rawHtml }, reader.readArticles(channel, structure, keys))
+        }
+    }
+
+    @Test
+    fun `释义只保留中文行，纯英文释义回退原样`() {
+        assertEquals(listOf("n. 苹果"), DefinitionFilter.chineseOnly(listOf("a round fruit", "n. 苹果")))
+        assertEquals(listOf("a round fruit"), DefinitionFilter.chineseOnly(listOf("a round fruit")))
+        assertEquals(emptyList<String>(), DefinitionFilter.chineseOnly(emptyList()))
+    }
+
+    @Test
+    fun `提取 sound 引用并按出现顺序去重`() {
+        val html = "<a href=\"sound://apple_us.mp3\"></a>" +
+            "<a href='sound://apple_us.mp3'></a><a href=\"sound://apple_uk.mp3\"></a>"
+        assertEquals(listOf("apple_us.mp3", "apple_uk.mp3"), MdxArticleParser.soundRefs(html))
+        assertEquals(emptyList<String>(), MdxArticleParser.soundRefs("<div>无音频</div>"))
+    }
 }

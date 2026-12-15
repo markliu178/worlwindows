@@ -30,14 +30,16 @@ internal object MdxArticleParser {
         val structuredDefinitions = extractByClass(rawHtml, DEFINITION_CLASS)
             .filterNot { it in examples || POS_LINE.matches(it) }
             .distinct()
-        val definitions = structuredDefinitions.ifEmpty {
-            lines.filter { line ->
-                !line.equals(word, ignoreCase = true) &&
-                    line !in examples &&
-                    !POS_LINE.matches(line) &&
-                    !isPhoneticOnly(line)
+        val definitions = DefinitionFilter.chineseOnly(
+            structuredDefinitions.ifEmpty {
+                lines.filter { line ->
+                    !line.equals(word, ignoreCase = true) &&
+                        line !in examples &&
+                        !POS_LINE.matches(line) &&
+                        !isPhoneticOnly(line)
+                }
             }
-        }
+        )
 
         return MdxEntry(
             word = word,
@@ -51,6 +53,13 @@ internal object MdxArticleParser {
             articleLength = articleLength,
         )
     }
+
+    /** 词条 HTML 中的 sound:// 音频引用（第 9 层发音优先命中，需求 十.2）；按出现顺序去重。 */
+    fun soundRefs(html: String): List<String> = SOUND_REF.findAll(html)
+        .map { it.groupValues[1].trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .toList()
 
     fun htmlToText(html: String): String {
         val withoutComments = HTML_COMMENT.replace(html, "")
@@ -138,4 +147,5 @@ internal object MdxArticleParser {
     private val POS_LINE = Regex(
         "(?i)^(?:(?:n|v|vt|vi|adj|adv|prep|pron|conj|num|art|int|abbr|aux|det)\\.\\s*)+$",
     )
+    private val SOUND_REF = Regex("""sound://([^"'<>\s]+)""")
 }

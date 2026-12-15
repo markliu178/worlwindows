@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import worlwindow.app.WorlWindowApplication
 import worlwindow.app.audio.AudioRepository
+import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.session.CachedStudySession
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.Accent
@@ -33,6 +34,8 @@ import worlwindow.app.engine.StudySessionController
 import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.mdd.CompositeMddResourceProvider
 import worlwindow.app.parser.mdd.MddResourceProviderImpl
+import worlwindow.app.parser.mdx.DefinitionFilter
+import worlwindow.app.parser.mdx.MdxArticleParser
 import worlwindow.app.util.AppConstants
 import worlwindow.app.util.TimeUtils
 import worlwindow.app.util.WordKey
@@ -163,8 +166,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     /** receiveAsFlow 支持每次 collect 重新从 channel 接收。 */
     val openDetail: Flow<CardDetailRequest> = detailEvents.receiveAsFlow()
 
-    /** 词条内容缓存：重现卡不重复读库。 */
-    private val contentCache = HashMap<String, CardContent?>()
+    /** 词条内容缓存：重现卡不重复读库；容量有上限，长时间学习不会无限增长。 */
+    private val contentCache = object : LinkedHashMap<String, CardContent?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CardContent?>?): Boolean =
+            size > MAX_CACHED_CARDS
+    }
 
     /** 横屏常驻详情的 MDD 提供者缓存：dictionaryId → (mddUris, provider)。 */
     private val detailProviders = ConcurrentHashMap<String, Pair<String, MddResourceProvider>>()
@@ -289,8 +295,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 横屏中左栏完整 MDX 详情（需求 十二.3）：读取词条原文，
-     * 优先导入时保存的 rawHtml，缺失时按定位信息回读 MDX。
+     * 横屏中左栏完整 MDX 详情（需求 十二.3）：读取词条原文。
+     * 原文按记录位置回读 MDX（索引导入不再整库保存原文）；旧版本导入且已保存原文的直接使用。
      */
     suspend fun loadArticle(word: String, dictionaryId: String?): LandscapeArticle =
         withContext(Dispatchers.IO) {
@@ -300,7 +306,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             val dictionary = dictionaryRepository.findById(targetDictionaryId)
                 ?: return@withContext LandscapeArticle.NotFound
             val entry = dictionaryRepository
-                .findExactEntries(targetDictionaryId, WordKey.of(word), 1)
+                .findExactEntriesWithContent(targetDictionaryId, WordKey.of(word), 1)
                 .firstOrNull()
                 ?: return@withContext LandscapeArticle.NotFound
             if (entry.rawHtml.isNotBlank()) {
@@ -626,11 +632,15 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         contentCache[card.wordKey]?.let { return it }
         val loaded = withContext(Dispatchers.IO) {
             val dictionaryId = _state.value.dictionaryId
+            // 含正文：索引导入的词条在此首次回读 MDX 并解析，之后直接读库。
             val entry = dictionaryRepository
-                .findExactEntries(dictionaryId, card.wordKey, 1)
+                .findExactEntriesWithContent(dictionaryId, card.wordKey, 1)
                 .firstOrNull()
             val familiarity = progressRepository.findProgress(card.wordKey)?.familiarity ?: 0
-            val definitions = entry?.let { parseJsonArray(it.definitionsJson) }.orEmpty()
+            // 卡片只列出中文意思；旧版本导入的数据在此同样过滤纯英文释义行。
+            val definitions = DefinitionFilter.chineseOnly(
+                entry?.let { parseJsonArray(it.definitionsJson) }.orEmpty(),
+            )
             val examples = entry?.let { parseJsonArray(it.examplesJson) }.orEmpty()
             CardContent(
                 wordKey = card.wordKey,
@@ -642,13 +652,20 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 hasMoreDefinitions = definitions.size > AppConstants.MAX_DEFINITION_LINES_ON_CARD,
                 example = examples.firstOrNull { it.isNotBlank() },
                 reappearance = card.reappearance,
-                soundRefs = entry?.rawHtml?.let { extractSoundRefs(it) } ?: emptyList(),
+                soundRefs = entry?.let(::soundRefsOf) ?: emptyList(),
             )
         }
         contentCache[card.wordKey] = loaded
         return loaded
     }
 
+    /** sound:// 引用：优先按需解析时保存的列表；旧版本数据未保存时从原文即时提取。 */
+    private fun soundRefsOf(entry: EntryEntity): List<String> {
+        parseJsonArray(entry.soundRefsJson).takeIf { it.isNotEmpty() }?.let { return it }
+        return entry.rawHtml.takeIf { it.isNotBlank() }?.let(MdxArticleParser::soundRefs) ?: emptyList()
+    }
+
+    /** JSON 数组字符串 → 非空字符串列表；格式异常返回空列表。 */
     private fun parseJsonArray(json: String): List<String> = runCatching {
         val array = JSONArray(json)
         buildList {
@@ -656,15 +673,6 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
             }
         }
-    }.getOrDefault(emptyList())
-
-    /** 提取词条 HTML 中的 sound:// 音频引用（第 9 层发音优先命中）。 */
-    private fun extractSoundRefs(rawHtml: String): List<String> = runCatching {
-        SOUND_REF_REGEX.findAll(rawHtml)
-            .map { it.groupValues[1].trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .toList()
     }.getOrDefault(emptyList())
 
     // ------------------------------------------------------------ 第 10 层 背屏学习
@@ -935,8 +943,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         /** 背屏模式摇一摇暂停窗口的轮询间隔。 */
         const val SHAKE_PAUSE_POLL_MS = 200L
 
-        /** 词条 HTML 中 sound:// 引用的匹配（发音优先命中，需求 十.2）。 */
-        val SOUND_REF_REGEX = Regex("""sound://([^"'<>\s]+)""")
+        /** 词条内容缓存上限（张）。 */
+        const val MAX_CACHED_CARDS = 64
 
         /** 释义中的 HTML 标签（背屏 TTS 朗读前去除）。 */
         val HTML_TAG_REGEX = Regex("<[^>]+>")

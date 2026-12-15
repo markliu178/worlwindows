@@ -3,6 +3,7 @@ package worlwindow.app.data.local.dao
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Update
 import worlwindow.app.data.local.entity.EntryEntity
 
 /** 词条简短投影，供编辑距离模糊匹配时逐页扫描，避免加载完整 HTML。 */
@@ -65,6 +66,10 @@ interface EntryDao {
 
     @Insert
     suspend fun insertAll(entries: List<EntryEntity>)
+
+    /** 按需解析后写回正文派生字段（按主键整行更新）。 */
+    @Update
+    suspend fun updateAll(entries: List<EntryEntity>)
 
     @Query("SELECT COUNT(*) FROM entries WHERE dictionaryId = :dictionaryId")
     suspend fun countByDictionary(dictionaryId: String): Long

@@ -4,6 +4,7 @@ import org.json.JSONArray
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.repository.DictionaryRepository
 import worlwindow.app.data.model.ParseStatus
+import worlwindow.app.parser.mdx.DefinitionFilter
 import worlwindow.app.util.WordKey
 
 /** 单条查词结果（UI 直接展示）。 */
@@ -71,13 +72,14 @@ class SearchUseCase(private val repository: DictionaryRepository) {
         query: String,
         maxDistance: Int,
     ): List<EntryEntity> {
-        val exact = repository.findExactEntries(dictionaryId, query, RESULT_LIMIT)
+        // 结果列表要展示释义，统一走“含正文”的查询：未解析过的词条在此按需回读 MDX。
+        val exact = repository.findExactEntriesWithContent(dictionaryId, query, RESULT_LIMIT)
         if (exact.isNotEmpty()) return exact
 
-        val prefix = repository.findPrefixEntries(dictionaryId, query, RESULT_LIMIT)
+        val prefix = repository.findLikeEntriesWithContent(dictionaryId, query, prefixOnly = true, RESULT_LIMIT)
         if (prefix.isNotEmpty()) return prefix
 
-        val contains = repository.findContainsEntries(dictionaryId, query, RESULT_LIMIT)
+        val contains = repository.findLikeEntriesWithContent(dictionaryId, query, prefixOnly = false, RESULT_LIMIT)
         if (contains.isNotEmpty()) return contains
 
         if (maxDistance <= 0) return emptyList()
@@ -112,10 +114,11 @@ class SearchUseCase(private val repository: DictionaryRepository) {
             .sortedWith(compareBy({ it.second }, { it.first }))
             .map { it.first }
             .take(RESULT_LIMIT)
-        val entriesById = repository.getEntriesByIds(orderedIds).associateBy { it.id }
+        val entriesById = repository.getEntriesByIdsWithContent(orderedIds).associateBy { it.id }
         return orderedIds.mapNotNull { entriesById[it] }
     }
 
+    /** 释义列表只保留中文意思（旧版本导入的数据在此同样过滤）。 */
     private fun parseDefinitions(json: String): List<String> = runCatching {
         val array = JSONArray(json)
         buildList {
@@ -125,7 +128,7 @@ class SearchUseCase(private val repository: DictionaryRepository) {
                     ?.let(::add)
             }
         }
-    }.getOrDefault(emptyList())
+    }.getOrDefault(emptyList()).let(DefinitionFilter::chineseOnly)
 
     private companion object {
         const val RESULT_LIMIT = 20

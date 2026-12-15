@@ -48,7 +48,7 @@ sealed interface DetailUiState {
  * 详情页（需求 十一）。
  *
  * 只读取解析完成词典中的精确匹配词条，按 priority 排序；
- * 完整原文取自导入时保存的 rawHtml，缺失时回读 MDX 原文。
+ * 完整原文按记录位置回读 MDX（旧版本导入且已保存原文的直接使用）。
  */
 class DetailViewModel(
     application: Application,
@@ -117,7 +117,8 @@ class DetailViewModel(
         dictionary: DictionaryEntity,
         foldedWord: String,
     ): DetailSection? {
-        val entries = repository.findExactEntries(dictionary.id, foldedWord, SECTION_ENTRY_LIMIT)
+        // 含正文：未解析过的词条在此按需回读 MDX；原文按记录位置读取（不再整库保存）。
+        val entries = repository.findExactEntriesWithContent(dictionary.id, foldedWord, SECTION_ENTRY_LIMIT)
         if (entries.isEmpty()) return null
 
         val parts = mutableListOf<String>()

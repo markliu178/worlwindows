@@ -46,6 +46,9 @@ class AudioRepository(
     /** 全局发音库提供者缓存：library URI → provider。 */
     private val globalProviders = ConcurrentHashMap<String, MddResourceProvider>()
 
+    /** 发音文件名索引缓存（提供者 → 索引），见 [audioNameIndex]。 */
+    private val audioIndexes = ConcurrentHashMap<MddResourceProvider, Map<String, List<String>>>()
+
     // -------------------------------------------------------------- 发音
 
     /**
@@ -182,14 +185,14 @@ class AudioRepository(
         wordKey: String,
         accent: Accent,
     ): String? {
-        val files = runCatching { provider.listFiles() }.getOrNull() ?: return null
-        if (files.isEmpty()) return null
+        val index = audioNameIndex(provider)
+        val candidates = index[wordKey] ?: return null
 
         val targetMarkers = accentMarkers(accent)
         val otherMarkers = accentMarkers(accent.other())
         var generic: String? = null
 
-        for (file in files) {
+        for (file in candidates) {
             val normalized = normalizeAudioName(file) ?: continue
             val segments = normalized.split(FILE_SEPARATOR).filter { it.isNotEmpty() }
             if (segments.isEmpty()) continue
@@ -210,6 +213,24 @@ class AudioRepository(
             }
         }
         return generic
+    }
+
+    /**
+     * 发音库文件名索引：文件名首个单词标记 → 候选文件。每个提供者只建一次；
+     * 查找从“逐个扫描并分词全部文件”变为一次哈希查询，也不再每次重建合并文件列表。
+     */
+    private suspend fun audioNameIndex(provider: MddResourceProvider): Map<String, List<String>> {
+        audioIndexes[provider]?.let { return it }
+        val files = runCatching { provider.listFiles() }.getOrNull() ?: return emptyMap()
+        val index = HashMap<String, MutableList<String>>()
+        for (file in files) {
+            val normalized = normalizeAudioName(file) ?: continue
+            val baseName = normalized.split(FILE_SEPARATOR, '/').last().substringBeforeLast('.')
+            val firstToken = tokenize(baseName).firstOrNull() ?: continue
+            index.getOrPut(firstToken) { ArrayList(1) }.add(file)
+        }
+        audioIndexes[provider] = index
+        return index
     }
 
     /** sound:// 引用是否带指定口音标记。 */

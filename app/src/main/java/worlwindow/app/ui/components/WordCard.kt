@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,11 +28,13 @@ import worlwindow.app.ui.screens.card.CardContent
 /**
  * 学习卡片内容（第 7 层竖屏、第 8 层横屏共用，需求 七 竖屏布局 2–6、十二.4）。
  *
+ * - 卡片占满调用方给定的整个区域（[modifier] 由调用方 fillMaxSize），内容在卡内垂直居中；
  * - 标题（单词 + 音标）与主体（释义 + 例句）的顺序由 [contentOrder] 决定，
  *   “交换”按钮切换（需求 五.14，顺序持久化）；
- * - 释义每条一行、最多 6 行；竖屏超出显示“下滑查看详情”，卡片内不滚动；
+ * - 释义每条一行、最多 6 行，只列出中文意思（纯英文释义行在解析/加载时已过滤）；
+ *   竖屏超出显示“下滑查看详情”，卡片内不滚动；
  * - 竖屏例句最多 2 行省略；横屏卡片删除例句（[showExample] = false，需求 十二.4）；
- * - 可点击区域仅音标文字本体（发音实现属第 9 层，此处回调占位）。
+ * - 可点击区域仅音标文字本体（发音实现属第 9 层）。
  */
 @Composable
 fun WordCard(
@@ -43,16 +46,18 @@ fun WordCard(
     showExample: Boolean = true,
 ) {
     Card(
-        modifier = modifier,
+        modifier = modifier.fillMaxSize(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         ),
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
+            // 卡片占满空区：内容整体在卡内垂直居中，内容多时自然上下撑开。
+            verticalArrangement = Arrangement.Center,
         ) {
             val titleBlock: @Composable () -> Unit = {
                 FamiliarityBadge(familiarity = content.familiarity)
