@@ -903,6 +903,12 @@ Kotlin 源码：
   consumeAsFlow() 改为 receiveAsFlow()（Channel 支持每次 collect 重新接收），
   并清理 CardViewModel 冗余 consumeAsFlow 导入。
 
+2026-12-15  小修（首次本机编译反馈）：修复 :app:compileDebugKotlin 报错——
+  StudyQuickButtons 改为 @Composable 内容变量 + Row/Column 分发（Compose 函数类型
+  lambda 不支持具名参数）；DictionaryScreen 删除重复插入的 collectAsStateWithLifecycle
+  状态声明（6 组冲突声明）；StudyViewModel 补充 kotlinx.coroutines.flow.receiveAsFlow 导入。
+  功能与分层范围不变，第 8、9 层状态仍为已完成。
+
 ================================================
 8. 待确认问题
 ================================================

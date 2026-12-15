@@ -103,23 +103,7 @@ fun StudyQuickButtons(
         QuickButtonOrientation.VERTICAL -> Arrangement.SpaceEvenly
     }
 
-    val layout: @Composable (content: @Composable () -> Unit) -> Unit = {
-        if (orientation == QuickButtonOrientation.HORIZONTAL) {
-            Row(
-                modifier = containerModifier,
-                horizontalArrangement = arrangement,
-                verticalAlignment = Alignment.CenterVertically,
-            ) { content() }
-        } else {
-            Column(
-                modifier = containerModifier,
-                verticalArrangement = arrangement,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) { content() }
-        }
-    }
-
-    layout {
+    val buttonsContent: @Composable () -> Unit = {
         items.forEachIndexed { index, button ->
             val isDragging = draggingIndex == index
             Box(
@@ -227,6 +211,20 @@ fun StudyQuickButtons(
                 }
             }
         }
+    }
+
+    if (orientation == QuickButtonOrientation.HORIZONTAL) {
+        Row(
+            modifier = containerModifier,
+            horizontalArrangement = arrangement,
+            verticalAlignment = Alignment.CenterVertically,
+        ) { buttonsContent() }
+    } else {
+        Column(
+            modifier = containerModifier,
+            verticalArrangement = arrangement,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) { buttonsContent() }
     }
 }
 

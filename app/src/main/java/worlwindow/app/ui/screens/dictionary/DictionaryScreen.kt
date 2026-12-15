@@ -55,12 +55,6 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val folderUri by viewModel.folderUri.collectAsStateWithLifecycle()
     val globalBritishUri by viewModel.globalBritishUri.collectAsStateWithLifecycle()
     val globalAmericanUri by viewModel.globalAmericanUri.collectAsStateWithLifecycle()
-    val importing by viewModel.importing.collectAsStateWithLifecycle()
-    val progress by viewModel.progress.collectAsStateWithLifecycle()
-    val message by viewModel.message.collectAsStateWithLifecycle()
-    val expandedEntries by viewModel.expandedEntries.collectAsStateWithLifecycle()
-    val entries by viewModel.entries.collectAsStateWithLifecycle()
-    val folderUri by viewModel.folderUri.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<DictionarySummary?>(null) }
     var pendingMdx by remember { mutableStateOf<Uri?>(null) }
     var showSingleFileImport by remember { mutableStateOf(false) }
