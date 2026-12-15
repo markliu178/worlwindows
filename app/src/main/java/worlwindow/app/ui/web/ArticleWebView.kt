@@ -1,7 +1,6 @@
 package worlwindow.app.ui.web
 
 import android.annotation.SuppressLint
-import android.graphics.Color
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -76,7 +75,7 @@ private fun createWebView(
     settings.displayZoomControls = false
     settings.setSupportZoom(true)
     settings.mediaPlaybackRequiresUserGesture = true
-    setBackgroundColor(Color.TRANSPARENT)
+    setBackgroundColor(android.graphics.Color.TRANSPARENT)
     webViewClient = LocalOnlyWebViewClient(interceptor)
 }
 
