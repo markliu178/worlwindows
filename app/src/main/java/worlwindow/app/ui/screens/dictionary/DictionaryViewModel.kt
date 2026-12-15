@@ -157,7 +157,7 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 val html = BackupFiles.read(getApplication(), source)
                 when (val result = container.backupManager.importHtml(html)) {
-                    is MergeResult.Success -> _message.value = getString(
+                    is MergeResult.Success -> _message.value = getApplication<Application>().getString(
                         R.string.backup_import_done,
                         result.mergedWords,
                         result.addedWords,
