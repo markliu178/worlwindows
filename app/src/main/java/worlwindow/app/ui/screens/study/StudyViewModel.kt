@@ -1,6 +1,7 @@
 package worlwindow.app.ui.screens.study
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.channels.Channel
@@ -9,7 +10,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -74,6 +74,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val sessionManager = container.sessionManager
     private val cache = container.studySessionCache
 
+    /** 用于查询 SAF 文件显示名（自定义音效导入校验）。 */
+    private val appContext: Application = application
+
     /** 最新设置快照，供各入口即时读取。 */
     private var latestSettings: AppSettings = AppSettings()
     private var latestSession: SessionSnapshot? = null
@@ -90,7 +93,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 进入卡片学习页的一次性导航事件。 */
     private val navigateEvents = Channel<Unit>(Channel.BUFFERED)
-    val navigateToCards = navigateEvents.consumeAsFlow()
+
+    /** receiveAsFlow 支持每次 collect 重新从 channel 接收（多收集者/重收集场景安全）。 */
+    val navigateToCards = navigateEvents.receiveAsFlow()
 
     val dictionaries = dictionaryRepository.observeDictionaries()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -158,6 +163,37 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     fun setSwipeSoundEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setSwipeSoundEnabled(enabled) }
     }
+
+    /** 内置滑动音效编号（1–3，需求 十.8“内置几种可选”）。 */
+    fun setBuiltInSwipeSoundId(soundId: Int) {
+        viewModelScope.launch { settingsRepository.setBuiltInSwipeSoundId(soundId) }
+    }
+
+    /** 导入自定义滑动音效（SAF 持久化 URI，仅 mp3/ogg/wav）。 */
+    fun setSwipeSoundUri(uri: Uri?) {
+        if (uri == null) return
+        val displayName = queryDisplayName(uri)
+        val allowed = listOf(".mp3", ".ogg", ".wav")
+        if (allowed.none { displayName.endsWith(it, ignoreCase = true) }) {
+            _message.value = "仅支持导入 mp3/ogg/wav 音效文件"
+            return
+        }
+        viewModelScope.launch { settingsRepository.setSwipeSoundUri(uri.toString()) }
+    }
+
+    /** 恢复内置音效（清除自定义 URI）。 */
+    fun clearSwipeSoundUri() {
+        viewModelScope.launch { settingsRepository.setSwipeSoundUri(null) }
+    }
+
+    private fun queryDisplayName(uri: Uri): String = runCatching {
+        appContext.contentResolver
+            .query(uri, null, null, null, null)
+            ?.use { cursor ->
+                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+            }
+    }.getOrNull() ?: uri.lastPathSegment.orEmpty()
 
     fun setVibrationEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setVibrationEnabled(enabled) }

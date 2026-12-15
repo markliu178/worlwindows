@@ -28,9 +28,10 @@ private const val EXIT_ANIMATION_MS = 170
 private const val ENTER_ANIMATION_MS = 210
 
 /**
- * 可滑动的学习卡片容器（第 7 层，需求 七 手势、十四.5）。
+ * 可滑动的学习卡片容器（第 7 层竖屏、第 8 层横屏共用，需求 七 手势、十二.6、十四.5）。
  *
  * - 拖拽超过阈值并按设置角度落入方向区间即触发 [onSwipe]；
+ * - [allowedDirections] 限制生效方向（横屏四栏传 LEFT/RIGHT：上下滑不生效，需求 十二.6）；
  * - 提交手势后旧卡沿手势方向飞出，新卡从对侧滑入（切换动画）；
  * - 无拖拽的内容变化（快速学习自动推进等）按 [exitDirection] 飞出旧卡；
  * - 下滑手势不切换卡片（由调用方进入详情页），卡片回弹。
@@ -42,6 +43,7 @@ fun SwipeableStudyCard(
     exitDirection: SwipeDirection,
     onSwipe: (SwipeDirection) -> Unit,
     modifier: Modifier = Modifier,
+    allowedDirections: Set<SwipeDirection> = SwipeDirection.entries.toSet(),
     content: @Composable (CardContent) -> Unit,
 ) {
     var shownCard by remember { mutableStateOf<CardContent?>(null) }
@@ -109,14 +111,24 @@ fun SwipeableStudyCard(
                             SwipeDirection.DOWN -> {
                                 // 下滑进详情：卡片回弹，不切换内容。
                                 scope.launch { offset.animateTo(Offset.Zero, spring()) }
-                                onSwipe(SwipeDirection.DOWN)
+                                if (SwipeDirection.DOWN in allowedDirections) {
+                                    onSwipe(SwipeDirection.DOWN)
+                                }
                             }
                             else -> {
-                                lastExit = direction
-                                scope.launch {
-                                    offset.animateTo(exitOffset(direction, cardSize), tween(EXIT_ANIMATION_MS))
+                                if (direction !in allowedDirections) {
+                                    // 该方向不生效（横屏上下滑，需求 十二.6）：卡片回弹。
+                                    scope.launch { offset.animateTo(Offset.Zero, spring()) }
+                                } else {
+                                    lastExit = direction
+                                    scope.launch {
+                                        offset.animateTo(
+                                            exitOffset(direction, cardSize),
+                                            tween(EXIT_ANIMATION_MS),
+                                        )
+                                    }
+                                    onSwipe(direction)
                                 }
-                                onSwipe(direction)
                             }
                         }
                     },

@@ -254,6 +254,47 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     checked = settings.swipeSoundEnabled,
                     onChange = viewModel::setSwipeSoundEnabled,
                 )
+                // 内置音效几种可选（需求 十.8）；自定义音效优先于内置。
+                if (settings.swipeSoundUri == null) {
+                    SegmentedRow(
+                        label = "内置音效",
+                        options = listOf(
+                            "轻拂" to 1,
+                            "轻点" to 2,
+                            "气泡" to 3,
+                        ),
+                        current = settings.builtInSwipeSoundId,
+                        display = { id ->
+                            when (id) {
+                                2 -> "轻点"
+                                3 -> "气泡"
+                                else -> "轻拂"
+                            }
+                        },
+                        onSelect = viewModel::setBuiltInSwipeSoundId,
+                    )
+                } else {
+                    Text(
+                        text = "音效：使用自定义音效文件（优先于内置音效）",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    TextButton(
+                        onClick = { viewModel.clearSwipeSoundUri() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("恢复内置音效") }
+                }
+                val soundPicker = worlwindow.app.ui.common.rememberDocumentPicker(
+                    onPicked = { uri -> viewModel.setSwipeSoundUri(uri) },
+                )
+                TextButton(
+                    onClick = soundPicker,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("导入自定义音效（单个 mp3/ogg/wav）") }
+                Text(
+                    text = "无音频时静音，不提示；普通模式不使用系统 TTS。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 SwitchRow(
                     label = "振动反馈",
                     checked = settings.vibrationEnabled,

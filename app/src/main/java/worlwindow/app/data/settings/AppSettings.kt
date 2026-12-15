@@ -129,6 +129,8 @@ data class AppSettings(
     val swipeSoundEnabled: Boolean = true,
     /** 通过 SAF 导入的自定义音效 URI；为 null 时使用内置音效。 */
     val swipeSoundUri: String? = null,
+    /** 内置滑动音效编号（1–3，需求 十.8“内置几种可选”）。 */
+    val builtInSwipeSoundId: Int = DEFAULT_BUILT_IN_SWIPE_SOUND_ID,
     val vibrationEnabled: Boolean = true,
 
     // 补充学习
@@ -171,6 +173,10 @@ data class AppSettings(
         const val MAX_GESTURE_ANGLE_DEGREES = 80
 
         const val DEFAULT_SHAKE_SENSITIVITY = 0.5f
+
+        /** 内置滑动音效数量与默认编号（res/raw/swipe_sound_1..3）。 */
+        const val BUILT_IN_SWIPE_SOUND_COUNT = 3
+        const val DEFAULT_BUILT_IN_SWIPE_SOUND_ID = 1
 
         val DEFAULT_PORTRAIT_BUTTON_ORDER: List<QuickButton> = listOf(
             QuickButton.EXCHANGE,

@@ -42,11 +42,21 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     private val _folderUri = MutableStateFlow<String?>(null)
     val folderUri: StateFlow<String?> = _folderUri.asStateFlow()
 
+    /** 全局英式发音库 MDD URI（需求 十.5；第 9 层发音回退使用）。 */
+    private val _globalBritishUri = MutableStateFlow<String?>(null)
+    val globalBritishUri: StateFlow<String?> = _globalBritishUri.asStateFlow()
+
+    /** 全局美式发音库 MDD URI（需求 十.5；第 9 层发音回退使用）。 */
+    private val _globalAmericanUri = MutableStateFlow<String?>(null)
+    val globalAmericanUri: StateFlow<String?> = _globalAmericanUri.asStateFlow()
+
     init {
         viewModelScope.launch {
             val settings = container.settingsRepository.load()
             val folder = settings.dictionaryFolderUri
             _folderUri.value = folder
+            _globalBritishUri.value = settings.globalBritishAudioLibraryUri
+            _globalAmericanUri.value = settings.globalAmericanAudioLibraryUri
             // 启动时自动扫描词典文件夹，导入新增的词典（需求：文件夹内所有词典自动可用）。
             folder?.let { scanFolder(Uri.parse(it), userInitiated = false) }
         }
@@ -70,6 +80,24 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     fun rescanFolder() {
         val folder = _folderUri.value ?: return
         scanFolder(Uri.parse(folder), userInitiated = true)
+    }
+
+    /** 设置全局英式发音库 MDD（需求 十.5）；传 null 清除。 */
+    fun setGlobalBritishLibrary(uri: Uri?) {
+        viewModelScope.launch {
+            container.settingsRepository
+                .setGlobalBritishAudioLibraryUri(uri?.toString())
+            _globalBritishUri.value = uri?.toString()
+        }
+    }
+
+    /** 设置全局美式发音库 MDD（需求 十.5）；传 null 清除。 */
+    fun setGlobalAmericanLibrary(uri: Uri?) {
+        viewModelScope.launch {
+            container.settingsRepository
+                .setGlobalAmericanAudioLibraryUri(uri?.toString())
+            _globalAmericanUri.value = uri?.toString()
+        }
     }
 
     /** 扫描文件夹：导入新词典、重试失败词典；已就绪词典跳过。 */

@@ -53,6 +53,14 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val expandedEntries by viewModel.expandedEntries.collectAsStateWithLifecycle()
     val entries by viewModel.entries.collectAsStateWithLifecycle()
     val folderUri by viewModel.folderUri.collectAsStateWithLifecycle()
+    val globalBritishUri by viewModel.globalBritishUri.collectAsStateWithLifecycle()
+    val globalAmericanUri by viewModel.globalAmericanUri.collectAsStateWithLifecycle()
+    val importing by viewModel.importing.collectAsStateWithLifecycle()
+    val progress by viewModel.progress.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
+    val expandedEntries by viewModel.expandedEntries.collectAsStateWithLifecycle()
+    val entries by viewModel.entries.collectAsStateWithLifecycle()
+    val folderUri by viewModel.folderUri.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<DictionarySummary?>(null) }
     var pendingMdx by remember { mutableStateOf<Uri?>(null) }
     var showSingleFileImport by remember { mutableStateOf(false) }
@@ -82,6 +90,14 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
         } else {
             folderPicker()
         }
+    }
+
+    // 全局发音库（需求 十.5）：分别指定英式/美式全局 MDD，SAF 持久化 URI。
+    val britishLibraryPicker = rememberDocumentPicker { uri ->
+        viewModel.setGlobalBritishLibrary(uri)
+    }
+    val americanLibraryPicker = rememberDocumentPicker { uri ->
+        viewModel.setGlobalAmericanLibrary(uri)
     }
 
     LaunchedEffect(message) {
@@ -157,6 +173,47 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     enabled = !importing,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("导入单个词典文件（MDX + MDD）") }
+            }
+            // 全局发音库入口（需求 三 词典 Tab 6、十.5）。
+            item {
+                Text(
+                    text = stringResource(R.string.global_audio_library_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+            item {
+                TextButton(
+                    onClick = britishLibraryPicker,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        globalBritishUri?.let { "英式全局发音库：${audioLibraryName(it)}" }
+                            ?: "选择英式全局发音库 MDD",
+                    )
+                }
+            }
+            item {
+                TextButton(
+                    onClick = americanLibraryPicker,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        globalAmericanUri?.let { "美式全局发音库：${audioLibraryName(it)}" }
+                            ?: "选择美式全局发音库 MDD",
+                    )
+                }
+            }
+            if (globalBritishUri != null || globalAmericanUri != null) {
+                item {
+                    TextButton(
+                        onClick = {
+                            viewModel.setGlobalBritishLibrary(null)
+                            viewModel.setGlobalAmericanLibrary(null)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("清除全局发音库") }
+                }
             }
             if (dictionaries.isEmpty()) {
                 item {
@@ -299,3 +356,10 @@ private fun folderDisplayName(treeUri: String): String =
         .removeSuffix("/")
         .substringAfterLast('/')
         .ifBlank { treeUri }
+
+/** 从 SAF 文件 URI 提取发音库文件显示名（第 9 层全局发音库入口）。 */
+private fun audioLibraryName(uri: String): String =
+    Uri.decode(uri)
+        .removeSuffix("/")
+        .substringAfterLast('/')
+        .ifBlank { uri }

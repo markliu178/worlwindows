@@ -1,6 +1,7 @@
 package worlwindow.app.ui.screens.card
 
 import android.content.Context
+import android.content.res.Configuration
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -47,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -64,11 +66,14 @@ import worlwindow.app.ui.components.WordCard
 import kotlin.math.abs
 
 /**
- * 学习卡片页（竖屏，第 7 层）。
+ * 学习卡片页（第 7 层竖屏 + 第 8 层横屏分发）。
  *
- * 布局（需求 七 竖屏 1–8）：顶部搜索框 a/b（点击变空白进入搜索，
- * 退出恢复；搜索期间暂停快速学习）、中部可滑动的学习卡、底部四快捷按钮。
- * 横屏四栏布局属第 8 层。
+ * - 竖屏（需求 七 竖屏布局 1–8）：顶部搜索框 a/b、中部可滑动学习卡、
+ *   底部四快捷按钮；
+ * - 横屏（需求 十二）：四栏布局——最左竖向搜索框、中左常驻完整 MDX 详情、
+ *   中右卡片（无例句无搜索框）、最右竖排按钮，由 [CardScreenLandscape] 实现。
+ *
+ * 返回键退出、摇一摇、完成弹窗为两方向共用。
  */
 @Composable
 fun CardScreen(
@@ -79,27 +84,17 @@ fun CardScreen(
     val ui by viewModel.state.collectAsStateWithLifecycle()
     val card by viewModel.card.collectAsStateWithLifecycle()
 
-    var searchActive by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<SearchResultGroup>>(emptyList()) }
-
-    // 下滑手势 → 进入当前词典详情（从卡片进入：详情页左右滑仍生效）。
+    // 下滑手势 → 进入当前词典详情（竖屏；从卡片进入：详情页左右滑仍生效）。
     LaunchedEffect(Unit) {
         viewModel.openDetail.collect { request ->
             onOpenDetail(request.word, request.dictionaryId, DetailOrigin.FROM_STUDY)
         }
     }
 
-    // 返回键退出学习：立即缓存队列与当前卡。
+    // 返回键退出学习：立即缓存队列与当前卡（需求 六.8）。
     BackHandler {
         viewModel.onExit()
         onBack()
-    }
-    BackHandler(searchActive) {
-        searchActive = false
-        searchQuery = ""
-        searchResults = emptyList()
-        viewModel.onSearchInactive()
     }
 
     // 摇一摇（加速度传感器，无需权限）：等同左滑撤回。
@@ -107,6 +102,66 @@ fun CardScreen(
         sensitivity = ui.shakeSensitivity,
         onShake = { viewModel.onShake() },
     )
+
+    val isLandscape =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    if (isLandscape) {
+        CardScreenLandscape(
+            ui = ui,
+            card = card,
+            viewModel = viewModel,
+        )
+    } else {
+        CardScreenPortrait(
+            ui = ui,
+            card = card,
+            viewModel = viewModel,
+            onOpenDetail = onOpenDetail,
+        )
+    }
+
+    // 达成每日目标：固定文案弹窗，仅一次（需求 六.5）。
+    if (ui.showCompletionDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::onCompletionDialogDismissed,
+            confirmButton = {
+                TextButton(onClick = viewModel::onCompletionDialogDismissed) {
+                    Text(stringResource(R.string.dialog_confirm))
+                }
+            },
+            title = { Text(stringResource(R.string.card_goal_done_title)) },
+            text = { Text(stringResource(R.string.card_goal_done_message)) },
+        )
+    }
+}
+
+/** 详情手势来源（需求 七.5）：从学习卡进入详情左右滑生效；从查词进入全部不生效。 */
+object DetailOrigin {
+    const val FROM_STUDY = "study"
+    const val NONE = "none"
+}
+
+// ------------------------------------------------------------------ 竖屏布局
+
+/** 竖屏卡片页（第 7 层，需求 七 竖屏 1–8）。 */
+@Composable
+private fun CardScreenPortrait(
+    ui: CardUiState,
+    card: CardContent?,
+    viewModel: CardViewModel,
+    onOpenDetail: (word: String, dictionaryId: String?, origin: String) -> Unit,
+) {
+    var searchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<SearchResultGroup>>(emptyList()) }
+
+    // 搜索期间返回键关闭搜索层并恢复 a/b（需求 七.1）。
+    BackHandler(searchActive) {
+        searchActive = false
+        searchQuery = ""
+        searchResults = emptyList()
+        viewModel.onSearchInactive()
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         CardTopSearchBar(
@@ -211,26 +266,6 @@ fun CardScreen(
             onOrderChanged = viewModel::onButtonOrderChanged,
         )
     }
-
-    // 达成每日目标：固定文案弹窗，仅一次（需求 六.5）。
-    if (ui.showCompletionDialog) {
-        AlertDialog(
-            onDismissRequest = viewModel::onCompletionDialogDismissed,
-            confirmButton = {
-                TextButton(onClick = viewModel::onCompletionDialogDismissed) {
-                    Text(stringResource(R.string.dialog_confirm))
-                }
-            },
-            title = { Text(stringResource(R.string.card_goal_done_title)) },
-            text = { Text(stringResource(R.string.card_goal_done_message)) },
-        )
-    }
-}
-
-/** 详情手势来源（需求 七.5）：从学习卡进入详情左右滑生效；从查词进入全部不生效。 */
-object DetailOrigin {
-    const val FROM_STUDY = "study"
-    const val NONE = "none"
 }
 
 /** 顶部搜索框：默认显示 a/b；点击进入空白搜索输入（需求 七.1）。 */
@@ -375,7 +410,7 @@ private fun CardSearchOverlay(
 
 /** 空队列 / 完成后的占位提示。 */
 @Composable
-private fun CardMessage(text: String) {
+internal fun CardMessage(text: String) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(text = text, style = MaterialTheme.typography.titleMedium)
     }
@@ -384,7 +419,7 @@ private fun CardMessage(text: String) {
 /**
  * 按住屏幕暂停快速学习的指针处理（不消费事件，不影响滑动手势）。
  */
-private fun Modifier.holdToPauseQuickLearn(
+internal fun Modifier.holdToPauseQuickLearn(
     onPress: () -> Unit,
     onRelease: () -> Unit,
 ): Modifier = this.pointerInput(onPress, onRelease) {
@@ -400,7 +435,7 @@ private fun Modifier.holdToPauseQuickLearn(
 
 /** 摇一摇监听：加速度传感器，灵敏度来自设置（需求 五.12、八.7）。 */
 @Composable
-private fun ShakeEffect(
+internal fun ShakeEffect(
     sensitivity: Float,
     onShake: () -> Unit,
 ) {
@@ -431,4 +466,4 @@ private fun ShakeEffect(
     }
 }
 
-private const val SHAKE_COOLDOWN_MS = 900L
+internal const val SHAKE_COOLDOWN_MS = 900L

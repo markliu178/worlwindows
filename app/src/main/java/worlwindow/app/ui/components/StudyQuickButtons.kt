@@ -5,12 +5,15 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,13 +47,20 @@ private val SLOT_SIZE = 56.dp
 /** 长按名称提示的展示时长。 */
 private const val TOOLTIP_MS = 1_600L
 
+/** 快捷按钮排列方向：竖屏为底部横排，横屏为最右栏竖排（需求 十二.5）。 */
+enum class QuickButtonOrientation {
+    HORIZONTAL,
+    VERTICAL,
+}
+
 /**
- * 底部四个学习快捷按钮（第 7 层，需求 七.7–8、七 按钮自定义 1–5、十六.18）。
+ * 四个学习快捷按钮（第 7 层竖屏、第 8 层横屏共用，需求 七.7–8、十二.5、十六.18）。
  *
  * - 只显示图标；长按显示名称提示；
- * - 长按后拖拽调整顺序（仅四个按钮、不能隐藏/改大小、无恢复默认）；
- * - 竖屏顺序由 [order] 决定，拖拽结束经 [onOrderChanged] 持久化
- *   （横屏顺序属第 8 层，本层只读写竖屏设置）。
+ * - 长按后拖拽调整顺序（仅四个按钮、不能隐藏/改大小、无恢复默认）：
+ *   横排沿水平拖拽、竖排沿垂直拖拽，越过半个槽位即与相邻按钮交换（实时预览）；
+ * - 竖屏/横屏顺序分别由 [order] 决定，拖拽结束经 [onOrderChanged] 持久化；
+ * - 传 [enabled] 时按钮可点，学习队列完成等场景可禁用。
  */
 @Composable
 fun StudyQuickButtons(
@@ -59,6 +69,8 @@ fun StudyQuickButtons(
     onClick: (QuickButton) -> Unit,
     onOrderChanged: (List<QuickButton>) -> Unit,
     modifier: Modifier = Modifier,
+    orientation: QuickButtonOrientation = QuickButtonOrientation.HORIZONTAL,
+    enabled: Boolean = true,
 ) {
     val items = remember { order.toMutableStateList() }
     // 外部顺序变化（如设置恢复）时同步本地列表。
@@ -80,13 +92,34 @@ fun StudyQuickButtons(
         }
     }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(84.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val containerModifier = when (orientation) {
+        QuickButtonOrientation.HORIZONTAL ->
+            modifier.fillMaxWidth().height(84.dp)
+        QuickButtonOrientation.VERTICAL ->
+            modifier.fillMaxHeight().width(84.dp)
+    }
+    val arrangement = when (orientation) {
+        QuickButtonOrientation.HORIZONTAL -> Arrangement.SpaceEvenly
+        QuickButtonOrientation.VERTICAL -> Arrangement.SpaceEvenly
+    }
+
+    val layout: @Composable (content: @Composable () -> Unit) -> Unit = {
+        if (orientation == QuickButtonOrientation.HORIZONTAL) {
+            Row(
+                modifier = containerModifier,
+                horizontalArrangement = arrangement,
+                verticalAlignment = Alignment.CenterVertically,
+            ) { content() }
+        } else {
+            Column(
+                modifier = containerModifier,
+                verticalArrangement = arrangement,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) { content() }
+        }
+    }
+
+    layout {
         items.forEachIndexed { index, button ->
             val isDragging = draggingIndex == index
             Box(
@@ -100,7 +133,7 @@ fun StudyQuickButtons(
                             IntOffset.Zero
                         }
                     }
-                    .pointerInput(button) {
+                    .pointerInput(button, orientation) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
                                 draggingIndex = index
@@ -110,21 +143,39 @@ fun StudyQuickButtons(
                             onDrag = { change, amount ->
                                 change.consume()
                                 dragOffset += amount
-                                // 水平位移超过半个槽位即与相邻按钮交换（实时预览）。
-                                val slotPx = size.width.toFloat().takeIf { it > 0f }
-                                    ?: SLOT_SIZE.toPx()
+                                // 位移沿排列轴超过半个槽位即与相邻按钮交换（实时预览）。
+                                val slotPx = when (orientation) {
+                                    QuickButtonOrientation.HORIZONTAL ->
+                                        size.width.toFloat().takeIf { it > 0f } ?: SLOT_SIZE.toPx()
+                                    QuickButtonOrientation.VERTICAL ->
+                                        size.height.toFloat().takeIf { it > 0f } ?: SLOT_SIZE.toPx()
+                                }
+                                val forward = when (orientation) {
+                                    QuickButtonOrientation.HORIZONTAL -> dragOffset.x > slotPx / 2
+                                    QuickButtonOrientation.VERTICAL -> dragOffset.y > slotPx / 2
+                                }
+                                val backward = when (orientation) {
+                                    QuickButtonOrientation.HORIZONTAL -> dragOffset.x < -slotPx / 2
+                                    QuickButtonOrientation.VERTICAL -> dragOffset.y < -slotPx / 2
+                                }
                                 var currentIndex = items.indexOf(button)
                                 if (currentIndex >= 0) {
-                                    while (dragOffset.x > slotPx / 2 && currentIndex < items.size - 1) {
+                                    while (forward && currentIndex < items.size - 1) {
                                         items.remove(button)
                                         items.add(currentIndex + 1, button)
-                                        dragOffset = dragOffset.copy(x = dragOffset.x - slotPx)
+                                        dragOffset -= when (orientation) {
+                                            QuickButtonOrientation.HORIZONTAL -> Offset(slotPx, 0f)
+                                            QuickButtonOrientation.VERTICAL -> Offset(0f, slotPx)
+                                        }
                                         currentIndex += 1
                                     }
-                                    while (dragOffset.x < -slotPx / 2 && currentIndex > 0) {
+                                    while (backward && currentIndex > 0) {
                                         items.remove(button)
                                         items.add(currentIndex - 1, button)
-                                        dragOffset = dragOffset.copy(x = dragOffset.x + slotPx)
+                                        dragOffset += when (orientation) {
+                                            QuickButtonOrientation.HORIZONTAL -> Offset(slotPx, 0f)
+                                            QuickButtonOrientation.VERTICAL -> Offset(0f, slotPx)
+                                        }
                                         currentIndex -= 1
                                     }
                                 }
@@ -140,9 +191,9 @@ fun StudyQuickButtons(
                             },
                         )
                     }
-                    .pointerInput(button) {
+                    .pointerInput(button, enabled) {
                         detectTapGestures(
-                            onTap = { if (!isDragging) onClick(button) },
+                            onTap = { if (!isDragging && enabled) onClick(button) },
                             onLongPress = { tooltipIndex = index },
                         )
                     },

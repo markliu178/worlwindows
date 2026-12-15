@@ -28,6 +28,8 @@ object SettingsKeys {
     const val PRONOUNCE_ACCENT = "audio.accent"
     const val SWIPE_SOUND_ENABLED = "audio.swipe_sound_enabled"
     const val SWIPE_SOUND_URI = "audio.swipe_sound_uri"
+    /** 内置滑动音效编号（1–3）；设置自定义音效 URI 后本项不生效。 */
+    const val SWIPE_SOUND_BUILT_IN_ID = "audio.swipe_sound_built_in_id"
     const val VIBRATION_ENABLED = "feedback.vibration_enabled"
 
     // 补充学习（需求 五.10）

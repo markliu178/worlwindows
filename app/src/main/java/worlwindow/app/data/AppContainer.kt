@@ -5,6 +5,7 @@ import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import worlwindow.app.audio.AudioRepository
 import worlwindow.app.data.local.AppDatabase
 import worlwindow.app.data.repository.DictionaryRepository
 import worlwindow.app.data.repository.ProgressRepository
@@ -25,6 +26,7 @@ import worlwindow.app.engine.StudyDataProvider
 import worlwindow.app.engine.StudyQueueEngine
 import worlwindow.app.engine.StudySessionController
 import worlwindow.app.engine.WordProgressSnapshot
+import worlwindow.app.feedback.VibrationFeedback
 import worlwindow.app.parser.DictionaryFolderScanner
 import worlwindow.app.parser.DictionaryImporter
 import worlwindow.app.parser.MddResourceProvider
@@ -86,6 +88,13 @@ class AppContainer(context: Context) {
 
     /** 学习会话缓存（第 5 层）：队列与当前卡，跨 00:00 作废。 */
     val studySessionCache: StudySessionCache = StudySessionCache(appContext)
+
+    /** 发音与音效仓库（第 9 层）：MDD 优先级回退、全局发音库、滑动音效。 */
+    val audioRepository: AudioRepository =
+        AudioRepository(appContext, dictionaryRepository)
+
+    /** 振动反馈（第 9 层）：操作时触发，开关由设置控制。 */
+    val vibrationFeedback: VibrationFeedback = VibrationFeedback(appContext)
 
     /**
      * 学习会话控制器（第 6 层）：当前卡、操作、当日重现、单步撤回与目标完成判定。

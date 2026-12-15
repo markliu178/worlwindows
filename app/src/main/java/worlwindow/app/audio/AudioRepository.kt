@@ -1,0 +1,257 @@
+package worlwindow.app.audio
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.RawRes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import worlwindow.app.R
+import worlwindow.app.data.repository.DictionaryRepository
+import worlwindow.app.data.settings.Accent
+import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.parser.mdd.CompositeMddResourceProvider
+import worlwindow.app.parser.mdd.MddResourceProviderImpl
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 发音与音效仓库（第 9 层，需求 十 全部、十六.15）。
+ *
+ * 普通模式绝不调用系统 TTS（需求 一.7）；无音频时静音，不提示、不发音。
+ *
+ * 发音优先级（需求 十.2–十.4）：
+ * - 音标点击（左英右美）：词条内 sound:// 引用优先，其次当前学习词典的
+ *   MDD 音频，缺失时回退到对应口音的全局发音库；
+ * - 底部发音按钮：只使用全局发音库，口音按设置，不查当前词典。
+ *
+ * MDD 音频文件名匹配为启发式（真实词典差异大，真机再校正）：
+ * 1. 归一化文件名（去路径、去扩展名、小写）与 wordKey 完全一致；
+ * 2. 路径或文件名中的口音标记（us/ame/ga 为美式，uk/bre/br/rp/gb 为英式）
+ *    与请求口音一致者优先，无标记的同名文件作为通用回退；
+ * 3. 形如 word_key.us、word@us 的后缀标记按口音匹配。
+ */
+class AudioRepository(
+    context: Context,
+    private val dictionaryRepository: DictionaryRepository,
+) {
+
+    private val appContext = context.applicationContext
+    private val mddPlayer = MddAudioPlayer(appContext)
+    private val effectPlayer = SoundEffectPlayer(appContext)
+
+    /** 词典 MDD 提供者缓存：dictionaryId → (mddUris, provider)，URI 变化时重建。 */
+    private val dictionaryProviders =
+        ConcurrentHashMap<String, Pair<String, MddResourceProvider>>()
+
+    /** 全局发音库提供者缓存：library URI → provider。 */
+    private val globalProviders = ConcurrentHashMap<String, MddResourceProvider>()
+
+    // -------------------------------------------------------------- 发音
+
+    /**
+     * 音标点击发音：当前词典英式/美式音频优先，缺失回退全局发音库
+     * （需求 十.2–十.3）。
+     *
+     * @param soundRefs 词条 HTML 中 sound:// 引用（可空）；先按口音匹配直接播放。
+     * @param globalLibraryUri 该口音的全局发音库 URI；null 表示未配置。
+     * @return 实际播放的时长毫秒；0 表示静音（无音频不提示）。
+     */
+    suspend fun playPronunciation(
+        wordKey: String,
+        accent: Accent,
+        dictionaryId: String?,
+        soundRefs: List<String> = emptyList(),
+        globalLibraryUri: String? = null,
+    ): Long {
+        val w = wordKey.trim().lowercase(Locale.ROOT)
+        if (w.isEmpty()) return 0L
+
+        // 1. 词条内 sound:// 引用：带目标口音标记的优先，无标记的其次。
+        if (dictionaryId != null && soundRefs.isNotEmpty()) {
+            val provider = dictionaryProvider(dictionaryId)
+            if (provider != null) {
+                for (ref in soundRefs.filter { matchesAccent(it, accent) }) {
+                    val played = playFrom(provider, ref)
+                    if (played > 0L) return played
+                }
+                for (ref in soundRefs.filter { !hasClassifiedAccent(it) }) {
+                    val played = playFrom(provider, ref)
+                    if (played > 0L) return played
+                }
+            }
+        }
+
+        // 2. 当前词典 MDD 的同名音频。
+        if (dictionaryId != null) {
+            val provider = dictionaryProvider(dictionaryId)
+            if (provider != null) {
+                val name = withContext(Dispatchers.IO) {
+                    findAudioName(provider, w, accent)
+                }
+                if (name != null) {
+                    val played = playFrom(provider, name)
+                    if (played > 0L) return played
+                }
+            }
+        }
+
+        // 3. 全局发音库回退。
+        if (globalLibraryUri != null) {
+            return playGlobalPronunciation(w, accent, globalLibraryUri)
+        }
+        return 0L
+    }
+
+    /** 底部发音按钮：只用全局发音库（需求 十.4），不查当前词典。 */
+    suspend fun playGlobalPronunciation(
+        wordKey: String,
+        accent: Accent,
+        globalLibraryUri: String?,
+    ): Long {
+        val w = wordKey.trim().lowercase(Locale.ROOT)
+        if (w.isEmpty() || globalLibraryUri == null) return 0L
+        val provider = globalProvider(globalLibraryUri)
+        val name = withContext(Dispatchers.IO) { findAudioName(provider, w, accent) }
+        return if (name != null) playFrom(provider, name) else 0L
+    }
+
+    // -------------------------------------------------------------- 音效
+
+    /**
+     * 滑动音效：自定义 URI 优先，否则播放内置音效（需求 五.8、十.8）。
+     * 返回音效时长毫秒，供快速学习推进计时（需求 八.5）。
+     */
+    suspend fun playSwipeSound(builtInId: Int, customUri: String?): Long {
+        val uri = customUri?.takeIf { it.isNotBlank() }
+        return if (uri != null) {
+            effectPlayer.playUri(Uri.parse(uri))
+        } else {
+            effectPlayer.playRaw(builtInSwipeSoundResId(builtInId))
+        }
+    }
+
+    /** 立即停止并释放所有播放器（退出学习时调用，避免泄漏）。 */
+    fun release() {
+        mddPlayer.release()
+        effectPlayer.release()
+    }
+
+    // ------------------------------------------------------------------ 内部
+
+    /** 内置滑动音效资源 id（第 9 层新增，随软件分发，GPL-3.0 兼容）。 */
+    @RawRes
+    fun builtInSwipeSoundResId(builtInId: Int): Int = when (builtInId) {
+        2 -> R.raw.swipe_sound_2
+        3 -> R.raw.swipe_sound_3
+        else -> R.raw.swipe_sound_1
+    }
+
+    private suspend fun playFrom(provider: MddResourceProvider, name: String): Long {
+        val stream = runCatching { provider.open(name) }.getOrNull() ?: return 0L
+        return mddPlayer.play(stream)
+    }
+
+    private suspend fun dictionaryProvider(dictionaryId: String): MddResourceProvider? {
+        val dictionary = dictionaryRepository.findById(dictionaryId) ?: return null
+        if (dictionary.mddUris.isBlank()) return null
+        val cached = dictionaryProviders[dictionaryId]
+        if (cached != null && cached.first == dictionary.mddUris) {
+            return cached.second
+        }
+        // 同名多卷 MDD 按顺序合并查找（与详情页资源拦截一致）。
+        val provider: MddResourceProvider = CompositeMddResourceProvider(
+            dictionary.mddUris.lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { uri -> MddResourceProviderImpl(appContext, Uri.parse(uri)) },
+        )
+        dictionaryProviders[dictionaryId] = dictionary.mddUris to provider
+        return provider
+    }
+
+    private fun globalProvider(libraryUri: String): MddResourceProvider =
+        globalProviders.getOrPut(libraryUri) {
+            MddResourceProviderImpl(appContext, Uri.parse(libraryUri))
+        }
+
+    // -------------------------------------------------------- 音频名匹配启发式
+
+    /** 在词典/发音库的文件列表中找 wordKey 的音频文件名；找不到返回 null。 */
+    private suspend fun findAudioName(
+        provider: MddResourceProvider,
+        wordKey: String,
+        accent: Accent,
+    ): String? {
+        val files = runCatching { provider.listFiles() }.getOrNull() ?: return null
+        if (files.isEmpty()) return null
+
+        val targetMarkers = accentMarkers(accent)
+        val otherMarkers = accentMarkers(accent.other())
+        var generic: String? = null
+
+        for (file in files) {
+            val normalized = normalizeAudioName(file) ?: continue
+            val segments = normalized.split(FILE_SEPARATOR).filter { it.isNotEmpty() }
+            if (segments.isEmpty()) continue
+            val baseName = segments.last().substringBeforeLast('.')
+            val baseTokens = tokenize(baseName)
+            if (baseTokens.isEmpty() || baseTokens.first() != wordKey) continue
+
+            // 文件名后缀与路径段中的口音标记。
+            val contextTokens = (baseTokens.drop(1) + segments.dropLast(1))
+                .flatMap(::tokenize)
+                .distinct()
+            val hasTarget = contextTokens.any { it in targetMarkers }
+            val hasOther = contextTokens.any { it in otherMarkers }
+            when {
+                hasTarget -> return file
+                hasOther -> Unit // 同名但为另一口音，跳过
+                generic == null -> generic = file // 同名且无口音标记：通用回退
+            }
+        }
+        return generic
+    }
+
+    /** sound:// 引用是否带指定口音标记。 */
+    private fun matchesAccent(ref: String, accent: Accent): Boolean {
+        val normalized = normalizeAudioName(ref) ?: return false
+        val tokens = tokenize(normalized.split(FILE_SEPARATOR, '/').last())
+        return tokens.drop(1).any { it in accentMarkers(accent) }
+    }
+
+    /** sound:// 引用是否完全无法识别口音（通用音频）。 */
+    private fun hasClassifiedAccent(ref: String): Boolean {
+        val normalized = normalizeAudioName(ref) ?: return false
+        val tokens = tokenize(normalized.split(FILE_SEPARATOR, '/').last())
+        val rest = tokens.drop(1)
+        return rest.any { it in UK_MARKERS || it in US_MARKERS }
+    }
+
+    private fun accentMarkers(accent: Accent): Set<String> = when (accent) {
+        Accent.BRITISH -> UK_MARKERS
+        Accent.AMERICAN -> US_MARKERS
+    }
+
+    private fun Accent.other(): Accent = when (this) {
+        Accent.BRITISH -> Accent.AMERICAN
+        Accent.AMERICAN -> Accent.BRITISH
+    }
+
+    private fun normalizeAudioName(name: String): String? =
+        name.trim().replace('/', '\\').lowercase(Locale.ROOT)
+            .takeIf { it.isNotEmpty() }
+
+    private fun tokenize(value: String): List<String> =
+        value.split(WORD_BOUNDARY).filter { it.isNotEmpty() }
+
+    private companion object {
+        const val FILE_SEPARATOR = '\\'
+        val WORD_BOUNDARY = Regex("[^a-z]+")
+
+        /** 美式口音常见标记。 */
+        val US_MARKERS = setOf("us", "ame", "ga")
+
+        /** 英式口音常见标记。 */
+        val UK_MARKERS = setOf("uk", "bre", "br", "rp", "gb")
+    }
+}

@@ -3,7 +3,7 @@
 文档版本：v1
 对应需求：docs/需求文档.txt（需求文档 v1.1）
 代码仓库：worlwindows
-更新时间：2026-12-13
+更新时间：2026-12-15（第 8、9 层完成）
 维护规则：每完成一层，更新第 1 节状态表，并在第 7 节追加变更记录。
 
 ================================================
@@ -35,8 +35,8 @@
 [x] 第 5 层  学习队列、筛选器与每日目标                          已完成
 [x] 第 6 层  熟悉度、复习计划、撤回、快速学习核心                 已完成
 [x] 第 7 层  学习卡片竖屏 UI、手势与快捷按钮                      已完成
-[ ] 第 8 层  横屏四栏布局与按钮顺序自定义                         未开始
-[ ] 第 9 层  发音、音效与振动                                    未开始
+[x] 第 8 层  横屏四栏布局与按钮顺序自定义                         已完成
+[x] 第 9 层  发音、音效与振动                                      已完成
 [ ] 第 10 层 背屏学习模式                                       未开始
 [ ] 第 11 层 备份与合并导入                                      未开始
 [ ] 第 12 层 外观、图标、性能与全量验收                           未开始
@@ -831,6 +831,78 @@ Kotlin 源码：
   （第 9 层）、背屏模式（第 10 层）未接入；发音按钮与音标点击为占位回调；
   未做真机交互验证（滑动手感、拖拽排序手感、摇一摇灵敏度待真机确认）。
 
+2026-12-15  第 8 层  完成横屏四栏布局与按钮顺序：
+- 新增 ui/screens/card/CardScreenLandscape.kt：横屏四栏布局——最左竖向搜索框
+  （a/b 竖排，点击进入空白搜索、退出恢复 a/b、搜索期间暂停快速学习）、
+  中左常驻完整 MDX 详情（复用 ArticleWebView，禁 JS/禁网络规则同详情页；
+  缺词条显示“无”、原文读取失败显示“解析失败”）、中右学习卡（无搜索框无例句，
+  保留熟悉度、单词、英/美音标、释义最多 6 行）、最右竖排快捷按钮；
+  取消下滑进详情，左右滑生效、上下滑不生效；搜索层只覆盖最左搜索框 + 中左
+  详情区，点右两栏外部或返回键关闭；结果点击后详情栏指向目标词典的目标词，
+  下一次卡片切换自动回到当前卡。
+- 新增 ui/components/VerticalSearchBox.kt（竖向搜索框与占位）与
+  ui/components/SearchResultOverlay.kt（横屏搜索层：输入框 + 分组结果列表）。
+- 修改 ui/screens/card/CardScreen.kt：按 LocalConfiguration.orientation 分发
+  竖屏/横屏；竖屏布局与逻辑不变；返回键退出、摇一摇、完成弹窗两方向共用。
+- 修改 ui/components/SwipeAnimation.kt：新增 allowedDirections 参数，
+  横屏传 LEFT/RIGHT——上下滑分类后回弹不触发。
+- 修改 ui/components/WordCard.kt：showExample=false 时删除例句与
+  “下滑查看详情”提示（横屏卡片，需求 十二.4）。
+- 修改 ui/components/StudyQuickButtons.kt：新增 QuickButtonOrientation.VERTICAL
+  竖排模式；纵向拖拽越过半槽位与相邻按钮实时交换、结束经回调持久化横屏顺序；
+  仅四按钮、不可隐藏/改大小、无恢复默认。
+- 修改 ui/screens/card/CardViewModel.kt：CardUiState 增加 landscapeButtonOrder；
+  onLandscapeButtonOrderChanged 持久化（settings 表 key 不变，无 DB 迁移）；
+  新增 loadArticle（rawHtml 优先、缺失按定位回读 MDX）与 mddProviderFor
+  （多卷 MDD 合并）供横屏常驻详情。
+- ui/screens/detail/DetailScreen.kt 本层无需改动：横屏中左栏直接复用其
+  内部使用的 ArticleWebView 组件。
+- 验证：由用户本机 PowerShell 执行（见回复中的命令）：.\gradlew :app:assembleDebug
+  与 .\gradlew :app:testDebugUnitTest；本层未改 engine/数据库层。
+
+2026-12-15  第 9 层  完成发音、音效与振动：
+- 新增 audio/AudioRepository.kt：普通模式绝不调用系统 TTS（需求 一.7）；
+  音标点击发音优先级 = 词条 sound:// 引用 → 当前学习词典对应口音 MDD →
+  对应口音全局发音库；底部发音按钮只用全局库、口音按设置；无音频静音不提示。
+  MDD 音频文件名匹配为启发式：归一化同名 + 口音标记（us/ame/ga 美式，
+  uk/bre/br/rp/gb 英式，含 word_us、word@us 等后缀与路径段），
+  无标记同名作为通用回退（真实词典差异大，真机校正）。
+- 新增 audio/MddAudioPlayer.kt：MDD 音频流复制到缓存临时文件后经 MediaPlayer
+  播放；返回音频时长（ms）供快速学习推进计时；完成或被打断时释放并删除
+  临时文件，避免泄漏。
+- 新增 audio/SoundEffectPlayer.kt：内置 res/raw 音效与 SAF 持久化 URI 音效
+  （contentResolver AssetFileDescriptor）播放，同样返回时长。
+- 新增 feedback/VibrationFeedback.kt：VIBRATE 权限，操作时 18ms 短促振动
+  （Android 12+ 走 VibratorManager.defaultVibrator）。
+- 新增 res/raw/swipe_sound_1/2/3.wav：三种内置滑动音效（轻拂/轻点/气泡，
+  本项目自产波形、随 GPL-3.0 分发；解决待确认 8.5）。
+- 修改 data/settings/AppSettings.kt、data/settings/SettingsKeys.kt、
+  data/repository/SettingsRepository.kt：新增内置音效编号设置
+  （key audio.swipe_sound_built_in_id，默认 1、范围 1–3；设置表为键值存储，
+  无需升 DB version）。
+- 修改 data/AppContainer.kt：装配 audioRepository 与 vibrationFeedback 单例。
+- 修改 ui/screens/card/CardViewModel.kt：音标点击/发音按钮接入真实发音；
+  每张卡切换自动发音一次（可关、口音按设置）；滑动操作（右/左/上滑、摇一摇、
+  快速学习自动推进）播放滑动音效；所有操作触发振动；快速学习推进时机纳入
+  音效与自动发音真实时长（max(动画, 音效, 发音) + 间隔，沿用第 6 层
+  QuickLearnController 契约，engine 未改）；退出学习与 ViewModel 清理时释放
+  播放器（MddAudioPlayer/SoundEffectPlayer）。
+- 修改 ui/screens/study/StudyScreen.kt、StudyViewModel.kt：发音与反馈组新增
+  内置音效三选一（轻拂/轻点/气泡）、自定义音效 SAF 导入（校验 mp3/ogg/wav，
+  持久化 URI）与“恢复内置音效”入口。
+- 修改 ui/screens/dictionary/DictionaryScreen.kt、DictionaryViewModel.kt：
+  词典 Tab 新增全局发音库入口（英式/美式全局 MDD 各一，SAF 持久化，
+  可清除；需求 三 词典 Tab 6、十.5）。
+- 验证：由用户本机 PowerShell 执行（见回复中的命令）：.\gradlew :app:assembleDebug
+  与 .\gradlew :app:testDebugUnitTest；aapt 权限检查应仍仅
+  READ/WRITE_EXTERNAL_STORAGE(maxSdk 29) 与 VIBRATE，无 INTERNET。
+- 边界：音档名匹配启发式与发音时长计入推进时机的精度待真机确认；
+  播放器并发策略为“新播放打断旧播放”；背屏 TTS 属第 10 层未做。
+
+2026-12-15  小修（用户截图指示）：StudyViewModel 的 navigateEvents 由
+  consumeAsFlow() 改为 receiveAsFlow()（Channel 支持每次 collect 重新接收），
+  并清理 CardViewModel 冗余 consumeAsFlow 导入。
+
 ================================================
 8. 待确认问题
 ================================================
@@ -843,7 +915,9 @@ Kotlin 源码：
 8.3 背屏模式音量键：锁屏界面监听音量键受厂商 ROM 限制，需确定实现方案
     （MediaSession / 前台服务按键分发 / 厂商适配），并准备降级策略。
 8.4 中文 TTS 可用性差异：无语音包时静音；是否需要在设置中提供“测试发音”入口（需求未要求）。
-8.5 滑动音效内置资源：需确认可商用/可随 GPL 分发的音效素材来源。
+8.5 滑动音效内置资源：已解决（第 9 层）——内置音效为本项目自产波形
+    res/raw/swipe_sound_1/2/3.wav，随 GPL-3.0 分发，无第三方版权问题。
+    另支持 SAF 导入 mp3/ogg/wav 自定义音效。
 8.6 图片背景与自定义底色的具体交互（入口在词典 Tab 与学习 Tab 指向同一设置）由第 12 层细化。
 8.7 背屏“是否启用”项存在需求冲突：五.15 提到背屏设置包含“是否启用”，
     九.1 明确“不设总开关”。第 2 层按九.1 处理，仅持久化中英文发音顺序；

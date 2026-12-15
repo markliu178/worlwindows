@@ -25,12 +25,12 @@ import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.ui.screens.card.CardContent
 
 /**
- * 学习卡片内容（第 7 层，需求 七 竖屏布局 2–6）。
+ * 学习卡片内容（第 7 层竖屏、第 8 层横屏共用，需求 七 竖屏布局 2–6、十二.4）。
  *
  * - 标题（单词 + 音标）与主体（释义 + 例句）的顺序由 [contentOrder] 决定，
  *   “交换”按钮切换（需求 五.14，顺序持久化）；
- * - 释义每条一行、最多 6 行，超出提示“下滑查看详情”，卡片内不滚动；
- * - 例句最多 2 行省略，完整内容在详情页；
+ * - 释义每条一行、最多 6 行；竖屏超出显示“下滑查看详情”，卡片内不滚动；
+ * - 竖屏例句最多 2 行省略；横屏卡片删除例句（[showExample] = false，需求 十二.4）；
  * - 可点击区域仅音标文字本体（发音实现属第 9 层，此处回调占位）。
  */
 @Composable
@@ -40,6 +40,7 @@ fun WordCard(
     onPronounceUk: () -> Unit,
     onPronounceUs: () -> Unit,
     modifier: Modifier = Modifier,
+    showExample: Boolean = true,
 ) {
     Card(
         modifier = modifier,
@@ -76,9 +77,9 @@ fun WordCard(
             val bodyBlock: @Composable () -> Unit = {
                 DefinitionBlock(
                     definitions = content.definitions,
-                    hasMore = content.hasMoreDefinitions,
+                    hasMore = if (showExample) content.hasMoreDefinitions else false,
                 )
-                if (content.example != null) {
+                if (showExample && content.example != null) {
                     Spacer(Modifier.height(14.dp))
                     Text(
                         text = content.example,

@@ -82,6 +82,12 @@ class SettingsRepository(
     suspend fun setSwipeSoundUri(uri: String?) =
         putOrDelete(SettingsKeys.SWIPE_SOUND_URI, uri?.takeIf { it.isNotBlank() })
 
+    /** 内置滑动音效编号（1–内置数量）。 */
+    suspend fun setBuiltInSwipeSoundId(soundId: Int) = put(
+        SettingsKeys.SWIPE_SOUND_BUILT_IN_ID,
+        soundId.coerceIn(1, AppSettings.BUILT_IN_SWIPE_SOUND_COUNT).toString(),
+    )
+
     suspend fun setVibrationEnabled(enabled: Boolean) =
         put(SettingsKeys.VIBRATION_ENABLED, enabled.toString())
 
@@ -241,6 +247,10 @@ class SettingsRepository(
                 defaults.swipeSoundEnabled,
             ),
             swipeSoundUri = values[SettingsKeys.SWIPE_SOUND_URI]?.takeIf { it.isNotBlank() },
+            builtInSwipeSoundId = values.int(
+                SettingsKeys.SWIPE_SOUND_BUILT_IN_ID,
+                defaults.builtInSwipeSoundId,
+            ).coerceIn(1, AppSettings.BUILT_IN_SWIPE_SOUND_COUNT),
             vibrationEnabled = values.boolean(
                 SettingsKeys.VIBRATION_ENABLED,
                 defaults.vibrationEnabled,
