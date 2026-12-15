@@ -128,6 +128,7 @@ fun CardScreen(
             ui = ui,
             card = card,
             viewModel = viewModel,
+            pronouncing = pronouncing,
             onOpenDetail = onOpenDetail,
         )
     }
@@ -161,6 +162,7 @@ private fun CardScreenPortrait(
     ui: CardUiState,
     card: CardContent?,
     viewModel: CardViewModel,
+    pronouncing: Boolean,
     onOpenDetail: (word: String, dictionaryId: String?, origin: String) -> Unit,
 ) {
     var searchActive by remember { mutableStateOf(false) }

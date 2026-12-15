@@ -135,13 +135,13 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
                 val export = container.backupManager.buildExportHtml(dictionaryId)
                 val ok = BackupFiles.write(getApplication(), target, export.html)
                 _message.value = if (ok) {
-                    getString(R.string.backup_export_done, export.wordCount)
+                    getApplication<Application>().getString(R.string.backup_export_done, export.wordCount)
                 } else {
-                    getString(R.string.backup_export_failed)
+                    getApplication<Application>().getString(R.string.backup_export_failed)
                 }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                _message.value = getString(R.string.backup_export_failed)
+                _message.value = getApplication<Application>().getString(R.string.backup_export_failed)
             }
         }
     }

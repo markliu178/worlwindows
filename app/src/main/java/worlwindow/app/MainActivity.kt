@@ -7,7 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import worlwindow.app.data.AppSettings
+import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.system.KeyguardWatcher
 import worlwindow.app.ui.navigation.WorlWindowNavHost
 import worlwindow.app.ui.theme.AppBackground

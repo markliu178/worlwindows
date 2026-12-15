@@ -401,20 +401,18 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                 // 背屏设置项配图标（锁屏、TTS、中英文顺序），风格与全局统一（需求 14.11）。
                 IconRow(icon = AppIcons.Tts, label = "中文朗读：手机自带 TTS 读第一个中文翻译")
                 IconRow(icon = AppIcons.AutoPronounce, label = "英文朗读：MDD 音频，优先级同普通模式")
+                val englishFirstLabel = stringResource(R.string.backscreen_english_first)
+                val chineseFirstLabel = stringResource(R.string.backscreen_chinese_first)
                 SegmentedRow(
                     label = stringResource(R.string.backscreen_speech_order),
                     icon = AppIcons.SpeechOrder,
                     options = listOf(
-                        stringResource(R.string.backscreen_english_first) to BackscreenSpeechOrder.ENGLISH_FIRST,
-                        stringResource(R.string.backscreen_chinese_first) to BackscreenSpeechOrder.CHINESE_FIRST,
+                        englishFirstLabel to BackscreenSpeechOrder.ENGLISH_FIRST,
+                        chineseFirstLabel to BackscreenSpeechOrder.CHINESE_FIRST,
                     ),
                     current = settings.backscreenSpeechOrder,
                     display = { order ->
-                        if (order == BackscreenSpeechOrder.ENGLISH_FIRST) {
-                            stringResource(R.string.backscreen_english_first)
-                        } else {
-                            stringResource(R.string.backscreen_chinese_first)
-                        }
+                        if (order == BackscreenSpeechOrder.ENGLISH_FIRST) englishFirstLabel else chineseFirstLabel
                     },
                     onSelect = viewModel::setBackscreenSpeechOrder,
                 )
