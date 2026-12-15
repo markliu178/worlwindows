@@ -24,9 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -56,13 +53,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import android.os.Build
 import worlwindow.app.R
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.QuickButton
 import worlwindow.app.domain.search.SearchResultGroup
+import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.ui.components.StudyQuickButtons
 import worlwindow.app.ui.components.SwipeableStudyCard
 import worlwindow.app.ui.components.WordCard
+import worlwindow.app.ui.common.rememberNotificationPermissionRequest
 import kotlin.math.abs
 
 /**
@@ -83,6 +83,17 @@ fun CardScreen(
 ) {
     val ui by viewModel.state.collectAsStateWithLifecycle()
     val card by viewModel.card.collectAsStateWithLifecycle()
+    val pronouncing by viewModel.pronouncing.collectAsStateWithLifecycle()
+
+    // 通知权限（第 10 层，需求 九.8、十五.2）：背屏学习的前台服务运行通知需要；
+    // 仅 Android 13+ 且每次进程内首次进入卡片页时请求一次，普通模式其他页面不申请。
+    val requestNotificationPermission = rememberNotificationPermissionRequest()
+    LaunchedEffect(Unit) {
+        if (!notificationPermissionAsked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionAsked = true
+            requestNotificationPermission()
+        }
+    }
 
     // 下滑手势 → 进入当前词典详情（竖屏；从卡片进入：详情页左右滑仍生效）。
     LaunchedEffect(Unit) {
@@ -110,6 +121,7 @@ fun CardScreen(
             ui = ui,
             card = card,
             viewModel = viewModel,
+            pronouncing = pronouncing,
         )
     } else {
         CardScreenPortrait(
@@ -255,6 +267,7 @@ private fun CardScreenPortrait(
         StudyQuickButtons(
             order = ui.buttonOrder,
             quickLearnEnabled = ui.quickLearnEnabled,
+            pronouncing = pronouncing,
             onClick = { button ->
                 when (button) {
                     QuickButton.EXCHANGE -> viewModel.onExchange()
@@ -300,7 +313,7 @@ private fun CardTopSearchBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    Icons.Filled.Search,
+                    AppIcons.Search,
                     contentDescription = stringResource(R.string.card_search_description),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -329,7 +342,7 @@ private fun CardTopSearchBar(
                         onCloseSearch()
                     }) {
                         Icon(
-                            Icons.Filled.Close,
+                            AppIcons.Close,
                             contentDescription = stringResource(R.string.search_clear_query),
                         )
                     }
@@ -467,3 +480,6 @@ internal fun ShakeEffect(
 }
 
 internal const val SHAKE_COOLDOWN_MS = 900L
+
+/** 通知权限每次进程只请求一次，避免反复弹出系统对话框。 */
+private var notificationPermissionAsked = false

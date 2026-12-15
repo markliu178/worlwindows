@@ -23,6 +23,34 @@
     <string name="dictionary_placeholder">支持标准未加密 MDX；选择 MDX 后可多选同名 MDD 或数字分卷，取消 MDD 选择则仅导入 MDX。</string>
     <string name="global_audio_library_title">全局发音库</string>
 
+    <!-- 备份与导入（第 11 层，需求 十三） -->
+    <string name="backup_all_progress">备份全部学习进度</string>
+    <string name="backup_dictionary_progress">备份进度</string>
+    <string name="backup_import">导入备份</string>
+    <string name="backup_export_done">备份已导出：%1$d 个单词</string>
+    <string name="backup_export_failed">备份导出失败，请换一个保存位置重试</string>
+    <string name="backup_import_done">导入完成：合并 %1$d 个单词（新增 %2$d 个），%3$d 天记录</string>
+
+    <!-- 外观设置（第 12 层，需求 十四.3） -->
+    <string name="appearance_title">外观设置</string>
+    <string name="appearance_base_color">软件底色</string>
+    <string name="appearance_base_color_default">默认</string>
+    <string name="appearance_background_image">图片背景</string>
+    <string name="appearance_pick_image">选择图片</string>
+    <string name="appearance_clear_image">清除图片</string>
+    <string name="appearance_mask_opacity">可读性遮罩强度</string>
+    <string name="appearance_mask_hint">图片背景会叠加遮罩以保证文字对比度；亮暗模式跟随系统。</string>
+
+    <!-- 背屏学习模式（第 10 层，需求 九） -->
+    <string name="backscreen_notification_channel">背屏学习</string>
+    <string name="backscreen_notification_title">背屏学习运行中</string>
+    <string name="backscreen_notification_text">锁屏黑屏继续学习，解锁后自动退出</string>
+    <string name="backscreen_notification_stop">停止</string>
+    <string name="backscreen_settings_hint">不设总开关：学习卡片时锁屏自动进入，解锁后立即退出。快速学习关闭时完全静默，音量下键不生效。</string>
+    <string name="backscreen_speech_order">中英文发音顺序</string>
+    <string name="backscreen_english_first">英文先</string>
+    <string name="backscreen_chinese_first">中文先</string>
+
     <string name="card_placeholder">卡片学习页（第 7 层实现）</string>
     <string name="detail_placeholder">详情页（第 4 层实现）</string>
 

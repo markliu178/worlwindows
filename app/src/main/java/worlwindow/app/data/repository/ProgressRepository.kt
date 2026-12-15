@@ -1,5 +1,9 @@
 package worlwindow.app.data.repository
 
+import androidx.room.withTransaction
+import worlwindow.app.backup.BackupWordProgress
+import worlwindow.app.backup.ProgressMerger
+import worlwindow.app.data.local.AppDatabase
 import worlwindow.app.data.local.dao.ProgressDao
 import worlwindow.app.data.local.entity.GlobalWordProgressEntity
 import worlwindow.app.engine.WordProgressSnapshot
@@ -12,10 +16,40 @@ import worlwindow.app.engine.WordProgressStore
  * 第 5 层：到期复习词、结算时未完成卡提前复习。
  * 第 6 层：实现 [WordProgressStore]，熟悉度更新、当日重现、复习计划、
  * 撤回全部由学习引擎（StudySessionController）经本仓库落库。
+ * 第 11 层：备份合并——在同一事务内按单词批量合并导入（不覆盖）。
  */
 class ProgressRepository(
     private val progressDao: ProgressDao,
+    private val database: AppDatabase? = null,
 ) : WordProgressStore {
+
+    /** 在数据库事务内执行 [block]（备份导入需要同时合并进度与每日记录）。 */
+    suspend fun <T> withTransaction(block: suspend () -> T): T =
+        if (database != null) database.withTransaction { block() } else block()
+
+    /**
+     * 第 11 层：合并导入单词进度（需求 十三.4），调用方负责事务。
+     *
+     * @return 合并涉及的单词数（去重后）与本机原本没有、由备份新增的单词数。
+     */
+    suspend fun mergeWords(incoming: List<BackupWordProgress>): Pair<Int, Int> {
+        if (incoming.isEmpty()) return 0 to 0
+        val byKey = incoming.associateBy { it.wordKey }
+        val existing = byKey.keys.chunked(500)
+            .flatMap { chunk -> progressDao.findByKeys(chunk) }
+            .associateBy { it.wordKey }
+        var added = 0
+        val merged = byKey.values.map { word ->
+            val local = existing[word.wordKey]?.toSnapshot()
+            if (local == null) added += 1
+            ProgressMerger.mergeWord(local, word)
+        }
+        // 以 SQLite 变量上限为界分批写入。
+        merged.chunked(500).forEach { chunk ->
+            progressDao.upsertAll(chunk.map { it.toEntity() })
+        }
+        return merged.size to added
+    }
 
     suspend fun find(wordKey: String): GlobalWordProgressEntity? = progressDao.find(wordKey)
 
@@ -92,5 +126,18 @@ fun GlobalWordProgressEntity.toSnapshot() = WordProgressSnapshot(
     lastActionEpochDay = lastActionEpochDay,
     everMarkedVeryFamiliar = everMarkedVeryFamiliar,
     displayWord = displayWord,
+    updatedAt = updatedAt,
+)
+
+/** engine 快照 → Room 实体（备份合并批量写入用，第 11 层）。 */
+internal fun WordProgressSnapshot.toEntity() = GlobalWordProgressEntity(
+    wordKey = wordKey,
+    displayWord = displayWord.ifBlank { wordKey },
+    familiarity = familiarity,
+    nextReviewEpochDay = nextReviewEpochDay,
+    remainingToday = remainingToday,
+    lastAction = lastAction,
+    lastActionEpochDay = lastActionEpochDay,
+    everMarkedVeryFamiliar = everMarkedVeryFamiliar,
     updatedAt = updatedAt,
 )

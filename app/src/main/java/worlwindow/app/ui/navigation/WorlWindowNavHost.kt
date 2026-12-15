@@ -5,6 +5,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -32,6 +33,8 @@ fun WorlWindowNavHost(
     val isTopLevel = TopLevelDestination.entries.any { it.route == currentRoute }
 
     Scaffold(
+        // 背景由 AppBackground（底色/图片/遮罩）统一绘制，容器保持透明。
+        containerColor = Color.Transparent,
         bottomBar = {
             if (isTopLevel) {
                 WorlWindowBottomBar(navController = navController, currentRoute = currentRoute)

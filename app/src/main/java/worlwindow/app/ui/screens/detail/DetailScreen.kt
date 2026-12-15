@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +36,7 @@ import kotlinx.coroutines.launch
 import worlwindow.app.R
 import worlwindow.app.WorlWindowApplication
 import worlwindow.app.engine.StudyAction
+import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.ui.screens.card.CardGestureClassifier
 import worlwindow.app.ui.screens.card.SwipeDirection
 import worlwindow.app.ui.web.ArticleWebView
@@ -102,7 +101,7 @@ fun DetailScreen(
         ) {
             IconButton(onClick = onBack) {
                 Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
+                    AppIcons.Back,
                     contentDescription = stringResource(R.string.back),
                 )
             }

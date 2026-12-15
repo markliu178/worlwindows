@@ -15,15 +15,20 @@ android {
         minSdk = 28
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1.0-layer1"
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+
+        // 第 12 层资源裁剪（需求 一.8）：界面仅中文，裁掉依赖库带入的其他语言资源。
+        resourceConfigurations += listOf("zh", "en")
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 第 12 层：正式包启用混淆与资源裁剪，控制 APK 体积（规则见 proguard-rules.pro）。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -48,7 +53,13 @@ android {
     }
 
     packaging {
-        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+        resources.excludes += setOf(
+            "/META-INF/{AL2.0,LGPL2.1}",
+            "META-INF/LICENSE*",
+            "META-INF/NOTICE*",
+            "META-INF/DEPENDENCIES",
+            "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+        )
     }
 }
 
@@ -85,4 +96,6 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    // JVM 单元测试中替代 Android 桩（备份 JSON 编解码测试，第 11 层）；仅测试依赖，不进入 APK。
+    testImplementation("org.json:json:20231013")
 }

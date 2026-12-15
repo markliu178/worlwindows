@@ -18,11 +18,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import worlwindow.app.R
+import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.domain.search.SearchResultGroup
 
@@ -89,14 +85,14 @@ fun SearchScreen(
             placeholder = { Text(stringResource(R.string.search_hint)) },
             leadingIcon = {
                 IconButton(onClick = { viewModel.submit() }) {
-                    Icon(Icons.Filled.Search, contentDescription = null)
+                    Icon(AppIcons.Search, contentDescription = null)
                 }
             },
             trailingIcon = {
                 if (state.query.isNotEmpty()) {
                     IconButton(onClick = viewModel::reset) {
                         Icon(
-                            Icons.Filled.Close,
+                            AppIcons.Close,
                             contentDescription = stringResource(R.string.search_clear_query),
                         )
                     }
@@ -175,6 +171,8 @@ private fun SearchHistory(
             )
             if (history.isNotEmpty()) {
                 TextButton(onClick = onClear) {
+                    Icon(AppIcons.ClearHistory, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.search_clear_all))
                 }
             }
@@ -206,7 +204,7 @@ private fun SearchHistory(
                         )
                         IconButton(onClick = { onRemove(word) }) {
                             Icon(
-                                Icons.Filled.Close,
+                                AppIcons.Delete,
                                 contentDescription = stringResource(R.string.search_delete),
                                 modifier = Modifier.size(18.dp),
                             )
@@ -255,9 +253,9 @@ private fun SearchResultList(
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         imageVector = if (group.dictionaryId in expandedDictionaryIds) {
-                            Icons.Filled.KeyboardArrowUp
+                            AppIcons.MoveUp
                         } else {
-                            Icons.Filled.KeyboardArrowDown
+                            AppIcons.MoveDown
                         },
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),

@@ -20,6 +20,10 @@ interface ProgressDao {
     @Upsert
     suspend fun upsert(progress: GlobalWordProgressEntity)
 
+    /** 第 11 层：备份合并批量写入。 */
+    @Upsert
+    suspend fun upsertAll(progress: List<GlobalWordProgressEntity>)
+
     @Query("SELECT COUNT(*) FROM word_progress WHERE everMarkedVeryFamiliar = 1")
     suspend fun countEverMarkedVeryFamiliar(): Long
 

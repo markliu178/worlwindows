@@ -11,10 +11,16 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <!--
-        第 10 层（背屏学习模式）再补充：
-        POST_NOTIFICATIONS、FOREGROUND_SERVICE、FOREGROUND_SERVICE_SPECIAL_USE、
-        WAKE_LOCK、DISABLE_KEYGUARD 及对应 Service 声明。
+        第 10 层背屏学习模式专属权限（需求 九.8、十五.2、十五.8）：
+        通知（前台服务运行通知）、前台服务（specialUse 类型）、保持唤醒（黑屏期间继续学习）、
+        锁屏显示相关能力。这些权限只在背屏模式运行时使用；普通模式不申请通知权限，
+        也不调用系统 TTS。应用本身始终不申请 INTERNET 与无障碍。
     -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
 
     <application
         android:name=".WorlWindowApplication"
@@ -34,6 +40,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 背屏学习前台服务：锁屏黑屏期间保持唤醒、显示运行通知、转发音量键（第 10 层）。 -->
+        <service
+            android:name=".service.BackScreenStudyService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Backscreen study: keep running word card learning and TTS while the screen is off and the device is locked" />
+        </service>
 
     </application>
 

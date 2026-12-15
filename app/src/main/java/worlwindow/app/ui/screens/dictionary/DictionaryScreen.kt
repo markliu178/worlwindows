@@ -10,13 +10,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -30,6 +36,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,12 +46,18 @@ import worlwindow.app.R
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
+import worlwindow.app.ui.common.rememberCreateDocumentPicker
 import worlwindow.app.ui.common.rememberDocumentPicker
 import worlwindow.app.ui.common.rememberFolderPicker
 import worlwindow.app.ui.common.rememberMultipleDocumentsPicker
 import worlwindow.app.ui.common.rememberStoragePermissionRequest
+import worlwindow.app.ui.components.AppIcons
+import worlwindow.app.ui.components.AppearanceSettingsPanel
 
-/** 词典 Tab：文件夹式导入、状态、排序、删除和词条列举。 */
+/**
+ * 词典 Tab（需求 三 词典 Tab 1–7）：文件夹式导入、状态、排序、删除和词条列举；
+ * 全局发音库入口；备份/导入入口（第 11 层）；外观设置入口（第 12 层）。
+ */
 @Composable
 fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val dictionaries by viewModel.dictionaries.collectAsStateWithLifecycle()
@@ -55,9 +69,11 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val folderUri by viewModel.folderUri.collectAsStateWithLifecycle()
     val globalBritishUri by viewModel.globalBritishUri.collectAsStateWithLifecycle()
     val globalAmericanUri by viewModel.globalAmericanUri.collectAsStateWithLifecycle()
+    val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<DictionarySummary?>(null) }
     var pendingMdx by remember { mutableStateOf<Uri?>(null) }
     var showSingleFileImport by remember { mutableStateOf(false) }
+    var showAppearance by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val folderPicker = rememberFolderPicker { treeUri ->
@@ -94,6 +110,19 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
         viewModel.setGlobalAmericanLibrary(uri)
     }
 
+    // 备份导出（ACTION_CREATE_DOCUMENT）与导入（ACTION_OPEN_DOCUMENT，第 11 层）。
+    val createBackupFile = rememberCreateDocumentPicker(mimeType = "text/html") { uri ->
+        if (uri != null) viewModel.exportBackup(uri) else viewModel.cancelExport()
+    }
+    val importPicker = rememberDocumentPicker(mimeTypes = arrayOf("text/html", "text/*", "*/*")) { uri ->
+        if (uri != null) viewModel.importBackup(uri)
+    }
+
+    // 外观：图片背景选择（SAF，持久化 URI）。
+    val backgroundPicker = rememberDocumentPicker(mimeTypes = arrayOf("image/*")) { uri ->
+        viewModel.setAppearanceBackgroundImage(uri)
+    }
+
     LaunchedEffect(message) {
         message?.let {
             snackbarHostState.showSnackbar(it)
@@ -118,7 +147,10 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
         )
     }
 
-    Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { innerPadding ->
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = Color.Transparent,
+    ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -132,6 +164,32 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     style = MaterialTheme.typography.headlineMedium,
                 )
             }
+
+            // ------------------------------------------------ 备份与导入（需求 十三）
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            createBackupFile(viewModel.prepareExport(dictionaryId = null))
+                        },
+                        enabled = !importing,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(AppIcons.BackupProgress, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.backup_all_progress), maxLines = 1)
+                    }
+                    OutlinedButton(onClick = importPicker, enabled = !importing, modifier = Modifier.weight(1f)) {
+                        Icon(AppIcons.ImportBackup, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.backup_import), maxLines = 1)
+                    }
+                }
+            }
+
             item {
                 Button(
                     onClick = requestStoragePermission,
@@ -168,12 +226,38 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("导入单个词典文件（MDX + MDD）") }
             }
-            // 全局发音库入口（需求 三 词典 Tab 6、十.5）。
+
+            // ------------------------------------------- 外观设置（需求 三 词典 Tab 7）
             item {
-                Text(
-                    text = stringResource(R.string.global_audio_library_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(top = 8.dp),
+                SectionHeader(
+                    icon = AppIcons.Appearance,
+                    title = stringResource(R.string.appearance_title),
+                    expanded = showAppearance,
+                    onToggle = { showAppearance = !showAppearance },
+                )
+            }
+            if (showAppearance) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        AppearanceSettingsPanel(
+                            appearance = appearance,
+                            onBaseColor = viewModel::setAppearanceBaseColor,
+                            onPickImage = backgroundPicker,
+                            onClearImage = viewModel::clearAppearanceBackgroundImage,
+                            onMaskOpacity = viewModel::setAppearanceMaskOpacity,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                }
+            }
+
+            // ------------------------------------------- 全局发音库（需求 十.5）
+            item {
+                SectionHeader(
+                    icon = AppIcons.AudioLibrary,
+                    title = stringResource(R.string.global_audio_library_title),
+                    expanded = true,
+                    onToggle = null,
                 )
             }
             item {
@@ -209,6 +293,7 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     ) { Text("清除全局发音库") }
                 }
             }
+
             if (dictionaries.isEmpty()) {
                 item {
                     Text(
@@ -231,6 +316,48 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     onMoveDown = { viewModel.move(dictionary.id, moveUp = false) },
                     onDelete = { pendingDelete = dictionary },
                     onToggleEntries = { viewModel.toggleEntries(dictionary.id, dictionary.status) },
+                    onBackup = {
+                        createBackupFile(viewModel.prepareExport(dictionary.id))
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** 分组标题（图标 + 文字，可展开/收起）。 */
+@Composable
+private fun SectionHeader(
+    icon: ImageVector,
+    title: String,
+    expanded: Boolean,
+    onToggle: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.weight(1f),
+        )
+        if (onToggle != null) {
+            TextButton(onClick = onToggle, contentPadding = PaddingValues(4.dp)) {
+                Icon(
+                    imageVector = if (expanded) AppIcons.MoveUp else AppIcons.MoveDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -250,6 +377,7 @@ private fun DictionaryCard(
     onMoveDown: () -> Unit,
     onDelete: () -> Unit,
     onToggleEntries: () -> Unit,
+    onBackup: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -285,12 +413,34 @@ private fun DictionaryCard(
                     .fillMaxWidth()
                     .padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onMoveUp, enabled = !importing && index > 0) { Text("上移") }
-                TextButton(onClick = onMoveDown, enabled = !importing && index < lastIndex) { Text("下移") }
-                TextButton(onClick = onDelete, enabled = !importing) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
+                IconTextButton(
+                    icon = AppIcons.MoveUp,
+                    text = "上移",
+                    onClick = onMoveUp,
+                    enabled = !importing && index > 0,
+                )
+                IconTextButton(
+                    icon = AppIcons.MoveDown,
+                    text = "下移",
+                    onClick = onMoveDown,
+                    enabled = !importing && index < lastIndex,
+                )
+                // 删除为危险操作：警示色，形状与其他按钮统一（需求 14.10）。
+                IconTextButton(
+                    icon = AppIcons.DeleteDictionary,
+                    text = "删除",
+                    onClick = onDelete,
+                    enabled = !importing,
+                    danger = true,
+                )
+                IconTextButton(
+                    icon = AppIcons.BackupProgress,
+                    text = stringResource(R.string.backup_dictionary_progress),
+                    onClick = onBackup,
+                    enabled = !importing,
+                )
                 if (dictionary.status == ParseStatus.READY) {
                     TextButton(onClick = onToggleEntries) { Text(if (expanded) "收起" else "词条") }
                 }
@@ -304,6 +454,23 @@ private fun DictionaryCard(
                 }
             }
         }
+    }
+}
+
+/** 图标 + 文字的文字按钮（统一线性图标风格）。 */
+@Composable
+private fun IconTextButton(
+    icon: ImageVector,
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    danger: Boolean = false,
+) {
+    val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    TextButton(onClick = onClick, enabled = enabled) {
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(text, color = color, maxLines = 1)
     }
 }
 

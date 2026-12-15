@@ -107,6 +107,26 @@ fun SmartFilterSettings.toEngineFilter() = worlwindow.app.engine.SmartFilter(
 )
 
 /**
+ * 外观设置（第 12 层，需求 14.3–14.4、三 词典 Tab 7）。
+ *
+ * - [baseColorArgb]：软件底色（ARGB），null 表示默认配色；
+ * - [backgroundImageUri]：图片背景（SAF 持久化 URI），null 表示纯色；
+ * - [maskOpacityPercent]：图片背景上的可读性遮罩强度 0–90，默认 40。
+ * 亮/暗模式始终跟随系统。词典 Tab 与学习 Tab 的外观分组指向同一份设置。
+ */
+data class AppearanceSettings(
+    val baseColorArgb: Int? = null,
+    val backgroundImageUri: String? = null,
+    val maskOpacityPercent: Int = DEFAULT_MASK_OPACITY_PERCENT,
+) {
+    companion object {
+        const val DEFAULT_MASK_OPACITY_PERCENT = 40
+        const val MIN_MASK_OPACITY_PERCENT = 0
+        const val MAX_MASK_OPACITY_PERCENT = 90
+    }
+}
+
+/**
  * 全部类型化设置。
  *
  * 默认值依据需求文档：口音默认英式、滑动音效默认开、振动默认开、
@@ -147,6 +167,8 @@ data class AppSettings(
     val contentOrder: ContentOrder = ContentOrder.TITLE_FIRST,
     val portraitButtonOrder: List<QuickButton> = DEFAULT_PORTRAIT_BUTTON_ORDER,
     val landscapeButtonOrder: List<QuickButton> = DEFAULT_LANDSCAPE_BUTTON_ORDER,
+    /** 第 12 层：底色、图片背景与可读性遮罩。 */
+    val appearance: AppearanceSettings = AppearanceSettings(),
 
     // 全局发音库
     val globalBritishAudioLibraryUri: String? = null,

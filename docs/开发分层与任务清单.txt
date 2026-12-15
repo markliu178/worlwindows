@@ -3,7 +3,7 @@
 文档版本：v1
 对应需求：docs/需求文档.txt（需求文档 v1.1）
 代码仓库：worlwindows
-更新时间：2026-12-15（第 8、9 层完成）
+更新时间：2026-12-15（第 10、11、12 层完成，全部 12 层已实现）
 维护规则：每完成一层，更新第 1 节状态表，并在第 7 节追加变更记录。
 
 ================================================
@@ -37,9 +37,9 @@
 [x] 第 7 层  学习卡片竖屏 UI、手势与快捷按钮                      已完成
 [x] 第 8 层  横屏四栏布局与按钮顺序自定义                         已完成
 [x] 第 9 层  发音、音效与振动                                      已完成
-[ ] 第 10 层 背屏学习模式                                       未开始
-[ ] 第 11 层 备份与合并导入                                      未开始
-[ ] 第 12 层 外观、图标、性能与全量验收                           未开始
+[x] 第 10 层 背屏学习模式                                       已完成
+[x] 第 11 层 备份与合并导入                                      已完成
+[x] 第 12 层 外观、图标、性能与全量验收                           已完成
 
 建议顺序：2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12。
 其中第 6 层可先于第 5 层做纯逻辑与单元测试，但与第 5 层联调后再标完成。
@@ -909,6 +909,89 @@ Kotlin 源码：
   状态声明（6 组冲突声明）；StudyViewModel 补充 kotlinx.coroutines.flow.receiveAsFlow 导入。
   功能与分层范围不变，第 8、9 层状态仍为已完成。
 
+2026-12-15  第 10 层  完成背屏学习模式：
+- 新增 ui/screens/backscreen/BackScreenController.kt（AppContainer 单例）：不设总开关，
+  仅“应用在前台 + 卡片学习会话进行中 + 熄屏锁屏”时进入（需求 九.2）；解锁、应用离开前台、
+  学习会话结束任一发生即退出（九.3）；进入时启动前台服务，退出时停止服务；
+  音量下键事件经 SharedFlow 转发卡片页，仅快速学习开启时生效（九.5）。
+- 新增 system/KeyguardWatcher.kt：监听 SCREEN_OFF / SCREEN_ON / USER_PRESENT，
+  亮屏且锁屏已不存在时也视为解锁；无权限。
+- 新增 system/VolumeKeyHandler.kt：MediaSession（播放态）接收音量下键，作为黑屏场景的
+  按键通道；Activity.dispatchKeyEvent 作为亮屏锁屏之上场景的降级通道（清单 8.3 双路接入）。
+- 新增 service/BackScreenStudyService.kt：前台服务（Android 14 specialUse 类型 +
+  PROPERTY_SPECIAL_USE_FGS_SUBTYPE），运行通知（带“停止”操作）、部分唤醒锁、
+  音量键转发、解锁广播退出；不显示任何界面（九.4）。
+- 新增 audio/SystemTtsSpeaker.kt：懒创建系统 TTS，仅背屏模式朗读第一个中文翻译；
+  无中文语音包/引擎失败静音不提示（九.7）；普通模式绝不创建 TTS（一.7）。
+- 修改 CardViewModel：新增背屏学习循环——每张卡英文（MDD，优先级同普通模式）与
+  中文（TTS）各读一次、顺序按设置（九.7）；快速学习开启时等待设置间隔后自动推进，
+  关闭时完全静音不推进（九.6）；摇一摇沿用普通规则并重新朗读返回的卡（九.5）；
+  音量下键=“不认识”（规则同普通模式）；目标达成或队列走完静默停止（九.9）；
+  背屏期间不触发普通模式自动发音与完成弹窗；新增 pronouncing 状态供图标填充。
+- 修改 MainActivity：注册 KeyguardWatcher，前后台与 onResume 判定解锁，
+  dispatchKeyEvent 接入音量下键；熄屏导致的 onStop 不视为离开前台。
+- 修改 AndroidManifest.xml：新增 POST_NOTIFICATIONS、FOREGROUND_SERVICE、
+  FOREGROUND_SERVICE_SPECIAL_USE、WAKE_LOCK、DISABLE_KEYGUARD 与 Service 声明
+  （specialUse）；仍未申请 INTERNET / 无障碍。
+- 修改 ui/common/PermissionRequest.kt：新增通知权限请求（Android 13+，进程内首次进入
+  卡片页请求一次）；CardScreen 接入。
+- 修改 data/AppContainer.kt：装配 backScreenController、systemTtsSpeaker。
+- 新增 res/drawable/ic_notification.xml、strings.xml 背屏文案；
+  StudyScreen 背屏分组补充说明与图标。
+- 验证：由用户本机执行 .\gradlew :app:assembleDebug 与 .\gradlew :app:testDebugUnitTest；
+  aapt 权限检查应新增背屏 5 项权限，仍无 INTERNET。
+- 边界：锁屏音量下键在不同 ROM 的派发差异需真机确认（清单 8.3）；进入条件增加
+  “学习会话进行中”前提（见 8.12）。
+
+2026-12-15  第 11 层  完成备份与合并导入：
+- 新增 backup/BackupHtmlCodec.kt：HTML 内嵌 JSON（固定标记
+  <script type="application/json" id="worlwindow-backup-data">），导入只依赖标记并
+  容忍未知字段；"<" 转义为 \u003c 防止内容提前结束脚本块；单词按全局规则归一化。
+- 新增 backup/ProgressMerger.kt：纯函数合并——熟悉度取大、复习日期按合并后较大熟悉度
+  以较晚操作日为基准重算（本机已反映合并后熟悉度时保留本机日期，兼容结算提前）、
+  everMarkedVeryFamiliar 取或、每日记录目标词/操作记录取并集且计数取大标记取或；幂等。
+- 重写 backup/BackupManager.kt：buildExportHtml（全部或按词典范围：只导出该词典词条
+  涉及的全局进度与相关每日记录，不含学习设置）、importHtml（解析→同一事务合并，
+  失败返回明确错误且不改动现有数据）；BackupFiles 负责 SAF 读写（32MB 上限）。
+- 修改 data/repository/ProgressRepository.kt：注入 AppDatabase 提供 withTransaction，
+  新增 mergeWords（批量查询/分批写入）；data/repository/SessionRepository.kt：新增
+  allSessions / toBackupSession / mergeImported；DailySessionDao 新增 getAll，
+  ProgressDao 新增 upsertAll（均未改表结构，DB 仍为 version 3）。
+- 修改 data/AppContainer.kt：装配 backupManager；ui/common/PermissionRequest.kt 新增
+  rememberCreateDocumentPicker（ACTION_CREATE_DOCUMENT）。
+- 修改 DictionaryScreen.kt / DictionaryViewModel.kt：顶部“备份全部学习进度”“导入备份”
+  入口，词典卡“备份进度”按词典导出；成功/失败经 Snackbar 提示。
+- 新增测试 ProgressMergerTest（8 项）、BackupHtmlCodecTest（6 项）：取大/重算/并集/幂等、
+  往返一致、未知字段容忍、损坏输入报错；build.gradle.kts 增加 testImplementation org.json
+  供 JVM 测试。
+- 验证：由用户本机执行 .\gradlew :app:testDebugUnitTest 与 .\gradlew :app:assembleDebug。
+
+2026-12-15  第 12 层  完成外观、图标、性能与验收记录：
+- 修改 data/settings/AppSettings.kt、SettingsKeys.kt、SettingsRepository.kt：新增
+  AppearanceSettings（底色 ARGB、图片背景 URI、遮罩强度 0–90 默认 40），键值表无需迁移。
+- 重写 ui/theme/Color.kt、Theme.kt、Type.kt：Material 3 完整配色、自定义底色派生整套
+  亮/暗配色（跟随系统）、统一圆角形状体系。
+- 新增 ui/theme/Background.kt（AppBackground）：底色 + 图片背景（按屏幕尺寸降采样解码、
+  内存缓存）+ 可读性遮罩（亮色白遮罩/暗色黑遮罩，强度可调）；MainActivity 接入，
+  NavHost/StudyScreen/DictionaryScreen 容器透明。
+- 新增 ui/components/AppIcons.kt：Material Symbols 风格线性图标集（24dp/2dp/圆角端点），
+  覆盖 14.9 全部常用图标、14.7 三个 Tab 图标（选中填充）、14.8 四个快捷按钮（发音播放中
+  填充、快速学习开填充/关线性低强调、不认识按下警示色填充）、14.11 背屏设置图标；
+  替换 BottomTabs、StudyQuickButtons、SearchScreen、CardScreen、DetailScreen、
+  VerticalSearchBox、SearchResultOverlay、DictionaryScreen、StudyScreen 中的占位图标，
+  删除 QuickButtonIcons.kt。
+- 新增 ui/components/AppearanceSettingsPanel.kt：词典 Tab“外观设置”入口与学习 Tab 外观
+  分组共用同一面板（需求 三 词典 Tab 7、十四.3）。
+- 修改 ui/web/ArticleWebView.kt：详情配色跟随主题（自定义底色/亮暗），
+  onRelease 销毁 WebView（生命周期管理）。
+- 修改 app/build.gradle.kts：versionName 1.0.0；resourceConfigurations zh/en 资源裁剪；
+  release 启用混淆 + 资源裁剪；打包排除 LICENSE/NOTICE 等重复元数据；
+  app/proguard-rules.pro 补充保留规则。
+- 新增 docs/验收记录.md：十六 1–23 逐条实现位置与验证方式、权限期望集合、
+  第三方库许可证检查（全部与 GPL-3.0 兼容）、已知风险。
+- 验证：由用户本机执行 .\gradlew :app:assembleDebug / :app:assembleRelease /
+  :app:testDebugUnitTest，并按 docs/验收记录.md 做真机回归。
+
 ================================================
 8. 待确认问题
 ================================================
@@ -918,16 +1001,20 @@ Kotlin 源码：
 8.2 MDX 解析实现方式：已定稿为自行实现标准未加密 MDict 二进制解析，布局参考
     GoldenDict mdictparser.cc；LZO1X 解压使用 Apache-2.0 的
     org.anarres.lzo:lzo-core:1.0.6，与项目 GPL-3.0 兼容。
-8.3 背屏模式音量键：锁屏界面监听音量键受厂商 ROM 限制，需确定实现方案
-    （MediaSession / 前台服务按键分发 / 厂商适配），并准备降级策略。
+8.3 背屏模式音量键：锁屏界面监听音量键受厂商 ROM 限制。第 10 层采用双路接入：
+    VolumeKeyHandler 以 MediaSession（播放态）接收黑屏时的按键事件，MainActivity
+    .dispatchKeyEvent 覆盖亮屏且应用位于锁屏之上的场景；两条通道在部分 ROM 上都可能
+    不生效，需真机确认后再决定是否增加厂商适配。
 8.4 中文 TTS 可用性差异：无语音包时静音；是否需要在设置中提供“测试发音”入口（需求未要求）。
 8.5 滑动音效内置资源：已解决（第 9 层）——内置音效为本项目自产波形
     res/raw/swipe_sound_1/2/3.wav，随 GPL-3.0 分发，无第三方版权问题。
     另支持 SAF 导入 mp3/ogg/wav 自定义音效。
-8.6 图片背景与自定义底色的具体交互（入口在词典 Tab 与学习 Tab 指向同一设置）由第 12 层细化。
+8.6 图片背景与自定义底色的交互已在第 12 层细化：词典 Tab“外观设置”入口与学习 Tab
+    外观分组共用 AppearanceSettingsPanel（底色 10 档预设、SAF 选图、遮罩强度 0–90），
+    指向同一份设置；亮/暗跟随系统，不提供手动切换。
 8.7 背屏“是否启用”项存在需求冲突：五.15 提到背屏设置包含“是否启用”，
     九.1 明确“不设总开关”。第 2 层按九.1 处理，仅持久化中英文发音顺序；
-    如需“启用”项请确认其与锁屏自动进入的关系。
+    如需“启用”项请确认其与锁屏自动进入的关系。第 10 层按九.1 实现（无总开关）。
 8.8 需求未指定默认值的设置项，第 2 层暂定：每日新学数量 20、学习顺序随机、
     补充学习数量 10、自动发音开、智能筛选默认剔除阿拉伯数字。待确认后调整。
 8.9 手势角度仅持久化单一角度值（默认 36°）；需求给出的左滑区间 138°–219°
@@ -940,3 +1027,10 @@ Kotlin 源码：
 8.11 词典导入已按用户要求改为文件夹式（2026-12-15 变更，见第 7 节变更记录）：
     选择文件夹后自动识别并导入其中全部 MDX/MDD；仅扫描本层、需 MDX 与 MDD 同目录；
     单文件导入保留为次要入口。若后续要求递归子文件夹或多词典文件夹，再另行确认。
+8.12 背屏模式进入条件：第 10 层在“应用处于前台时锁屏”之外增加了“卡片学习会话进行中”
+    这一前提（其他页面没有可朗读的卡片，锁屏不进入、不启动前台服务）；熄屏即视为锁屏，
+    解锁（USER_PRESENT）或亮屏后锁屏不存在即退出。若希望在非学习页面锁屏也进入，请确认。
+8.13 背屏模式下的振动：音量下键“不认识”与自动推进沿用普通模式的振动与滑动音效设置；
+    如需背屏时关闭振动/音效，可在设置中关闭对应开关（未新增背屏专属开关）。
+8.14 Android 14 前台服务类型：背屏服务使用 specialUse 并声明 PROPERTY_SPECIAL_USE_FGS_SUBTYPE；
+    若未来系统收紧 specialUse 审核，可能需改为 mediaPlayback 类型，开源分发场景暂不受影响。

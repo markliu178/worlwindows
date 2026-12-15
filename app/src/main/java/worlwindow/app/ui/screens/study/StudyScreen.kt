@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,6 +39,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.text.KeyboardActions
@@ -46,12 +52,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import worlwindow.app.R
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.data.settings.StudyOrder
+import worlwindow.app.ui.components.AppearanceSettingsPanel
+import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.util.AppConstants
 
 /**
@@ -110,6 +119,8 @@ fun StudyScreen(onStartStudy: () -> Unit) {
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        // 背景由 AppBackground 统一绘制（底色/图片/遮罩），容器透明。
+        containerColor = Color.Transparent,
     ) { padding ->
         Column(
             modifier = Modifier
@@ -141,7 +152,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
             Spacer(Modifier.height(4.dp))
 
             // ------------------------------------------------ 下方分组滚动设置
-            SettingsGroup(title = "学习") {
+            SettingsGroup(title = "学习", icon = AppIcons.Filter) {
                 StepperRow(
                     label = "每日新学数量",
                     value = settings.dailyNewTarget,
@@ -225,7 +236,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                 }
             }
 
-            SettingsGroup(title = "快速学习") {
+            SettingsGroup(title = "快速学习", icon = AppIcons.QuickLearnOn) {
                 SliderRow(
                     label = "自动推进间隔",
                     initial = settings.quickLearnIntervalMs.toFloat(),
@@ -236,11 +247,12 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                 )
             }
 
-            SettingsGroup(title = "发音与反馈") {
+            SettingsGroup(title = "发音与反馈", icon = AppIcons.AutoPronounce) {
                 SwitchRow(
                     label = "自动发音",
                     checked = settings.autoPronounceEnabled,
                     onChange = viewModel::setAutoPronounceEnabled,
+                    icon = AppIcons.AutoPronounce,
                 )
                 SegmentedRow(
                     label = "发音口音",
@@ -253,6 +265,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     label = "滑动音效",
                     checked = settings.swipeSoundEnabled,
                     onChange = viewModel::setSwipeSoundEnabled,
+                    icon = AppIcons.SwipeSound,
                 )
                 // 内置音效几种可选（需求 十.8）；自定义音效优先于内置。
                 if (settings.swipeSoundUri == null) {
@@ -299,10 +312,11 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     label = "振动反馈",
                     checked = settings.vibrationEnabled,
                     onChange = viewModel::setVibrationEnabled,
+                    icon = AppIcons.Vibration,
                 )
             }
 
-            SettingsGroup(title = "补充学习") {
+            SettingsGroup(title = "补充学习", icon = AppIcons.StudyMore) {
                 StepperRow(
                     label = "每次“再学一些”的单词数量",
                     value = settings.extraStudyCount,
@@ -312,7 +326,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                 )
             }
 
-            SettingsGroup(title = "手势") {
+            SettingsGroup(title = "手势", icon = AppIcons.Undo) {
                 SliderRow(
                     label = "手势角度",
                     initial = settings.gestureAngleDegrees.toFloat(),
@@ -358,7 +372,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                 }
             }
 
-            SettingsGroup(title = "外观") {
+            SettingsGroup(title = "外观", icon = AppIcons.Appearance) {
                 SegmentedRow(
                     label = "标题/主体顺序",
                     options = listOf(
@@ -369,28 +383,43 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     display = { order -> if (order == ContentOrder.TITLE_FIRST) "标题在上" else "主体在上" },
                     onSelect = viewModel::setContentOrder,
                 )
-                Text(
-                    text = "底色、图片背景与遮罩等外观设置与词典 Tab 共用同一入口，后续层接入。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 底色、图片背景、遮罩强度与词典 Tab 的“外观设置”指向同一份设置（需求 三 词典 Tab 7）。
+                val imagePicker = worlwindow.app.ui.common.rememberDocumentPicker(
+                    mimeTypes = arrayOf("image/*"),
+                    onPicked = { uri -> viewModel.setAppearanceBackgroundImage(uri) },
+                )
+                AppearanceSettingsPanel(
+                    appearance = settings.appearance,
+                    onBaseColor = viewModel::setAppearanceBaseColor,
+                    onPickImage = imagePicker,
+                    onClearImage = viewModel::clearAppearanceBackgroundImage,
+                    onMaskOpacity = viewModel::setAppearanceMaskOpacity,
                 )
             }
 
-            SettingsGroup(title = "背屏学习模式") {
+            SettingsGroup(title = "背屏学习模式", icon = AppIcons.LockScreen) {
+                // 背屏设置项配图标（锁屏、TTS、中英文顺序），风格与全局统一（需求 14.11）。
+                IconRow(icon = AppIcons.Tts, label = "中文朗读：手机自带 TTS 读第一个中文翻译")
+                IconRow(icon = AppIcons.AutoPronounce, label = "英文朗读：MDD 音频，优先级同普通模式")
                 SegmentedRow(
-                    label = "中英文发音顺序",
+                    label = stringResource(R.string.backscreen_speech_order),
+                    icon = AppIcons.SpeechOrder,
                     options = listOf(
-                        "英文先" to BackscreenSpeechOrder.ENGLISH_FIRST,
-                        "中文先" to BackscreenSpeechOrder.CHINESE_FIRST,
+                        stringResource(R.string.backscreen_english_first) to BackscreenSpeechOrder.ENGLISH_FIRST,
+                        stringResource(R.string.backscreen_chinese_first) to BackscreenSpeechOrder.CHINESE_FIRST,
                     ),
                     current = settings.backscreenSpeechOrder,
                     display = { order ->
-                        if (order == BackscreenSpeechOrder.ENGLISH_FIRST) "英文先" else "中文先"
+                        if (order == BackscreenSpeechOrder.ENGLISH_FIRST) {
+                            stringResource(R.string.backscreen_english_first)
+                        } else {
+                            stringResource(R.string.backscreen_chinese_first)
+                        }
                     },
                     onSelect = viewModel::setBackscreenSpeechOrder,
                 )
                 Text(
-                    text = "背屏学习模式不设总开关，仅当应用处于前台时锁屏自动进入，后续层接入。",
+                    text = stringResource(R.string.backscreen_settings_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -492,12 +521,16 @@ private fun StudyBookCard(
                         onClick = onStartContentReview,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        Icon(AppIcons.ReviewToday, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text("今日内容复习")
                     }
                     OutlinedButton(
                         onClick = onStartExtra,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        Icon(AppIcons.StudyMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text("再学一些")
                     }
                 }
@@ -506,14 +539,25 @@ private fun StudyBookCard(
     }
 }
 
-/** 分组设置标题（需求 三.2）。 */
+/** 分组设置标题（需求 三.2）；可选图标与全局线性图标风格统一（需求 14.9、14.11）。 */
 @Composable
-private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.primary,
-    )
+private fun SettingsGroup(title: String, icon: ImageVector? = null, content: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -524,18 +568,47 @@ private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
     }
 }
 
+/** 带图标的说明行（背屏学习模式设置项，需求 14.11）。 */
+@Composable
+private fun IconRow(icon: ImageVector, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun SwitchRow(
     label: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
+    icon: ImageVector? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(text = label, style = MaterialTheme.typography.bodyMedium)
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text = label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
@@ -569,7 +642,7 @@ private fun StepperRow(
     }
 }
 
-/** 单选分段行。 */
+/** 单选分段行；可选图标（需求 14.9）。 */
 @Composable
 private fun <T> SegmentedRow(
     label: String,
@@ -577,12 +650,24 @@ private fun <T> SegmentedRow(
     current: T,
     display: (T) -> String,
     onSelect: (T) -> Unit,
+    icon: ImageVector? = null,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "$label：${display(current)}",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = "$label：${display(current)}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

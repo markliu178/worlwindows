@@ -1,20 +1,85 @@
 package worlwindow.app
 
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import worlwindow.app.data.AppSettings
+import worlwindow.app.system.KeyguardWatcher
 import worlwindow.app.ui.navigation.WorlWindowNavHost
+import worlwindow.app.ui.theme.AppBackground
 import worlwindow.app.ui.theme.WorlWindowTheme
 
 class MainActivity : ComponentActivity() {
+
+    private lateinit var container: worlwindow.app.data.AppContainer
+
+    /** 锁屏监听（第 10 层）：随 Activity 生命周期注册，用于背屏学习模式的进入与退出。 */
+    private val keyguardWatcher by lazy { KeyguardWatcher(this) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        container = (application as WorlWindowApplication).container
         enableEdgeToEdge()
+
+        // 背屏学习模式（需求 九.2–九.3）：熄屏时若应用在前台且正在学习则进入；解锁即退出。
+        keyguardWatcher.start(
+            onScreenOff = { container.backScreenController.onScreenOff() },
+            onUnlocked = { container.backScreenController.onUnlocked() },
+        )
+
         setContent {
-            WorlWindowTheme {
-                WorlWindowNavHost()
+            // 外观设置（第 12 层，需求 十四.3–十四.4）：底色、图片背景与遮罩，亮暗跟随系统。
+            val settings by container.settingsRepository.observe()
+                .collectAsState(initial = AppSettings())
+            WorlWindowTheme(appearance = settings.appearance) {
+                AppBackground(appearance = settings.appearance) {
+                    WorlWindowNavHost()
+                }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        container.backScreenController.onAppForeground(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 回到应用且锁屏已不存在（含未设置锁屏的设备）：立即退出背屏学习模式（需求 九.3）。
+        if (!keyguardWatcher.isKeyguardLocked()) {
+            container.backScreenController.onUnlocked()
+        }
+    }
+
+    override fun onStop() {
+        // 熄屏导致的 onStop 不算离开前台（背屏模式需要在此期间继续运行）；
+        // 亮屏下离开应用则退出背屏模式（需求 九.2：仅前台锁屏进入）。
+        val interactive = (getSystemService(POWER_SERVICE) as android.os.PowerManager).isInteractive
+        if (interactive) {
+            container.backScreenController.onAppForeground(false)
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        keyguardWatcher.stop()
+        container.backScreenController.onAppForeground(false)
+        super.onDestroy()
+    }
+
+    /** 音量下键：背屏模式且快速学习开启时标记“不认识”并消费事件（需求 九.5）。 */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
+            event.action == KeyEvent.ACTION_DOWN &&
+            container.backScreenController.onVolumeKeyDown()
+        ) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 }

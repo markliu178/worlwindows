@@ -20,4 +20,8 @@ interface DailySessionDao {
     /** 第 6 层：单独更新当日操作记录，避免覆盖其他会话字段。 */
     @Query("UPDATE daily_sessions SET operationsJson = :operationsJson WHERE dateEpochDay = :epochDay")
     suspend fun updateOperations(epochDay: Long, operationsJson: String)
+
+    /** 第 11 层：全部每日记录（备份导出）。 */
+    @Query("SELECT * FROM daily_sessions ORDER BY dateEpochDay")
+    suspend fun getAll(): List<DailySessionEntity>
 }

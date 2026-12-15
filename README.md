@@ -9,16 +9,22 @@
 
 ## 当前进度
 
-**第 1 层：工程框架（已完成）**
+全部 12 层已实现（第 1–12 层，2026-12-15）：
 
-本层只搭建可扩展骨架，不实现业务行为：
+- 第 1 层 工程框架（Gradle/主题/导航/Room/接口骨架）
+- 第 2 层 数据与设置基础设施（SAF、类型化设置、依赖装配）
+- 第 3 层 MDX/MDD 解析与词典导入（文件夹式识别）
+- 第 4 层 查词、搜索历史与详情页
+- 第 5 层 学习队列、智能筛选与每日目标
+- 第 6 层 熟悉度、复习计划、撤回与快速学习核心
+- 第 7 层 学习卡片竖屏 UI、手势与快捷按钮
+- 第 8 层 横屏四栏布局与按钮顺序自定义
+- 第 9 层 发音、音效与振动
+- 第 10 层 背屏学习模式（前台服务、系统 TTS、音量键）
+- 第 11 层 备份与合并导入（HTML 内嵌 JSON）
+- 第 12 层 外观、图标、性能与验收记录
 
-- Gradle 工程、Compose 主题、三 Tab 导航与占位页面
-- Room 数据库实体 / DAO / 仓库骨架
-- MDX/MDD 解析、学习引擎、备份层的接口与占位实现
-- 分层开发清单：[docs/开发分层与任务清单.txt](docs/开发分层与任务清单.txt)
-
-后续层按清单逐个任务推进，每个任务只做一层。
+分层清单：[docs/开发分层与任务清单.txt](docs/开发分层与任务清单.txt)；验收对照：[docs/验收记录.md](docs/验收记录.md)。
 
 ## 构建
 
@@ -27,21 +33,26 @@
 - Android Studio Ladybug 或更新版本
 
 ```bash
-./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug        # 调试包
+./gradlew :app:assembleRelease      # 正式包（已启用混淆与资源裁剪）
+./gradlew :app:testDebugUnitTest    # 单元测试
 ```
 
-> 已在 JDK 17 + Android SDK 34 下通过 `:app:assembleDebug`（debug APK 约 24MB）。
-> 已校验 APK 权限：仅存储（maxSdk 29）与振动，无 INTERNET。尚未在真机/模拟器做交互验证。
+> 已校验 APK 权限：普通模式仅存储（maxSdk 29）与振动；背屏学习模式额外使用通知、
+> 前台服务（specialUse）、唤醒锁与锁屏相关权限；无 INTERNET。真机交互验证见 `docs/验收记录.md`。
 
 ## 目录
 
 ```
 app/src/main/java/worlwindow/app/
-├── data/       数据层：Room 实体、DAO、仓库
-├── parser/     解析层：MDX/MDD 接口与导入骨架
-├── engine/     学习引擎：队列、熟悉度、复习、会话
-├── backup/     备份层：HTML 内嵌 JSON
-├── ui/         UI 层：主题、导航、页面
+├── data/       数据层：Room 实体、DAO、仓库、设置、SAF
+├── parser/     解析层：MDX/MDD 解析、同名配对、多卷合并、文件夹扫描
+├── engine/     学习引擎：队列、熟悉度、复习、会话、快速学习
+├── backup/     备份层：HTML 内嵌 JSON 导出与合并导入
+├── audio/      发音与音效：MDD 音频、滑动音效、背屏中文 TTS
+├── service/    背屏学习前台服务
+├── system/     锁屏监听、音量键处理
+├── ui/         UI 层：主题、背景、图标、导航、页面
 └── util/       常量与工具
 ```
 

@@ -1,8 +1,10 @@
 package worlwindow.app.ui.common
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -70,6 +72,50 @@ fun rememberDocumentPicker(
 
     return {
         launcher.launch(storageAccess.createOpenDocumentIntent(mimeTypes))
+    }
+}
+
+/** SAF 新建文件（Compose 封装）：备份导出用 ACTION_CREATE_DOCUMENT，选中后持久化 URI 权限。 */
+@Composable
+fun rememberCreateDocumentPicker(
+    mimeType: String,
+    onCreated: (Uri?) -> Unit,
+): (fileName: String) -> Unit {
+    val context = LocalContext.current
+    val storageAccess = remember(context) { StorageAccess(context.applicationContext) }
+    val currentOnCreated by rememberUpdatedState(onCreated)
+
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(mimeType),
+    ) { uri ->
+        if (uri != null) {
+            runCatching { storageAccess.persistPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            currentOnCreated(uri)
+        } else {
+            currentOnCreated(null)
+        }
+    }
+
+    return { fileName -> launcher.launch(fileName) }
+}
+
+/**
+ * 通知权限请求（第 10 层，需求 九.8、十五.2）：仅背屏学习模式需要，
+ * 用于前台服务运行通知；Android 13 及以上才需要运行时授权。
+ */
+@Composable
+fun rememberNotificationPermissionRequest(onResult: (Boolean) -> Unit = {}): () -> Unit {
+    val currentOnResult by rememberUpdatedState(onResult)
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> currentOnResult(granted) }
+
+    return {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            currentOnResult(true)
+        }
     }
 }
 

@@ -2,6 +2,9 @@ package worlwindow.app.data.repository
 
 import org.json.JSONArray
 import org.json.JSONObject
+import worlwindow.app.backup.BackupDailySession
+import worlwindow.app.backup.ProgressMerger
+import worlwindow.app.backup.toBackupOperation
 import worlwindow.app.data.local.dao.DailySessionDao
 import worlwindow.app.data.local.entity.DailySessionEntity
 import worlwindow.app.engine.DailySessionStore
@@ -80,8 +83,73 @@ class SessionRepository(
     }
 
     /** 读取当日操作记录（调试用；容忍未知字段与损坏数据）。 */
-    suspend fun operations(epochDay: Long): List<StudyOperationEntry> {
-        val array = parseOperations(find(epochDay)?.operationsJson ?: "[]")
+    suspend fun operations(epochDay: Long): List<StudyOperationEntry> =
+        find(epochDay)?.let { parseOperationList(it.operationsJson, epochDay) }.orEmpty()
+
+    // ------------------------------------------- 备份导入合并（第 11 层）
+
+    /** 全部每日记录（备份导出用）。 */
+    suspend fun allSessions(): List<DailySessionEntity> = dailySessionDao.getAll()
+
+    /** 实体 → 备份模型。 */
+    suspend fun toBackupSession(entity: DailySessionEntity): BackupDailySession =
+        BackupDailySession(
+            dateEpochDay = entity.dateEpochDay,
+            newTarget = entity.newTarget,
+            completedCount = entity.completedCount,
+            extraCount = entity.extraCount,
+            goalWords = entity.goalWords.lines().filter { it.isNotBlank() },
+            plannedTotal = entity.plannedTotal,
+            completionCelebrated = entity.completionCelebrated,
+            sourceDictionaryId = entity.sourceDictionaryId,
+            settled = entity.settled,
+            operations = parseOperationList(entity.operationsJson, entity.dateEpochDay)
+                .map { it.toBackupOperation() },
+        )
+
+    /**
+     * 合并导入每日记录（需求 十三.4：取并集不累加），调用方负责事务。
+     * 同一日期按 [ProgressMerger.mergeSession] 合并；本机没有的日期直接写入。
+     *
+     * @return 合并涉及的日期数。
+     */
+    suspend fun mergeImported(incoming: List<BackupDailySession>): Int {
+        if (incoming.isEmpty()) return 0
+        var count = 0
+        incoming.distinctBy { it.dateEpochDay }.forEach { session ->
+            val existing = find(session.dateEpochDay)
+            val merged = ProgressMerger.mergeSession(
+                local = existing?.toSnapshot(),
+                localOperations = existing
+                    ?.let { parseOperationList(it.operationsJson, it.dateEpochDay) }
+                    .orEmpty(),
+                incoming = session,
+            )
+            dailySessionDao.upsert(merged.snapshot.toEntity(operationsJson(merged.operations)))
+            count += 1
+        }
+        return count
+    }
+
+    private fun operationsJson(operations: List<StudyOperationEntry>): String {
+        val array = JSONArray()
+        operations.forEach { entry ->
+            array.put(
+                JSONObject()
+                    .put("wordKey", entry.wordKey)
+                    .put("action", entry.action.name)
+                    .put("epochDay", entry.epochDay)
+                    .put("timestampMillis", entry.timestampMillis)
+                    .put("reappearance", entry.reappearance)
+                    .put("mode", entry.mode.name)
+                    .put("undone", entry.undone),
+            )
+        }
+        return array.toString()
+    }
+
+    private fun parseOperationList(raw: String, epochDay: Long): List<StudyOperationEntry> {
+        val array = parseOperations(raw)
         return buildList {
             for (index in 0 until array.length()) {
                 val item = array.optJSONObject(index) ?: continue

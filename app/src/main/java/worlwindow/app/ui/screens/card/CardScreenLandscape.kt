@@ -55,6 +55,7 @@ fun CardScreenLandscape(
     ui: CardUiState,
     card: CardContent?,
     viewModel: CardViewModel,
+    pronouncing: Boolean = false,
 ) {
     var searchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -214,6 +215,7 @@ fun CardScreenLandscape(
                 StudyQuickButtons(
                     order = ui.landscapeButtonOrder,
                     quickLearnEnabled = ui.quickLearnEnabled,
+                    pronouncing = pronouncing,
                     onClick = { button ->
                         when (button) {
                             QuickButton.EXCHANGE -> viewModel.onExchange()

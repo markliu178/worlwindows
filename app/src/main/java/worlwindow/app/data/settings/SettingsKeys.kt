@@ -46,6 +46,11 @@ object SettingsKeys {
     const val PORTRAIT_BUTTON_ORDER = "buttons.portrait_order"
     const val LANDSCAPE_BUTTON_ORDER = "buttons.landscape_order"
 
+    // 外观（第 12 层，需求 十四.3）：底色、图片背景、遮罩强度
+    const val APPEARANCE_BASE_COLOR = "appearance.base_color_argb"
+    const val APPEARANCE_BACKGROUND_IMAGE_URI = "appearance.background_image_uri"
+    const val APPEARANCE_MASK_OPACITY = "appearance.mask_opacity_percent"
+
     // 全局发音库（需求 十.5）
     const val GLOBAL_BRITISH_AUDIO_URI = "audio.library.british"
     const val GLOBAL_AMERICAN_AUDIO_URI = "audio.library.american"

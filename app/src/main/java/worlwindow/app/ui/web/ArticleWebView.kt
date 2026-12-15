@@ -6,11 +6,13 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import worlwindow.app.parser.MddResourceProvider
 import java.util.Locale
@@ -26,9 +28,14 @@ fun ArticleWebView(
     html: String,
     provider: MddResourceProvider?,
     modifier: Modifier = Modifier,
+    // 第 12 层：详情配色跟随主题（自定义底色与亮暗模式）。
+    backgroundColor: Color = MaterialTheme.colorScheme.background,
+    textColor: Color = MaterialTheme.colorScheme.onBackground,
+    linkColor: Color = MaterialTheme.colorScheme.primary,
 ) {
-    val darkTheme = isSystemInDarkTheme()
-    val document = remember(html, darkTheme) { buildArticleDocument(html, darkTheme) }
+    val document = remember(html, backgroundColor, textColor, linkColor) {
+        buildArticleDocument(html, backgroundColor, textColor, linkColor)
+    }
     val interceptor = remember(provider) { LocalResourceInterceptor(provider) }
 
     // provider 变化（切换词典）时重建 WebView，保证资源拦截器同步更新。
@@ -42,6 +49,7 @@ fun ArticleWebView(
                 }
             },
             onRelease = { webView ->
+                // WebView 生命周期管理（需求 14.5）：离开组合即停止加载并销毁，避免泄漏。
                 webView.stopLoading()
                 webView.destroy()
             },
@@ -99,16 +107,13 @@ private class LocalOnlyWebViewClient(
     ): Boolean = !LocalResourceInterceptor.isSamePageAnchor(request.url.toString())
 }
 
-/** MDX 片段补全为完整文档并注入基础可读性样式；已是完整文档则原样渲染。 */
-private fun buildArticleDocument(rawHtml: String, darkTheme: Boolean): String {
+/** MDX 片段补全为完整文档并注入基础可读性样式（配色跟随主题）；已是完整文档则原样渲染。 */
+private fun buildArticleDocument(rawHtml: String, background: Color, foreground: Color, link: Color): String {
     val head = rawHtml.trimStart().take(64).lowercase(Locale.ROOT)
     if (head.startsWith("<!doctype") || "<html" in rawHtml.lowercase(Locale.ROOT)) {
         return rawHtml
     }
 
-    val background = if (darkTheme) "#1C1B1F" else "#FFFFFF"
-    val foreground = if (darkTheme) "#E6E1E5" else "#1C1B1F"
-    val link = if (darkTheme) "#A8C7FA" else "#0B57D0"
     return """
         <!DOCTYPE html>
         <html lang="zh-CN">
@@ -116,7 +121,7 @@ private fun buildArticleDocument(rawHtml: String, darkTheme: Boolean): String {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3">
         <style>
-        html, body { background: $background; color: $foreground; }
+        html, body { background: ${background.toCssHex()}; color: ${foreground.toCssHex()}; }
         body {
             margin: 0; padding: 12px 14px 24px;
             font-size: 16px; line-height: 1.65;
@@ -126,10 +131,13 @@ private fun buildArticleDocument(rawHtml: String, darkTheme: Boolean): String {
         img, video, audio { max-width: 100%; height: auto; }
         table { max-width: 100%; border-collapse: collapse; }
         td, th { border: 1px solid rgba(128, 128, 128, 0.35); padding: 4px 6px; }
-        a { color: $link; }
+        a { color: ${link.toCssHex()}; }
         </style>
         </head>
         <body>$rawHtml</body>
         </html>
     """.trimIndent()
 }
+
+private fun Color.toCssHex(): String =
+    "#%06X".format(this.toArgb() and 0xFFFFFF)

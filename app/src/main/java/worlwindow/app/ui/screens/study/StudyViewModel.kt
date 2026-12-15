@@ -228,6 +228,40 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setBackscreenSpeechOrder(order) }
     }
 
+    // ---------------------------------------------------------------- 外观（第 12 层）
+
+    /** 软件底色；null 恢复默认配色。 */
+    fun setAppearanceBaseColor(argb: Int?) {
+        viewModelScope.launch { settingsRepository.setAppearanceBaseColor(argb) }
+    }
+
+    /** 图片背景（SAF 持久化 URI，由选择器授予）。 */
+    fun setAppearanceBackgroundImage(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch { settingsRepository.setAppearanceBackgroundImageUri(uri.toString()) }
+    }
+
+    /** 清除图片背景并释放其持久化权限。 */
+    fun clearAppearanceBackgroundImage() {
+        val current = latestSettings.appearance.backgroundImageUri ?: return
+        viewModelScope.launch {
+            settingsRepository.setAppearanceBackgroundImageUri(null)
+            if (current !in referencedImageUris()) {
+                runCatching {
+                    container.storageAccess.releasePersistedPermission(Uri.parse(current))
+                }
+            }
+        }
+    }
+
+    /** 可读性遮罩强度（0–90）。 */
+    fun setAppearanceMaskOpacity(percent: Int) {
+        viewModelScope.launch { settingsRepository.setAppearanceMaskOpacity(percent) }
+    }
+
+    private suspend fun referencedImageUris(): Set<String> =
+        setOfNotNull(settingsRepository.load().appearance.backgroundImageUri)
+
     /**
      * 开始每日目标学习：有当日 GOAL 缓存则恢复队列与当前卡，
      * 否则以当日目标队列建立缓存（需求 六.8–6.9）。

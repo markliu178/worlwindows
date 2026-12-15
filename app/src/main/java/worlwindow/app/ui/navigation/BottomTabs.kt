@@ -1,10 +1,6 @@
 package worlwindow.app.ui.navigation
 
 import androidx.annotation.StringRes
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -15,20 +11,38 @@ import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavController
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import worlwindow.app.R
+import worlwindow.app.ui.components.AppIcons
 
 /**
- * 底部三个一级 Tab。
+ * 底部三个一级 Tab（需求 三.1、三.3、14.7）。
  *
- * 图标暂用 Material 核心图标占位，第 12 层按需求 14.7 替换为规范图标。
+ * “图标 + 文字”：查词（放大镜叠加小词条/书页）、学习（打开的书本，书页上有一张卡片）、
+ * 词典（三本竖立的书，最前一本有书签）；未选中线性、选中填充（需求 14.6）。
  */
 enum class TopLevelDestination(
     val route: String,
     @StringRes val labelRes: Int,
     val icon: ImageVector,
+    val selectedIcon: ImageVector,
 ) {
-    Search(Routes.SEARCH, R.string.tab_search, Icons.Filled.Search),
-    Study(Routes.STUDY, R.string.tab_study, Icons.Filled.Star),
-    Dictionary(Routes.DICTIONARY, R.string.tab_dictionary, Icons.AutoMirrored.Filled.List),
+    Search(
+        Routes.SEARCH,
+        R.string.tab_search,
+        AppIcons.TabSearch,
+        AppIcons.TabSearchFilled,
+    ),
+    Study(
+        Routes.STUDY,
+        R.string.tab_study,
+        AppIcons.TabStudy,
+        AppIcons.TabStudyFilled,
+    ),
+    Dictionary(
+        Routes.DICTIONARY,
+        R.string.tab_dictionary,
+        AppIcons.TabDictionary,
+        AppIcons.TabDictionaryFilled,
+    ),
 }
 
 @Composable
@@ -38,8 +52,9 @@ fun WorlWindowBottomBar(
 ) {
     NavigationBar {
         TopLevelDestination.entries.forEach { destination ->
+            val selected = currentRoute == destination.route
             NavigationBarItem(
-                selected = currentRoute == destination.route,
+                selected = selected,
                 onClick = {
                     navController.navigate(destination.route) {
                         popUpTo(navController.graph.findStartDestination().id) {
@@ -51,7 +66,7 @@ fun WorlWindowBottomBar(
                 },
                 icon = {
                     Icon(
-                        imageVector = destination.icon,
+                        imageVector = if (selected) destination.selectedIcon else destination.icon,
                         contentDescription = stringResource(destination.labelRes),
                     )
                 },

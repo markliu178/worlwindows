@@ -21,6 +21,7 @@ import worlwindow.app.audio.AudioRepository
 import worlwindow.app.data.session.CachedStudySession
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.Accent
+import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.QuickButton
 import worlwindow.app.engine.QuickLearnController
@@ -138,6 +139,24 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     private val _card = MutableStateFlow<CardContent?>(null)
     val card: StateFlow<CardContent?> = _card.asStateFlow()
 
+    /** 是否正在播放发音（需求 14.8：播放中图标填充并显示声波）。 */
+    private val _pronouncing = MutableStateFlow(false)
+    val pronouncing: StateFlow<Boolean> = _pronouncing.asStateFlow()
+
+    // ------------------------------------------------------- 背屏学习（第 10 层）
+
+    private val backScreen = container.backScreenController
+    private val ttsSpeaker = container.systemTtsSpeaker
+
+    /** 是否处于背屏学习模式（由 BackScreenController.active 驱动）。 */
+    private var backScreenActive = false
+
+    /** 背屏学习循环：每张卡中英文各读一次，快速学习开启时按间隔自动推进。 */
+    private var backScreenJob: Job? = null
+
+    /** 快速学习关闭时的等待唤醒信号（音量键、摇一摇、退出背屏模式）。 */
+    private val backScreenWake = Channel<Unit>(Channel.CONFLATED)
+
     /** 下滑进入详情的一次性事件。 */
     private val detailEvents = Channel<CardDetailRequest>(Channel.BUFFERED)
 
@@ -199,11 +218,13 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     fun onPronounce() {
         val current = _card.value ?: return
         viewModelScope.launch {
-            audioRepository.playGlobalPronunciation(
-                wordKey = current.wordKey,
-                accent = settings.accent,
-                globalLibraryUri = globalLibraryUriFor(settings.accent),
-            )
+            playTracked {
+                audioRepository.playGlobalPronunciation(
+                    wordKey = current.wordKey,
+                    accent = settings.accent,
+                    globalLibraryUri = globalLibraryUriFor(settings.accent),
+                )
+            }
         }
     }
 
@@ -214,13 +235,15 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     fun onPhoneticPronounce(accent: Accent) {
         val current = _card.value ?: return
         viewModelScope.launch {
-            audioRepository.playPronunciation(
-                wordKey = current.wordKey,
-                accent = accent,
-                dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
-                soundRefs = current.soundRefs,
-                globalLibraryUri = globalLibraryUriFor(accent),
-            )
+            playTracked {
+                audioRepository.playPronunciation(
+                    wordKey = current.wordKey,
+                    accent = accent,
+                    dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
+                    soundRefs = current.soundRefs,
+                    globalLibraryUri = globalLibraryUriFor(accent),
+                )
+            }
         }
     }
 
@@ -229,9 +252,10 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         val ql = quickLearn ?: return
         val enable = !ql.enabled
         ql.setEnabled(enable)
+        backScreen.quickLearnEnabled = enable
         _state.value = _state.value.copy(quickLearnEnabled = enable)
         if (enable) {
-            scheduleQuickLearnAdvance(resetFeedback = true)
+            if (backScreenActive) restartBackScreenLoop() else scheduleQuickLearnAdvance(resetFeedback = true)
         } else {
             advanceJob?.cancel()
         }
@@ -332,22 +356,25 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         restartQuickLearnTicker()
     }
 
-    /** 摇一摇：等同左滑撤回，恢复策略由第 6 层策略决定（需求 八.7–8）。 */
+    /** 摇一摇：等同左滑撤回，恢复策略由第 6 层策略决定（需求 八.7–8；背屏模式沿用，需求 九.5）。 */
     fun onShake() {
         val ql = quickLearn ?: return
         val now = System.currentTimeMillis()
         val decision = ql.onShake(now)
+        backScreen.quickLearnEnabled = ql.enabled
         vibrate()
         viewModelScope.launch {
             val soundMs = playSwipeSound()
             controller.undoLast()
             afterOperation(soundMs)
+            // 背屏模式：回到上一张后重新朗读该卡（需求 九.7）。
+            if (backScreenActive) restartBackScreenLoop()
         }
         if (decision.closeQuickLearn) {
             _state.value = _state.value.copy(quickLearnEnabled = false)
         } else {
             val resumeAt = decision.pausedUntilMillis
-            if (resumeAt != null) {
+            if (resumeAt != null && !backScreenActive) {
                 viewModelScope.launch {
                     delay((resumeAt - now).coerceAtLeast(0L))
                     restartQuickLearnTicker()
@@ -389,10 +416,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------------ 退出
 
-    /** 返回键退出：立即写回队列与当前卡缓存（需求 六.8），释放播放器。 */
+    /** 返回键退出：立即写回队列与当前卡缓存（需求 六.8），释放播放器，结束背屏会话。 */
     fun onExit() {
         if (exited) return
         exited = true
+        backScreen.onStudySessionActive(false)
         advanceJob?.cancel()
         audioRepository.release()
         viewModelScope.launch {
@@ -406,6 +434,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         if (!exited) {
+            backScreen.onStudySessionActive(false)
             // 进程被杀等非返回键退出路径：同样保存缓存并释放播放器。
             runCatching { kotlinx.coroutines.runBlocking { persistCache() } }
         }
@@ -479,6 +508,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             displayWords = displayWords,
         )
         quickLearn = container.createQuickLearnController(settings)
+        backScreen.quickLearnEnabled = false
+
+        // 背屏学习模式（第 10 层，需求 九）：会话进行中才允许锁屏进入；由控制器状态驱动循环。
+        observeBackScreen()
+        backScreen.onStudySessionActive(true)
 
         _state.value = CardUiState(
             loading = false,
@@ -531,12 +565,20 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         mirrorSessionState()
         if (controller.state.goalJustCompleted) {
             quickLearn?.onGoalCompleted()
-            _state.value = _state.value.copy(
-                quickLearnEnabled = false,
-                showCompletionDialog = true,
-            )
-            sessionSnapshot?.let { sessionManager.markCelebrated(it) }
+            backScreen.quickLearnEnabled = false
+            if (backScreenActive) {
+                // 背屏模式：目标完成静默停止，不显示弹窗（需求 六.5、九.9）。
+                _state.value = _state.value.copy(quickLearnEnabled = false, showCompletionDialog = false)
+                sessionSnapshot?.let { sessionManager.markCelebrated(it) }
+            } else {
+                _state.value = _state.value.copy(
+                    quickLearnEnabled = false,
+                    showCompletionDialog = true,
+                )
+                sessionSnapshot?.let { sessionManager.markCelebrated(it) }
+            }
         }
+        if (backScreenActive) return
         if (quickLearn?.enabled == true && !controller.state.exhausted) {
             // 推进时机 = 动画 + 音效 + 自动发音时长中最大值 + 间隔（需求 八.5）。
             scheduleQuickLearnAdvance(
@@ -563,16 +605,19 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         _card.value = content
 
         val shownKey = card?.let { it.wordKey to it.reappearance }
-        if (settings.autoPronounceEnabled && content != null &&
+        // 背屏模式下的发音由背屏循环按“中英文各一次”自行调度，此处不再自动发音。
+        if (!backScreenActive && settings.autoPronounceEnabled && content != null &&
             shownKey != null && shownKey != lastShownCard
         ) {
-            lastAutoPronounceDurationMs = audioRepository.playPronunciation(
-                wordKey = content.wordKey,
-                accent = settings.accent,
-                dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
-                soundRefs = content.soundRefs,
-                globalLibraryUri = globalLibraryUriFor(settings.accent),
-            )
+            lastAutoPronounceDurationMs = playTracked {
+                audioRepository.playPronunciation(
+                    wordKey = content.wordKey,
+                    accent = settings.accent,
+                    dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
+                    soundRefs = content.soundRefs,
+                    globalLibraryUri = globalLibraryUriFor(settings.accent),
+                )
+            }
         }
         lastShownCard = shownKey
     }
@@ -621,6 +666,192 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             .distinct()
             .toList()
     }.getOrDefault(emptyList())
+
+    // ------------------------------------------------------------ 第 10 层 背屏学习
+
+    /** 观察背屏模式状态与音量键事件（需求 九.2–九.5）。 */
+    private fun observeBackScreen() {
+        viewModelScope.launch {
+            backScreen.active.collect { active ->
+                if (active) startBackScreen() else stopBackScreen()
+            }
+        }
+        viewModelScope.launch {
+            backScreen.volumeDownEvents.collect { onBackScreenVolumeDown() }
+        }
+    }
+
+    /**
+     * 进入背屏学习：接管快速学习调度（取消普通模式计时），启动背屏循环。
+     * 每张卡中英文各自动读一次；快速学习开启时等待间隔后自动推进；
+     * 关闭时完全静默、不推进（需求 九.6–九.7）。
+     */
+    private fun startBackScreen() {
+        if (quickLearn == null || backScreenJob?.isActive == true) return
+        backScreenActive = true
+        advanceJob?.cancel()
+        ttsSpeaker.stop()
+        backScreenWake.tryReceive()
+        backScreenJob = viewModelScope.launch { backScreenLoop() }
+    }
+
+    /** 退出背屏学习：停止朗读与循环，恢复普通模式调度（需求 九.3）。 */
+    private fun stopBackScreen() {
+        if (!backScreenActive) return
+        backScreenActive = false
+        backScreenJob?.cancel()
+        backScreenJob = null
+        ttsSpeaker.stop()
+        audioRepository.release()
+        backScreenWake.trySend(Unit)
+        viewModelScope.launch {
+            mirrorSessionState()
+            if (quickLearn?.enabled == true && !controller.state.exhausted) {
+                scheduleQuickLearnAdvance(resetFeedback = true)
+            }
+        }
+    }
+
+    /** 摇一摇/音量键后重新从当前卡开始朗读。 */
+    private fun restartBackScreenLoop() {
+        if (!backScreenActive) return
+        backScreenJob?.cancel()
+        ttsSpeaker.stop()
+        backScreenJob = viewModelScope.launch { backScreenLoop() }
+    }
+
+    /** 循环代数：重启循环后，旧循环的 finally 不得误触发退出。 */
+    private var backScreenGeneration = 0
+
+    private suspend fun backScreenLoop() {
+        val generation = ++backScreenGeneration
+        try {
+            while (backScreenActive) {
+                val sessionState = controller.state
+                val card = sessionState.currentCard ?: break
+                if (sessionState.goalJustCompleted) break
+
+                // 每张卡切换时中英文各读一次（需求 九.7）。
+                val content = loadCardContent(card)
+                _card.value = content
+                lastShownCard = card.wordKey to card.reappearance
+                mirrorSessionNumbers()
+                if (content != null) speakBackScreenCard(content)
+
+                val ql = quickLearn ?: break
+                if (!ql.enabled) {
+                    // 快速学习关闭：完全静默、不推进，等待音量键/摇一摇等事件（需求 九.6）。
+                    backScreenWake.receive()
+                    continue
+                }
+
+                // 摇一摇“暂停 x 秒后自动继续”：暂停窗口内不推进（需求 九.5）。
+                while (backScreenActive && ql.enabled && ql.isShakePaused(System.currentTimeMillis())) {
+                    delay(SHAKE_PAUSE_POLL_MS)
+                }
+                if (!backScreenActive) break
+
+                delay(settings.quickLearnIntervalMs.toLong())
+                if (!backScreenActive) break
+                if (!ql.enabled) continue
+
+                // 自动推进等同右滑认识（需求 八.2、八.8）。
+                val soundMs = playSwipeSound()
+                controller.performQuickLearn(System.currentTimeMillis())
+                afterOperation(soundMs)
+                if (!backScreenActive) break
+            }
+        } finally {
+            // 队列走完或目标达成：静默停止背屏模式（需求 九.9）。
+            // 仅当前（最新一代）循环负责退出，避免被重启取消的旧循环误退出。
+            if (backScreenActive && generation == backScreenGeneration) {
+                ttsSpeaker.stop()
+                backScreen.onUnlocked()
+            }
+        }
+    }
+
+    /** 按设置的顺序朗读当前卡：英文用 MDD（优先级同普通模式），中文用系统 TTS 读第一个中文翻译。 */
+    private suspend fun speakBackScreenCard(content: CardContent) {
+        val english: suspend () -> Unit = {
+            val durationMs = playTracked {
+                audioRepository.playPronunciation(
+                    wordKey = content.wordKey,
+                    accent = settings.accent,
+                    dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
+                    soundRefs = content.soundRefs,
+                    globalLibraryUri = globalLibraryUriFor(settings.accent),
+                )
+            }
+            // 无英文音频时静音（durationMs = 0）。
+            if (durationMs > 0L) delay(durationMs)
+        }
+        val chinese: suspend () -> Unit = {
+            val text = firstChineseTranslation(content)
+            // 无可用中文 TTS 或语音包时静音，不提示（需求 九.7）。
+            if (text != null) ttsSpeaker.speak(text)
+        }
+        if (settings.backscreenSpeechOrder == BackscreenSpeechOrder.ENGLISH_FIRST) {
+            english()
+            chinese()
+        } else {
+            chinese()
+            english()
+        }
+    }
+
+    /** 第一个中文翻译：去掉 HTML 标签与词性标记后的首条非空释义。 */
+    private fun firstChineseTranslation(content: CardContent): String? =
+        content.definitions.asSequence()
+            .map { definition -> HTML_TAG_REGEX.replace(definition, "").trim() }
+            .firstOrNull { it.isNotEmpty() }
+
+    /** 音量下键：仅当快速学习开启时标记“不认识”（规则同普通模式），然后朗读新卡（需求 九.5）。 */
+    private fun onBackScreenVolumeDown() {
+        val ql = quickLearn ?: return
+        if (!backScreenActive || !ql.enabled) return
+        viewModelScope.launch {
+            vibrate()
+            controller.perform(StudyAction.UNKNOWN, System.currentTimeMillis())
+            afterOperation(0L)
+            if (backScreenActive) restartBackScreenLoop()
+        }
+    }
+
+    /** 只刷新 a/b、可撤回与完成状态，不触发自动发音。 */
+    private fun mirrorSessionNumbers() {
+        val sessionState = controller.state
+        _state.value = _state.value.copy(
+            a = sessionState.completedCount,
+            b = sessionState.plannedTotal,
+            canUndo = sessionState.canUndo,
+            exhausted = sessionState.exhausted,
+        )
+    }
+
+    /** 发音图标“播放中”状态的收尾计时（不阻塞调用方；需求 14.8）。 */
+    private var pronouncingJob: Job? = null
+
+    /** 播放发音：返回时长，并在播放期间维持“发音中”状态（图标填充显示声波）。 */
+    private suspend fun playTracked(block: suspend () -> Long): Long {
+        _pronouncing.value = true
+        pronouncingJob?.cancel()
+        val durationMs = try {
+            block()
+        } catch (error: Throwable) {
+            _pronouncing.value = false
+            throw error
+        }
+        if (durationMs <= 0L) {
+            _pronouncing.value = false
+        } else {
+            pronouncingJob = viewModelScope.launch {
+                delay(durationMs + 50L)
+                _pronouncing.value = false
+            }
+        }
+        return durationMs
+    }
 
     // ------------------------------------------------------------ 第 9 层反馈
 
@@ -701,7 +932,13 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         /** 右滑/切换动画时长，作为快速学习推进计时的反馈时长。 */
         const val QUICK_LEARN_FEEDBACK_MS = 380L
 
+        /** 背屏模式摇一摇暂停窗口的轮询间隔。 */
+        const val SHAKE_PAUSE_POLL_MS = 200L
+
         /** 词条 HTML 中 sound:// 引用的匹配（发音优先命中，需求 十.2）。 */
         val SOUND_REF_REGEX = Regex("""sound://([^"'<>\s]+)""")
+
+        /** 释义中的 HTML 标签（背屏 TTS 朗读前去除）。 */
+        val HTML_TAG_REGEX = Regex("<[^>]+>")
     }
 }

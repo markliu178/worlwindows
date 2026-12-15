@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import worlwindow.app.audio.AudioRepository
+import worlwindow.app.audio.SystemTtsSpeaker
+import worlwindow.app.backup.BackupManager
 import worlwindow.app.data.local.AppDatabase
 import worlwindow.app.data.repository.DictionaryRepository
 import worlwindow.app.data.repository.ProgressRepository
@@ -34,6 +36,7 @@ import worlwindow.app.parser.MdxParser
 import worlwindow.app.parser.mdd.CompositeMddResourceProvider
 import worlwindow.app.parser.mdd.MddResourceProviderImpl
 import worlwindow.app.parser.mdx.MdxParserImpl
+import worlwindow.app.ui.screens.backscreen.BackScreenController
 
 /**
  * 依赖装配容器（跨层契约 5.2）。
@@ -61,7 +64,7 @@ class AppContainer(context: Context) {
     val dictionaryFolderScanner: DictionaryFolderScanner = DictionaryFolderScanner(appContext)
 
     val progressRepository: ProgressRepository =
-        ProgressRepository(database.progressDao())
+        ProgressRepository(database.progressDao(), database)
 
     val sessionRepository: SessionRepository =
         SessionRepository(database.dailySessionDao())
@@ -102,6 +105,16 @@ class AppContainer(context: Context) {
      */
     val studySessionController: StudySessionController =
         StudySessionController(progressRepository, sessionRepository, sessionRepository)
+
+    /** 系统中文 TTS（第 10 层）：仅背屏学习模式读取第一个中文翻译；普通模式绝不调用。 */
+    val systemTtsSpeaker: SystemTtsSpeaker = SystemTtsSpeaker(appContext)
+
+    /** 背屏学习模式控制器（第 10 层，需求 九）：锁屏进入/解锁退出、前台服务、音量键转发。 */
+    val backScreenController: BackScreenController = BackScreenController(appContext)
+
+    /** 备份与合并导入（第 11 层，需求 十三）：HTML 内嵌 JSON，导入合并不覆盖。 */
+    val backupManager: BackupManager =
+        BackupManager(progressRepository, sessionRepository, dictionaryRepository)
 
     /**
      * 快速学习控制器工厂（第 6 层）：按当前设置创建计时/暂停/恢复状态机。

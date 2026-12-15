@@ -139,6 +139,25 @@ class SettingsRepository(
             .joinToString(",") { it.name },
     )
 
+    // ---------------------------------------------------------------- 外观（第 12 层）
+
+    /** 软件底色（ARGB）；传 null 恢复默认配色。 */
+    suspend fun setAppearanceBaseColor(argb: Int?) =
+        putOrDelete(SettingsKeys.APPEARANCE_BASE_COLOR, argb?.toString())
+
+    /** 图片背景（SAF 持久化 URI）；传 null 清除。 */
+    suspend fun setAppearanceBackgroundImageUri(uri: String?) =
+        putOrDelete(SettingsKeys.APPEARANCE_BACKGROUND_IMAGE_URI, uri?.takeIf { it.isNotBlank() })
+
+    /** 图片背景可读性遮罩强度（0–90）。 */
+    suspend fun setAppearanceMaskOpacity(percent: Int) = put(
+        SettingsKeys.APPEARANCE_MASK_OPACITY,
+        percent.coerceIn(
+            worlwindow.app.data.settings.AppearanceSettings.MIN_MASK_OPACITY_PERCENT,
+            worlwindow.app.data.settings.AppearanceSettings.MAX_MASK_OPACITY_PERCENT,
+        ).toString(),
+    )
+
     // ------------------------------------------------------------ 全局发音库
 
     suspend fun setGlobalBritishAudioLibraryUri(uri: String?) =
@@ -296,6 +315,18 @@ class SettingsRepository(
                     ?.mapNotNull { QuickButton.fromStorage(it.trim()) }
                     ?: emptyList(),
                 AppSettings.DEFAULT_LANDSCAPE_BUTTON_ORDER,
+            ),
+            appearance = worlwindow.app.data.settings.AppearanceSettings(
+                baseColorArgb = values[SettingsKeys.APPEARANCE_BASE_COLOR]?.toIntOrNull(),
+                backgroundImageUri = values[SettingsKeys.APPEARANCE_BACKGROUND_IMAGE_URI]
+                    ?.takeIf { it.isNotBlank() },
+                maskOpacityPercent = values.int(
+                    SettingsKeys.APPEARANCE_MASK_OPACITY,
+                    worlwindow.app.data.settings.AppearanceSettings.DEFAULT_MASK_OPACITY_PERCENT,
+                ).coerceIn(
+                    worlwindow.app.data.settings.AppearanceSettings.MIN_MASK_OPACITY_PERCENT,
+                    worlwindow.app.data.settings.AppearanceSettings.MAX_MASK_OPACITY_PERCENT,
+                ),
             ),
             globalBritishAudioLibraryUri = values[SettingsKeys.GLOBAL_BRITISH_AUDIO_URI]
                 ?.takeIf { it.isNotBlank() },

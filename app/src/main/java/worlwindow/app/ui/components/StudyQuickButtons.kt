@@ -71,6 +71,8 @@ fun StudyQuickButtons(
     modifier: Modifier = Modifier,
     orientation: QuickButtonOrientation = QuickButtonOrientation.HORIZONTAL,
     enabled: Boolean = true,
+    /** 是否正在播放发音（发音按钮图标填充，需求 14.8）。 */
+    pronouncing: Boolean = false,
 ) {
     val items = remember { order.toMutableStateList() }
     // 外部顺序变化（如设置恢复）时同步本地列表。
@@ -83,6 +85,8 @@ fun StudyQuickButtons(
     var draggingIndex by remember { mutableIntStateOf(-1) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var tooltipIndex by remember { mutableIntStateOf(-1) }
+    // “不认识”按下时填充警示色（需求 14.8、14.10：形状统一，仅颜色警示）。
+    var pressedButton by remember { mutableStateOf<QuickButton?>(null) }
 
     // 名称提示自动消失。
     LaunchedEffect(tooltipIndex) {
@@ -177,19 +181,30 @@ fun StudyQuickButtons(
                     }
                     .pointerInput(button, enabled) {
                         detectTapGestures(
+                            onPress = {
+                                pressedButton = button
+                                tryAwaitRelease()
+                                pressedButton = null
+                            },
                             onTap = { if (!isDragging && enabled) onClick(button) },
                             onLongPress = { tooltipIndex = index },
                         )
                     },
                 contentAlignment = Alignment.Center,
             ) {
+                val unknownPressed = button == QuickButton.UNKNOWN && pressedButton == QuickButton.UNKNOWN
                 Icon(
-                    imageVector = quickButtonIcon(button),
+                    imageVector = if (unknownPressed) AppIcons.UnknownFilled else {
+                        quickButtonIcon(button, quickLearnEnabled, pronouncing)
+                    },
                     contentDescription = stringResource(quickButtonLabel(button)),
                     tint = when {
                         button == QuickButton.QUICK_LEARN && quickLearnEnabled ->
                             MaterialTheme.colorScheme.primary
                         button == QuickButton.UNKNOWN -> MaterialTheme.colorScheme.error
+                        // 快速学习关闭：低强调（需求 14.8）。
+                        button == QuickButton.QUICK_LEARN ->
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     modifier = Modifier.size(28.dp),
@@ -229,12 +244,15 @@ fun StudyQuickButtons(
 }
 
 @Composable
-private fun quickButtonIcon(button: QuickButton): ImageVector = when (button) {
-    QuickButton.EXCHANGE -> QuickButtonIcons.Exchange
-    QuickButton.PRONOUNCE -> QuickButtonIcons.Pronounce
-    QuickButton.QUICK_LEARN -> QuickButtonIcons.QuickLearn
-    QuickButton.UNKNOWN -> QuickButtonIcons.Unknown
-}
+private fun quickButtonIcon(button: QuickButton, quickLearnEnabled: Boolean, pronouncing: Boolean): ImageVector =
+    when (button) {
+        QuickButton.EXCHANGE -> AppIcons.Exchange
+        // 发音：播放中填充并显示声波（需求 14.8）。
+        QuickButton.PRONOUNCE -> if (pronouncing) AppIcons.PronouncePlaying else AppIcons.Pronounce
+        // 快速学习开：闪电 + 向右播放三角，开启时填充；关：闪电 + 暂停双竖线，线性低强调。
+        QuickButton.QUICK_LEARN -> if (quickLearnEnabled) AppIcons.QuickLearnOn else AppIcons.QuickLearnOff
+        QuickButton.UNKNOWN -> AppIcons.Unknown
+    }
 
 @StringRes
 private fun quickButtonLabel(button: QuickButton): Int = when (button) {
