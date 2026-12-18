@@ -32,11 +32,25 @@ class MdxEntryContentLoader(
         }
         return entries.mapIndexed { index, entry ->
             val article = articles.getOrNull(index) ?: return@mapIndexed entry
-            entry.withParsedArticle(article)
+            try {
+                entry.withParsedArticle(article)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                // 单条异常 HTML 不影响其余词条，本行保持未解析（下次再试）。
+                entry
+            }
         }
     }
 
     private fun EntryEntity.withParsedArticle(article: String): EntryEntity {
+        // MDict 重定向词条：正文形如 `@@@LINK=目标词`，本身没有释义。
+        // 记录目标词（查词时由数据层跳到真正词条），不再做无意义的释义提取。
+        val redirect = REDIRECT_TARGET.find(article)?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (redirect != null) {
+            return copy(redirectTarget = redirect, contentParsed = true)
+        }
         val parsed = MdxArticleParser.parse(
             word = word,
             rawHtml = article,
@@ -51,6 +65,20 @@ class MdxEntryContentLoader(
             partOfSpeech = parsed.partOfSpeech,
             soundRefsJson = JSONArray(MdxArticleParser.soundRefs(article)).toString(),
             contentParsed = true,
+            redirectTarget = null,
+        )
+    }
+
+    private companion object {
+        /**
+         * MDict 重定向标记：`@@@LINK=目标词`。
+         *
+         * 要求标记位于正文开头（允许前面只有 HTML 标签与空白），避免把正常释义中
+         * 偶然出现的 `@@@LINK=` 文本误判为重定向；目标词取到行尾或标签前。
+         */
+        val REDIRECT_TARGET = Regex(
+            "^\\s*(?:<[^>]+>\\s*)*@@@LINK\\s*=\\s*([^<\\r\\n]+)",
+            RegexOption.IGNORE_CASE,
         )
     }
 }

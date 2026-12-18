@@ -37,6 +37,20 @@ interface DictionaryDao {
     @Query("DELETE FROM dictionaries WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    /** 详情页资源文件夹：只更新该列，避免覆盖并发修改的解析状态等字段。 */
+    @Query(
+        "UPDATE dictionaries SET resourceFolderUri = :folderUri, updatedAt = :updatedAt " +
+            "WHERE id = :id",
+    )
+    suspend fun updateResourceFolderUri(id: String, folderUri: String, updatedAt: Long)
+
+    /** 仅补齐空值：旧版本导入的词典在启动时回填文件夹。 */
+    @Query(
+        "UPDATE dictionaries SET resourceFolderUri = :folderUri, updatedAt = :updatedAt " +
+            "WHERE id = :id AND resourceFolderUri = ''",
+    )
+    suspend fun fillResourceFolderUriIfBlank(id: String, folderUri: String, updatedAt: Long)
+
     @Query("UPDATE dictionaries SET priority = :priority, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updatePriority(id: String, priority: Int, updatedAt: Long)
 }

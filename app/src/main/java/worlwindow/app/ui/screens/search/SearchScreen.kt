@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,14 @@ fun SearchScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val groups = state.groups
 
+    // 确认键搜索：直接打开首条命中（最高优先级词典的第一条），无需在结果列表里选词典。
+    // 先消费再导航，从详情返回后不会再次自动打开。
+    LaunchedEffect(state.pendingOpen) {
+        val request = state.pendingOpen ?: return@LaunchedEffect
+        viewModel.consumeOpenRequest()
+        onOpenWord(request.dictionaryId, request.word)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -84,7 +93,11 @@ fun SearchScreen(
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text(stringResource(R.string.search_hint)) },
             leadingIcon = {
-                IconButton(onClick = { viewModel.submit() }) {
+                IconButton(onClick = {
+                    viewModel.submit()
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                }) {
                     Icon(AppIcons.Search, contentDescription = null)
                 }
             },
@@ -118,7 +131,7 @@ fun SearchScreen(
                 state.searching -> LoadingIndicator()
                 groups == null -> SearchHistory(
                     history = history,
-                    onSelect = viewModel::submit,
+                    onSelect = { word -> viewModel.submit(word) },
                     onRemove = viewModel::removeHistory,
                     onClear = viewModel::clearHistory,
                 )

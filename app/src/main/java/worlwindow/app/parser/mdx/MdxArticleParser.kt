@@ -27,19 +27,36 @@ internal object MdxArticleParser {
             .joinToString(" / ")
             .ifBlank { null }
 
-        val structuredDefinitions = extractByClass(rawHtml, DEFINITION_CLASS)
+        // 释义只取“单词释义”：先整体移除例句区块（含其中的中文翻译），再做结构化
+        // 提取行级回退。OALD 等词典把例句 ul.examples 嵌在释义容器内，若不先移除，
+        // 外层释义提取会把例句翻译混进卡片释义。
+        val definitionSource = stripExampleSections(
+            NON_CONTENT.replace(HTML_COMMENT.replace(rawHtml, ""), ""),
+        )
+        val definitionLines = htmlToText(definitionSource).lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val structuredDefinitions = extractByClass(definitionSource, DEFINITION_CLASS)
             .filterNot { it in examples || POS_LINE.matches(it) }
             .distinct()
-        val definitions = DefinitionFilter.chineseOnly(
-            structuredDefinitions.ifEmpty {
-                lines.filter { line ->
-                    !line.equals(word, ignoreCase = true) &&
-                        line !in examples &&
-                        !POS_LINE.matches(line) &&
-                        !isPhoneticOnly(line)
-                }
-            }
-        )
+        val fallbackDefinitions = definitionLines.filter { line ->
+            !line.equals(word, ignoreCase = true) &&
+                line !in examples &&
+                !POS_LINE.matches(line) &&
+                !isPhoneticOnly(line)
+        }
+        // 优先使用结构化的单词释义（例句区块已移除）；结构化结果没有中文时，
+        // 回退到行级提取中的中文行（OALD 一类词典的中文在 chn/span.x 内）。
+        val definitions = when {
+            structuredDefinitions.any(DefinitionFilter::containsChinese) ->
+                DefinitionFilter.chineseOnly(structuredDefinitions)
+
+            fallbackDefinitions.any(DefinitionFilter::containsChinese) ->
+                DefinitionFilter.chineseOnly(fallbackDefinitions)
+
+            else -> structuredDefinitions.ifEmpty { fallbackDefinitions }
+        }.filterNot { it in examples }
 
         return MdxEntry(
             word = word,
@@ -83,6 +100,62 @@ internal object MdxArticleParser {
             ((UK_LABEL.containsMatchIn(line) || US_LABEL.containsMatchIn(line)) &&
                 line.any { it == '[' || it == '/' })
 
+    /**
+     * 移除例句区块（class 含 example/examples/sentence/ex 的 ul/ol/dl/div/span/p/li）。
+     * 按同名标签配对删除整个元素，兼容例句列表内部嵌套标签。
+     */
+    private fun stripExampleSections(html: String): String {
+        val deletions = ArrayList<IntRange>()
+        var searchFrom = 0
+        while (searchFrom < html.length) {
+            val opening = OPENING_ELEMENT.find(html, searchFrom) ?: break
+            val tag = opening.groupValues[1].lowercase()
+            val classValue = CLASS_ATTR.find(opening.value)?.groupValues?.get(2)
+            if (classValue == null || !EXAMPLE_CLASS.containsMatchIn(classValue)) {
+                searchFrom = opening.range.last + 1
+                continue
+            }
+            val end = findElementEnd(html, opening.range.last + 1, tag)
+            if (end == null) {
+                searchFrom = opening.range.last + 1
+                continue
+            }
+            deletions += opening.range.first until end
+            searchFrom = end
+        }
+        if (deletions.isEmpty()) return html
+        val builder = StringBuilder(html.length)
+        var cursor = 0
+        deletions.forEach { range ->
+            if (range.first > cursor) builder.append(html, cursor, range.first)
+            cursor = cursor.coerceAtLeast(range.last + 1)
+        }
+        if (cursor < html.length) builder.append(html, cursor, html.length)
+        return builder.toString()
+    }
+
+    /** 从 [from] 开始按同名标签配对，返回元素结束位置（含闭合标签）；找不到返回 null。 */
+    private fun findElementEnd(html: String, from: Int, tag: String): Int? {
+        val pattern = tagPattern(tag)
+        var depth = 1
+        var index = from
+        while (index < html.length) {
+            val next = pattern.find(html, index) ?: return null
+            if (next.groupValues[1].isEmpty()) depth++ else depth--
+            if (depth == 0) return next.range.last + 1
+            index = next.range.last + 1
+        }
+        return null
+    }
+
+    private fun tagPattern(tag: String): Regex =
+        TAG_PATTERNS.getOrPut(tag) {
+            Regex(
+                "<(/?)${Regex.escape(tag)}\\b[^>]*>",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            )
+        }
+
     private fun extractByClass(html: String, classPattern: Regex): List<String> {
         return CLASS_CONTAINER.findAll(html)
             .filter { classPattern.containsMatchIn(it.groupValues[3]) }
@@ -117,13 +190,22 @@ internal object MdxArticleParser {
 
     private val HTML_COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
     private val CLASS_CONTAINER = Regex(
-        "<(span|div|li|p)\\b[^>]*\\bclass\\s*=\\s*([\"'])([^\"']*)\\2[^>]*>(.*?)</\\1\\s*>",
+        "<(span|div|li|p|ul|ol)\\b[^>]*\\bclass\\s*=\\s*([\"'])([^\"']*)\\2[^>]*>(.*?)</\\1\\s*>",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
     private val NON_CONTENT = Regex(
         "<(script|style)\\b[^>]*>.*?</\\1\\s*>",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
+    private val OPENING_ELEMENT = Regex(
+        "<(ul|ol|dl|div|span|p|li)\\b[^>]*>",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CLASS_ATTR = Regex(
+        "\\bclass\\s*=\\s*([\"'])([^\"']*)\\1",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TAG_PATTERNS = java.util.concurrent.ConcurrentHashMap<String, Regex>()
     private val BLOCK_BREAK = Regex(
         "(?i)<(?:br\\b[^>]*|/?(?:div|p|li|tr|h[1-6]|section|article)\\b[^>]*)>"
     )

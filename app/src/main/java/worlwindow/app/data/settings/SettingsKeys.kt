@@ -19,6 +19,9 @@ object SettingsKeys {
     const val FILTER_MIN_FAMILIARITY = "filter.min_familiarity"
     const val FILTER_MAX_FAMILIARITY = "filter.max_familiarity"
     const val FILTER_EXCLUDED_PREFIXES = "filter.excluded_prefixes"
+    /** 只保留纯英文单词（替代已删除的“剔除符号”功能）。 */
+    const val FILTER_PURE_ENGLISH_ONLY = "filter.pure_english_only"
+    const val FILTER_EXCLUDED_SUFFIXES = "filter.excluded_suffixes"
 
     // 快速学习（需求 五.6）
     const val QUICK_LEARN_INTERVAL_MS = "quick_learn.interval_ms"
@@ -50,6 +53,8 @@ object SettingsKeys {
     const val APPEARANCE_BASE_COLOR = "appearance.base_color_argb"
     const val APPEARANCE_BACKGROUND_IMAGE_URI = "appearance.background_image_uri"
     const val APPEARANCE_MASK_OPACITY = "appearance.mask_opacity_percent"
+    /** 学习卡片单词字母间隔（em）。 */
+    const val WORD_LETTER_SPACING_EM = "appearance.word_letter_spacing_em"
 
     // 全局发音库（需求 十.5）
     const val GLOBAL_BRITISH_AUDIO_URI = "audio.library.british"

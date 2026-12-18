@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -50,6 +52,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,11 +99,16 @@ fun CardScreen(
         }
     }
 
-    // 下滑手势 → 进入当前词典详情（竖屏；从卡片进入：详情页左右滑仍生效）。
+    // 下滑手势 → 进入当前词典详情（竖屏），与查词 Tab 共用同一详情页。
     LaunchedEffect(Unit) {
         viewModel.openDetail.collect { request ->
-            onOpenDetail(request.word, request.dictionaryId, DetailOrigin.FROM_STUDY)
+            onOpenDetail(request.word, request.dictionaryId, DetailOrigin.NONE)
         }
+    }
+
+    // 离开卡片页（进入详情/退出）时清掉未消费的下滑事件，返回后不会再次自动跳转。
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.drainDetailEvents() }
     }
 
     // 返回键退出学习：立即缓存队列与当前卡（需求 六.8）。
@@ -170,6 +178,16 @@ private fun CardScreenPortrait(
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<SearchResultGroup>>(emptyList()) }
 
+    /** 打开一条搜索结果（点击或键盘确认）：关闭搜索层并进入详情。 */
+    fun openResult(group: SearchResultGroup) {
+        val entry = group.entries.firstOrNull() ?: return
+        searchActive = false
+        searchQuery = ""
+        searchResults = emptyList()
+        viewModel.onSearchInactive()
+        onOpenDetail(entry.word, group.dictionaryId, DetailOrigin.NONE)
+    }
+
     // 搜索期间返回键关闭搜索层并恢复 a/b（需求 七.1）。
     BackHandler(searchActive) {
         searchActive = false
@@ -202,6 +220,7 @@ private fun CardScreenPortrait(
                 searchResults = emptyList()
                 viewModel.onSearchInactive()
             },
+            onSearch = { searchResults.firstOrNull()?.let { openResult(it) } },
         )
 
         Box(
@@ -245,6 +264,7 @@ private fun CardScreenPortrait(
                                 contentOrder = ui.contentOrder,
                                 onPronounceUk = { viewModel.onPhoneticPronounce(Accent.BRITISH) },
                                 onPronounceUs = { viewModel.onPhoneticPronounce(Accent.AMERICAN) },
+                                letterSpacingEm = ui.wordLetterSpacingEm,
                             )
                         }
                     }
@@ -256,14 +276,7 @@ private fun CardScreenPortrait(
                 CardSearchOverlay(
                     query = searchQuery,
                     results = searchResults,
-                    onResultClick = { group ->
-                        val entry = group.entries.firstOrNull() ?: return@CardSearchOverlay
-                        searchActive = false
-                        searchQuery = ""
-                        searchResults = emptyList()
-                        viewModel.onSearchInactive()
-                        onOpenDetail(entry.word, group.dictionaryId, DetailOrigin.NONE)
-                    },
+                    onResultClick = { openResult(it) },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -296,6 +309,7 @@ private fun CardTopSearchBar(
     onQueryChange: (String) -> Unit,
     onActivateSearch: () -> Unit,
     onCloseSearch: () -> Unit,
+    onSearch: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     Surface(
@@ -352,6 +366,13 @@ private fun CardTopSearchBar(
                         )
                     }
                 },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        focusManager.clearFocus()
+                        onSearch()
+                    },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

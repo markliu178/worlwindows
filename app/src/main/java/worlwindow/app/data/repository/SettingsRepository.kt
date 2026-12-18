@@ -56,6 +56,12 @@ class SettingsRepository(
         put(SettingsKeys.FILTER_MIN_FAMILIARITY, normalized.minFamiliarity.toString())
         put(SettingsKeys.FILTER_MAX_FAMILIARITY, normalized.maxFamiliarity.toString())
         put(SettingsKeys.FILTER_EXCLUDED_PREFIXES, normalized.excludedPrefixes)
+        put(SettingsKeys.FILTER_PURE_ENGLISH_ONLY, normalized.pureEnglishOnly.toString())
+        // 每个后缀一行存储（空行被忽略）。
+        put(
+            SettingsKeys.FILTER_EXCLUDED_SUFFIXES,
+            normalized.excludedSuffixes.joinToString("\n"),
+        )
     }
 
     // ------------------------------------------------------------ 快速学习
@@ -158,6 +164,15 @@ class SettingsRepository(
         ).toString(),
     )
 
+    /** 学习卡片单词字母间隔（em）。 */
+    suspend fun setWordLetterSpacingEm(em: Float) = put(
+        SettingsKeys.WORD_LETTER_SPACING_EM,
+        em.coerceIn(
+            AppSettings.MIN_WORD_LETTER_SPACING_EM,
+            AppSettings.MAX_WORD_LETTER_SPACING_EM,
+        ).toString(),
+    )
+
     // ------------------------------------------------------------ 全局发音库
 
     suspend fun setGlobalBritishAudioLibraryUri(uri: String?) =
@@ -206,12 +221,18 @@ class SettingsRepository(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(",")
+        // 后缀去空白、去重；不允许换行（存储时以换行分隔）。
+        val suffixes = filter.excludedSuffixes
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.contains('\n') && !it.contains('\r') }
+            .distinct()
         return filter.copy(
             minLength = minLength,
             maxLength = maxLength,
             minFamiliarity = minFamiliarity,
             maxFamiliarity = maxFamiliarity,
             excludedPrefixes = prefixes,
+            excludedSuffixes = suffixes,
         )
     }
 
@@ -236,6 +257,15 @@ class SettingsRepository(
             ),
             excludedPrefixes = values[SettingsKeys.FILTER_EXCLUDED_PREFIXES]
                 ?: defaultFilter.excludedPrefixes,
+            pureEnglishOnly = values.boolean(
+                SettingsKeys.FILTER_PURE_ENGLISH_ONLY,
+                defaultFilter.pureEnglishOnly,
+            ),
+            excludedSuffixes = values[SettingsKeys.FILTER_EXCLUDED_SUFFIXES]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && it != "\r" }
+                ?: defaultFilter.excludedSuffixes,
         )
 
         return AppSettings(
@@ -337,6 +367,13 @@ class SettingsRepository(
                 ?: defaults.backscreenSpeechOrder,
             dictionaryFolderUri = values[SettingsKeys.DICTIONARY_FOLDER_URI]
                 ?.takeIf { it.isNotBlank() },
+            wordLetterSpacingEm = values.float(
+                SettingsKeys.WORD_LETTER_SPACING_EM,
+                defaults.wordLetterSpacingEm,
+            ).coerceIn(
+                AppSettings.MIN_WORD_LETTER_SPACING_EM,
+                AppSettings.MAX_WORD_LETTER_SPACING_EM,
+            ),
         )
     }
 }

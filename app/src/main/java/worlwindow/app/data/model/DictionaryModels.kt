@@ -23,6 +23,8 @@ data class DictionarySummary(
     val priority: Int,
     val status: ParseStatus,
     val entryCount: Long,
+    /** 词典所在文件夹，用于读取封面图片等资源文件。 */
+    val resourceFolderUri: String = "",
 )
 
 fun DictionaryEntity.toSummary(): DictionarySummary = DictionarySummary(
@@ -31,4 +33,5 @@ fun DictionaryEntity.toSummary(): DictionarySummary = DictionarySummary(
     priority = priority,
     status = ParseStatus.fromStorage(parseStatus),
     entryCount = entryCount,
+    resourceFolderUri = resourceFolderUri,
 )

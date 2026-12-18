@@ -53,6 +53,9 @@ import worlwindow.app.ui.common.rememberMultipleDocumentsPicker
 import worlwindow.app.ui.common.rememberStoragePermissionRequest
 import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.ui.components.AppearanceSettingsPanel
+import worlwindow.app.ui.components.BookStat
+import worlwindow.app.ui.components.DictionaryBookHeader
+import worlwindow.app.ui.screens.logs.LogViewerDialog
 
 /**
  * 词典 Tab（需求 三 词典 Tab 1–7）：文件夹式导入、状态、排序、删除和词条列举；
@@ -74,7 +77,12 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     var pendingMdx by remember { mutableStateOf<Uri?>(null) }
     var showSingleFileImport by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    if (showLogs) {
+        LogViewerDialog(onDismiss = { showLogs = false })
+    }
 
     val folderPicker = rememberFolderPicker { treeUri ->
         if (treeUri != null) viewModel.setFolder(treeUri)
@@ -102,12 +110,13 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
         }
     }
 
-    // 全局发音库（需求 十.5）：分别指定英式/美式全局 MDD，SAF 持久化 URI。
-    val britishLibraryPicker = rememberDocumentPicker { uri ->
-        viewModel.setGlobalBritishLibrary(uri)
+    // 全局发音库（需求 十.5）：选择词典文件夹，自动读取其中全部 MDD；
+    // 英式/美式按 MDD 文件名中的口音标记区分，同一文件夹可同时选择。
+    val britishLibraryPicker = rememberFolderPicker { uri ->
+        if (uri != null) viewModel.setGlobalBritishLibrary(uri)
     }
-    val americanLibraryPicker = rememberDocumentPicker { uri ->
-        viewModel.setGlobalAmericanLibrary(uri)
+    val americanLibraryPicker = rememberFolderPicker { uri ->
+        if (uri != null) viewModel.setGlobalAmericanLibrary(uri)
     }
 
     // 备份导出（ACTION_CREATE_DOCUMENT）与导入（ACTION_OPEN_DOCUMENT，第 11 层）。
@@ -207,6 +216,15 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            item {
+                Text(
+                    text = "多 MDD 词典：与 MDX 同名的 base.mdd、base.1.mdd… 会按卷号自动合并，" +
+                        "详情页的图片、发音等资源依次在各分卷中查找；" +
+                        "不同名的 MDD 不会被当作该词典的分卷。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (folderUri != null) {
                 item {
                     TextButton(
@@ -266,8 +284,8 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        globalBritishUri?.let { "英式全局发音库：${audioLibraryName(it)}" }
-                            ?: "选择英式全局发音库 MDD",
+                        globalBritishUri?.let { "英式全局发音库文件夹：${audioLibraryName(it)}" }
+                            ?: "选择英式全局发音库文件夹（自动读取全部 MDD）",
                     )
                 }
             }
@@ -277,10 +295,19 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        globalAmericanUri?.let { "美式全局发音库：${audioLibraryName(it)}" }
-                            ?: "选择美式全局发音库 MDD",
+                        globalAmericanUri?.let { "美式全局发音库文件夹：${audioLibraryName(it)}" }
+                            ?: "选择美式全局发音库文件夹（自动读取全部 MDD）",
                     )
                 }
+            }
+            item {
+                Text(
+                    text = "全局发音库选择的是词典文件夹：软件自动读取其中所有 MDD。" +
+                        "文件名含 uk / br / bre / rp / gb 的归英式，含 us / ame / ga 的归美式，" +
+                        "无口音标记的 MDD 作为两种口音通用的回退库。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             if (globalBritishUri != null || globalAmericanUri != null) {
                 item {
@@ -292,6 +319,22 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("清除全局发音库") }
                 }
+            }
+
+            // ------------------------------------------- 诊断日志（排查故障用）
+            item {
+                SectionHeader(
+                    icon = AppIcons.Search,
+                    title = "诊断与日志",
+                    expanded = true,
+                    onToggle = null,
+                )
+            }
+            item {
+                TextButton(
+                    onClick = { showLogs = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("查看运行日志 / 上次崩溃记录") }
             }
 
             if (dictionaries.isEmpty()) {
@@ -380,22 +423,23 @@ private fun DictionaryCard(
     onBackup: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(dictionary.name, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "状态：${statusLabel(dictionary.status)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (dictionary.status == ParseStatus.FAILED) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-                Text("${dictionary.entryCount} 条", style = MaterialTheme.typography.bodyMedium)
-            }
+        Column(modifier = Modifier.padding(10.dp)) {
+            // 与学习 Tab 相同的书籍卡样式（参考图二），资源仅属于本词典。
+            DictionaryBookHeader(
+                title = dictionary.name,
+                coverText = dictionary.name,
+                day = null,
+                progress = when {
+                    dictionary.status == ParseStatus.READY -> 1f
+                    else -> (progress ?: 0) / 100f
+                },
+                stats = listOf(
+                    BookStat("词条", "${dictionary.entryCount}"),
+                    BookStat("状态", statusLabel(dictionary.status)),
+                ),
+                onChange = null,
+                resourceFolderUri = dictionary.resourceFolderUri,
+            )
             if (progress != null && dictionary.status == ParseStatus.PARSING) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
@@ -411,7 +455,7 @@ private fun DictionaryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
+                    .padding(top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -516,11 +560,9 @@ private fun folderDisplayName(treeUri: String): String =
     Uri.decode(treeUri)
         .removeSuffix("/")
         .substringAfterLast('/')
+        .substringAfterLast(':')
         .ifBlank { treeUri }
 
-/** 从 SAF 文件 URI 提取发音库文件显示名（第 9 层全局发音库入口）。 */
+/** 从 SAF 树/文件 URI 提取发音库文件夹显示名（全局发音库入口）。 */
 private fun audioLibraryName(uri: String): String =
-    Uri.decode(uri)
-        .removeSuffix("/")
-        .substringAfterLast('/')
-        .ifBlank { uri }
+    folderDisplayName(uri)

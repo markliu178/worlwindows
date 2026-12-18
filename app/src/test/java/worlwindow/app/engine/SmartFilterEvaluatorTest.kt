@@ -68,6 +68,34 @@ class SmartFilterEvaluatorTest {
     }
 
     @Test
+    fun `后缀剔除大小写不敏感`() {
+        val withSuffixes = filter.copy(excludedSuffixes = setOf("ing", "ED"))
+        assertFalse(SmartFilterEvaluator.matches("running", null, withSuffixes))
+        assertFalse(SmartFilterEvaluator.matches("played", null, withSuffixes))
+        assertTrue(SmartFilterEvaluator.matches("apple", null, withSuffixes))
+        // 未配置后缀时不限制
+        assertTrue(SmartFilterEvaluator.matches("running", null, filter))
+    }
+
+    @Test
+    fun `纯英文筛选保留常见词内符号`() {
+        val englishOnly = SmartFilter(
+            familiarityMin = 0,
+            familiarityMax = 13,
+            pureEnglishOnly = true,
+        )
+        assertTrue(SmartFilterEvaluator.matches("apple", null, englishOnly))
+        assertTrue(SmartFilterEvaluator.matches("ice cream", null, englishOnly))
+        assertTrue(SmartFilterEvaluator.matches("well-known", null, englishOnly))
+        assertTrue(SmartFilterEvaluator.matches("don't", null, englishOnly))
+        assertFalse(SmartFilterEvaluator.matches("a@b", null, englishOnly))
+        assertFalse(SmartFilterEvaluator.matches("苹果", null, englishOnly))
+        assertFalse(SmartFilterEvaluator.matches("abc3", null, englishOnly))
+        // 关闭时不限制
+        assertTrue(SmartFilterEvaluator.matches("a@b", null, filter))
+    }
+
+    @Test
     fun `多项条件 AND 叠加缺一不可`() {
         val word = "abc12" // 含数字且长度 5
         val onlyLength = filter.copy(excludeArabicDigits = false, excludedPrefixes = emptyList())

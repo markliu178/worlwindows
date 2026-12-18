@@ -2,7 +2,7 @@ package worlwindow.app.ui.screens.backscreen
 
 import android.content.Context
 import android.content.Intent
-import android.util.Log
+import worlwindow.app.util.AppLog
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,7 +93,7 @@ class BackScreenController(context: Context) {
             )
         } catch (error: Exception) {
             // 系统限制后台启动前台服务等场景：放弃进入，不影响普通模式。
-            Log.w(TAG, "无法启动背屏学习前台服务", error)
+            AppLog.w(TAG, "无法启动背屏学习前台服务", error)
             _active.value = false
         }
     }

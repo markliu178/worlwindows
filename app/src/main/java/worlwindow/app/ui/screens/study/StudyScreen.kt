@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,7 +63,11 @@ import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.data.settings.StudyOrder
 import worlwindow.app.ui.components.AppearanceSettingsPanel
 import worlwindow.app.ui.components.AppIcons
+import worlwindow.app.ui.components.BookStat
+import worlwindow.app.ui.components.DictionaryBookHeader
 import worlwindow.app.util.AppConstants
+import java.util.Locale
+import java.util.Locale.US
 
 /**
  * 学习前置页（需求 三 学习 Tab 1–8）。
@@ -76,6 +82,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showDictionaryPicker by remember { mutableStateOf(false) }
 
     // 回到学习 Tab（含首次进入与从卡片页返回）：结算检查 + 补充学习退出提示
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -97,6 +104,18 @@ fun StudyScreen(onStartStudy: () -> Unit) {
             snackbarHostState.showSnackbar(it)
             viewModel.consumeMessage()
         }
+    }
+
+    // 更换学习词典：已选词典后仍可随时切换（只改词典，不影响其他设置）。
+    if (showDictionaryPicker) {
+        DictionaryPickerDialog(
+            state = state,
+            onSelect = { id ->
+                viewModel.selectDictionary(id)
+                showDictionaryPicker = false
+            },
+            onDismiss = { showDictionaryPicker = false },
+        )
     }
 
     // 达成每日目标的固定文案弹窗（仅一次）
@@ -141,6 +160,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
             } else {
                 StudyBookCard(
                     state = state,
+                    onChangeDictionary = { showDictionaryPicker = true },
                     onStartGoal = viewModel::startGoalStudy,
                     onStartContentReview = viewModel::startContentReview,
                     onStartExtra = viewModel::startExtraStudy,
@@ -176,6 +196,33 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     checked = settings.smartFilter.excludeNumbers,
                     onChange = { enabled ->
                         viewModel.setSmartFilter(settings.smartFilter.copy(excludeNumbers = enabled))
+                    },
+                )
+                SwitchRow(
+                    label = "只保留纯英文单词",
+                    checked = settings.smartFilter.pureEnglishOnly,
+                    onChange = { enabled ->
+                        viewModel.setSmartFilter(settings.smartFilter.copy(pureEnglishOnly = enabled))
+                    },
+                )
+                Text(
+                    text = "开启后剔除含数字、中文或 @ = 等符号的词条；空格、连字符、撇号" +
+                        "（如 ice cream、well-known、don't）保留。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TokenExclusionRow(
+                    label = "剔除后缀（逗号分隔，大小写不敏感）",
+                    hint = "例如：ing, ed, ly",
+                    initial = settings.smartFilter.excludedSuffixes.joinToString(", "),
+                    onCommit = { text ->
+                        viewModel.setSmartFilter(
+                            settings.smartFilter.copy(
+                                excludedSuffixes = text.split(',')
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() },
+                            ),
+                        )
                     },
                 )
                 StepperRow(
@@ -216,7 +263,9 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                         viewModel.setSmartFilter(settings.smartFilter.copy(maxFamiliarity = value))
                     },
                 )
-                PrefixExclusionRow(
+                TokenExclusionRow(
+                    label = "剔除前缀（逗号分隔，大小写不敏感）",
+                    hint = "例如：a, un, re",
                     initial = settings.smartFilter.excludedPrefixes,
                     onCommit = { prefixes ->
                         viewModel.setSmartFilter(settings.smartFilter.copy(excludedPrefixes = prefixes))
@@ -339,7 +388,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     label = "摇一摇灵敏度",
                     initial = settings.shakeSensitivity,
                     valueRange = 0f..1f,
-                    display = { String.format("%.0f%%", it * 100) },
+                    display = { String.format(US, "%.0f%%", it * 100) },
                     onCommit = { viewModel.setShakeSensitivity(it) },
                 )
                 SegmentedRow(
@@ -382,6 +431,14 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     current = settings.contentOrder,
                     display = { order -> if (order == ContentOrder.TITLE_FIRST) "标题在上" else "主体在上" },
                     onSelect = viewModel::setContentOrder,
+                )
+                SliderRow(
+                    label = "单词字母间隔",
+                    initial = settings.wordLetterSpacingEm,
+                    valueRange = AppSettings.MIN_WORD_LETTER_SPACING_EM..
+                        AppSettings.MAX_WORD_LETTER_SPACING_EM,
+                    display = { String.format(US, "%.2f em", it) },
+                    onCommit = { viewModel.setWordLetterSpacingEm(it) },
                 )
                 // 底色、图片背景、遮罩强度与词典 Tab 的“外观设置”指向同一份设置（需求 三 词典 Tab 7）。
                 val imagePicker = worlwindow.app.ui.common.rememberDocumentPicker(
@@ -457,7 +514,7 @@ private fun DictionaryPicker(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
-                            selected = false,
+                            selected = dictionary.id == state.selectedDictionary?.id,
                             onClick = { onSelect(dictionary.id) },
                         )
                         Text(
@@ -471,66 +528,113 @@ private fun DictionaryPicker(
     }
 }
 
+/** 已选词典后“更换词典”弹窗（只切换词典 id，其他学习设置保持不变）。 */
+@Composable
+private fun DictionaryPickerDialog(
+    state: StudyUiState,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val readyDictionaries = state.dictionaries.filter {
+        it.status == worlwindow.app.data.model.ParseStatus.READY
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("更换学习词典") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (readyDictionaries.isEmpty()) {
+                    Text(
+                        text = "暂无可用词典，请先在词典 Tab 导入",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        text = "只能选择一本；切换后今日未完成的学习队列会按新词典重新生成。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    readyDictionaries.forEach { dictionary ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = dictionary.id == state.selectedDictionary?.id,
+                                onClick = { onSelect(dictionary.id) },
+                            )
+                            Text(
+                                text = dictionary.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
 /** 当前词典书籍卡与学习入口（需求 三.1、三.5–3.6）。 */
 @Composable
 private fun StudyBookCard(
     state: StudyUiState,
+    onChangeDictionary: () -> Unit,
     onStartGoal: () -> Unit,
     onStartContentReview: () -> Unit,
     onStartExtra: () -> Unit,
 ) {
     val dictionary = state.selectedDictionary ?: return
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Text(
-                text = dictionary.name,
-                style = MaterialTheme.typography.titleLarge,
-                textAlign = TextAlign.Center,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // 书籍卡样式（参考图二）：橙色书封 + 磨砂信息区 + 进度条 + 学习统计。
+        DictionaryBookHeader(
+            title = dictionary.name,
+            coverText = dictionary.name,
+            day = state.studyDay.takeIf { it > 0 },
+            progress = if (state.b > 0) state.a.toFloat() / state.b else 0f,
+            stats = listOf(
+                BookStat("学习中", "${state.a}"),
+                BookStat("已掌握", "${state.x}"),
+                BookStat("未学", "${(state.y - state.a).coerceAtLeast(0)} / ${state.y}"),
+            ),
+            onChange = onChangeDictionary,
+            resourceFolderUri = dictionary.resourceFolderUri,
+        )
+        Spacer(Modifier.height(12.dp))
+        if (!state.goalCompleted) {
+            Button(
+                onClick = onStartGoal,
                 modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(4.dp))
-            // x/y 显示在这张卡上（需求 三.5）
-            Text(
-                text = "x/y：${state.x} / ${state.y}",
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = "今日进度 a/b：${state.a} / ${state.b}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(16.dp))
-            if (!state.goalCompleted) {
-                Button(
-                    onClick = onStartGoal,
+                enabled = !state.goalWordsEmpty,
+            ) {
+                Text(text = if (state.goalWordsEmpty) "今日暂无可学单词" else "开始学习")
+            }
+        } else {
+            // 每日目标完成后的两个入口，“今日内容复习”在上（需求 三.6）
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onStartContentReview,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.goalWordsEmpty,
                 ) {
-                    Text(text = if (state.goalWordsEmpty) "今日暂无可学单词" else "学习")
+                    Icon(AppIcons.ReviewToday, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("今日内容复习")
                 }
-            } else {
-                // 每日目标完成后的两个入口，“今日内容复习”在上（需求 三.6）
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onStartContentReview,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(AppIcons.ReviewToday, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("今日内容复习")
-                    }
-                    OutlinedButton(
-                        onClick = onStartExtra,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(AppIcons.StudyMore, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("再学一些")
-                    }
+                OutlinedButton(
+                    onClick = onStartExtra,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(AppIcons.StudyMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("再学一些")
                 }
             }
         }
@@ -709,16 +813,18 @@ private fun SliderRow(
     }
 }
 
-/** 前缀剔除输入行：逗号分隔、大小写不敏感（需求 五.5）。 */
+/** 逗号分隔列表输入行（前缀/后缀剔除共用，大小写不敏感）。 */
 @Composable
-private fun PrefixExclusionRow(
+private fun TokenExclusionRow(
+    label: String,
+    hint: String,
     initial: String,
     onCommit: (String) -> Unit,
 ) {
     var text by remember(initial) { mutableStateOf(initial) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "剔除前缀（逗号分隔，大小写不敏感）",
+            text = label,
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedTextField(
@@ -726,7 +832,7 @@ private fun PrefixExclusionRow(
             onValueChange = { text = it },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            placeholder = { Text("例如：a, un, re") },
+            placeholder = { Text(hint) },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onCommit(text) }),
             trailingIcon = {

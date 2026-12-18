@@ -7,11 +7,13 @@ import android.media.MediaMetadataRetriever
 import android.media.SoundPool
 import android.net.Uri
 import androidx.annotation.RawRes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -44,7 +46,9 @@ class SoundEffectPlayer(context: Context) {
     private val mutex = Mutex()
     private var loaded: LoadedSound? = null
 
-    private data class LoadedSound(val key: String, val soundId: Int, val durationMs: Long)
+    /** 加载代数：取消后旧文件的完成回调不得干扰新的加载监听。 */
+    @Volatile
+    private var loadGeneration = 0
 
     /** 播放内置音效资源。 */
     suspend fun playRaw(@RawRes resId: Int): Long =
@@ -66,32 +70,6 @@ class SoundEffectPlayer(context: Context) {
     /** 同一音效只加载一次；加载或时长读取失败均按静音处理，不影响调用方流程。 */
     private suspend fun play(
         key: String,
-        startLoad: () -> Int,
-        readDuration: () -> Long,
-    ): Long = mutex.withLock {
-        try {
-            val current = loaded
-            val sound = if (current?.key == key) {
-                current
-            } else {
-                current?.let { runCatching { soundPool.unload(it.soundId) } }
-                val durationMs = withContext(Dispatchers.IO) { readDuration() }
-                val soundId = awaitLoaded(startLoad)
-                LoadedSound(key, soundId, durationMs).also { loaded = it }
-            }
-            soundPool.play(sound.soundId, 1f, 1f, 1, 0, 1f)
-            sound.durationMs
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            loaded = null
-            0L
-        }
-    }
-
-    /** 同一音效只加载一次；加载或时长读取失败均按静音处理，不影响调用方流程。 */
-    private suspend fun play(
-        key: String,
         openDescriptor: () -> AssetFileDescriptor?,
     ): Long = mutex.withLock {
         try {
@@ -100,17 +78,21 @@ class SoundEffectPlayer(context: Context) {
                 current
             } else {
                 current?.let { runCatching { soundPool.unload(it.soundId) } }
-                val (soundId, durationMs) = withContext(Dispatchers.IO) {
-                    openDescriptor()?.use { descriptor ->
-                        // SoundPool 在 native 层复制文件描述符，加载返回后即可关闭原描述符。
-                        awaitLoaded { soundPool.load(descriptor, 1) } to readDuration(descriptor)
-                    } ?: error("音效不可用")
+                loaded = null
+                val next = withContext(Dispatchers.IO) {
+                    val descriptor = openDescriptor() ?: error("音效不可用")
+                    descriptor.use { afd ->
+                        val soundId = awaitLoaded { soundPool.load(afd, 1) }
+                        val durationMs = readDuration(afd)
+                        LoadedSound(key, soundId, durationMs)
+                    }
                 }
-                LoadedSound(key, soundId, durationMs).also { loaded = it }
+                loaded = next
+                next
             }
             soundPool.play(sound.soundId, 1f, 1f, 1, 0, 1f)
             sound.durationMs
-        } catch (error: kotlinx.coroutines.CancellationException) {
+        } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             loaded = null
@@ -118,18 +100,55 @@ class SoundEffectPlayer(context: Context) {
         }
     }
 
-    /** 等待 SoundPool 解码完成；等待期间可被取消。 */
-    private suspend fun awaitLoaded(startLoad: () -> Int): Int = suspendCancellableCoroutine { continuation ->
+    /**
+     * 等待 SoundPool 解码完成；等待期间可被取消。
+     *
+     * 注意：不能依赖“回调里的 sampleId 必须等于本地先记录的 id”——
+     * 小文件在 load() 返回后主线程可能立刻派发完成回调，与赋值存在竞态，
+     * 一旦漏掉回调就会永远挂起（表现为滑卡后卡住）。这里在 load 前先装好监听，
+     * 且串行化（mutex）保证同一时刻只有一个待加载项，收到第一个回调即完成。
+     */
+    private suspend fun awaitLoaded(startLoad: () -> Int): Int {
+        val generation = ++loadGeneration
         var expectedId = -1
-        soundPool.setOnLoadCompleteListener { _, sampleId, status ->
-            if (sampleId != expectedId || !continuation.isActive) return@setOnLoadCompleteListener
-            if (status == 0) {
-                continuation.resume(sampleId)
-            } else {
-                continuation.resumeWithException(IllegalStateException("音效加载失败"))
+        val completed = AtomicBoolean(false)
+        return suspendCancellableCoroutine { continuation ->
+            soundPool.setOnLoadCompleteListener { _, sampleId, status ->
+                if (generation != loadGeneration) return@setOnLoadCompleteListener
+                if (expectedId != -1 && sampleId != expectedId) return@setOnLoadCompleteListener
+                if (!completed.compareAndSet(false, true)) return@setOnLoadCompleteListener
+                runCatching { soundPool.setOnLoadCompleteListener(null) }
+                if (!continuation.isActive) return@setOnLoadCompleteListener
+                if (status == 0) {
+                    continuation.resume(sampleId)
+                } else {
+                    continuation.resumeWithException(IllegalStateException("音效加载失败"))
+                }
+            }
+            val soundId = try {
+                startLoad()
+            } catch (error: Exception) {
+                if (completed.compareAndSet(false, true) && generation == loadGeneration) {
+                    runCatching { soundPool.setOnLoadCompleteListener(null) }
+                }
+                if (continuation.isActive) continuation.resumeWithException(error)
+                return@suspendCancellableCoroutine
+            }
+            expectedId = soundId
+            if (soundId == 0 && completed.compareAndSet(false, true)) {
+                if (generation == loadGeneration) {
+                    runCatching { soundPool.setOnLoadCompleteListener(null) }
+                }
+                if (continuation.isActive) {
+                    continuation.resumeWithException(IllegalStateException("音效加载失败"))
+                }
+            }
+            continuation.invokeOnCancellation {
+                if (generation == loadGeneration) {
+                    runCatching { soundPool.setOnLoadCompleteListener(null) }
+                }
             }
         }
-        expectedId = startLoad()
     }
 
     /** 时长只在首次加载时读取一次（SoundPool 本身不提供时长）。 */
@@ -142,4 +161,6 @@ class SoundEffectPlayer(context: Context) {
             runCatching { retriever.release() }
         }
     }.getOrDefault(0L)
+
+    private data class LoadedSound(val key: String, val soundId: Int, val durationMs: Long)
 }

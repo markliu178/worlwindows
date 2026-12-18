@@ -151,4 +151,22 @@ class MdxReaderTest {
         assertEquals(listOf("apple_us.mp3", "apple_uk.mp3"), MdxArticleParser.soundRefs(html))
         assertEquals(emptyList<String>(), MdxArticleParser.soundRefs("<div>无音频</div>"))
     }
+
+    @Test
+    fun `卡片释义不包含例句中的中文翻译`() {
+        val html = """
+            <div class="oaldpex">
+            <div class="def">a round fruit</div>
+            <deft><chn>苹果</chn></deft>
+            <ul class="examples">
+              <li><span class="x">I eat an apple.</span><chn>我吃苹果。</chn></li>
+            </ul>
+            <div class="example">An apple a day. <chn>一天一苹果。</chn></div>
+            </div>
+        """.trimIndent()
+        val entry = MdxArticleParser.parse("apple", html, articleOffset = 0L, articleLength = html.length)
+        assertEquals(listOf("苹果"), entry.definitions)
+        assertTrue(entry.definitions.none { it.contains("我吃苹果") })
+        assertTrue(entry.examples.any { it.contains("我吃苹果") })
+    }
 }

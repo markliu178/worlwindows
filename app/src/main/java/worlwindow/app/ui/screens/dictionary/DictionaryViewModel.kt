@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import worlwindow.app.R
 import worlwindow.app.WorlWindowApplication
 import worlwindow.app.backup.BackupFiles
@@ -47,11 +49,11 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     private val _folderUri = MutableStateFlow<String?>(null)
     val folderUri: StateFlow<String?> = _folderUri.asStateFlow()
 
-    /** 全局英式发音库 MDD URI（需求 十.5；第 9 层发音回退使用）。 */
+    /** 全局英式发音库文件夹 URI（需求 十.5；可选，内部自动读取全部 MDD）。 */
     private val _globalBritishUri = MutableStateFlow<String?>(null)
     val globalBritishUri: StateFlow<String?> = _globalBritishUri.asStateFlow()
 
-    /** 全局美式发音库 MDD URI（需求 十.5；第 9 层发音回退使用）。 */
+    /** 全局美式发音库文件夹 URI（需求 十.5；可选，内部自动读取全部 MDD）。 */
     private val _globalAmericanUri = MutableStateFlow<String?>(null)
     val globalAmericanUri: StateFlow<String?> = _globalAmericanUri.asStateFlow()
 
@@ -96,7 +98,7 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
         scanFolder(Uri.parse(folder), userInitiated = true)
     }
 
-    /** 设置全局英式发音库 MDD（需求 十.5）；传 null 清除。 */
+    /** 设置全局英式发音库文件夹（需求 十.5）；传 null 清除。 */
     fun setGlobalBritishLibrary(uri: Uri?) {
         viewModelScope.launch {
             container.settingsRepository
@@ -105,7 +107,7 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    /** 设置全局美式发音库 MDD（需求 十.5）；传 null 清除。 */
+    /** 设置全局美式发音库文件夹（需求 十.5）；传 null 清除。 */
     fun setGlobalAmericanLibrary(uri: Uri?) {
         viewModelScope.launch {
             container.settingsRepository
@@ -210,12 +212,37 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
             _importing.value = true
             _message.value = null
             try {
-                val scanned = container.dictionaryFolderScanner.scan(treeUri)
+                val scanned = withContext(Dispatchers.IO) {
+                    container.dictionaryFolderScanner.scan(treeUri)
+                }
                 if (scanned.isEmpty()) {
                     _message.value = "文件夹内未找到 MDX 词典"
                     return@launch
                 }
-                val existing = repository.getAll().associateBy { it.name }
+                // 记录（或更新）每本词典**自己所在**的文件夹，供详情页读取其自带
+                // CSS/JS/图片散文件；不同文件夹的词典互不借用资源，也不变成全局文件。
+                val beforeUpdate = repository.getAll().associateBy { it.name }
+                val now = System.currentTimeMillis()
+                var folderUpdated = false
+                scanned.forEach { scannedDict ->
+                    val baseName = MddPairing.mdxBaseName(scannedDict.mdxName)
+                        ?: return@forEach
+                    val current = beforeUpdate[baseName] ?: return@forEach
+                    val dictFolder = scannedDict.resourceFolderUri
+                    if (current.resourceFolderUri != dictFolder) {
+                        repository.setResourceFolderUri(
+                            id = current.id,
+                            folderUri = dictFolder,
+                            updatedAt = now,
+                        )
+                        folderUpdated = true
+                    }
+                }
+                val existing = if (folderUpdated) {
+                    repository.getAll().associateBy { it.name }
+                } else {
+                    beforeUpdate
+                }
                 val pending = scanned.filter { scannedDict ->
                     val current = existing[MddPairing.mdxBaseName(scannedDict.mdxName)]
                     current == null || current.parseStatus == ParseStatus.FAILED.name
@@ -233,8 +260,9 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
                 pending.forEach { scannedDict ->
                     when (
                         val result = container.dictionaryImporter.import(
-                            scannedDict.mdxUri,
-                            scannedDict.mddUris,
+                            mdxUri = scannedDict.mdxUri,
+                            mddUris = scannedDict.mddUris,
+                            resourceFolderUri = scannedDict.resourceFolderUri,
                         ) { update ->
                             _progress.value = _progress.value +
                                 (update.dictionaryId to update.percent)

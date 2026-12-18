@@ -11,8 +11,11 @@ import java.util.Locale
 /**
  * 详情页本地资源拦截器（需求 十一.4–十一.6）。
  *
- * 只允许访问 MDD 内的资源；外链 http/https、跨词条链接一律拒绝；
+ * 只允许访问当前词典文件夹或 MDD 内的资源；外链 http/https、跨词条链接一律拒绝；
  * 返回 null 表示交给 WebView 默认处理（仅 data:/about: 这类不触网的内联内容）。
+ *
+ * 文件夹资源用于 MDX 引用的 CSS / JS / PNG / 字体等散文件（如 OALDPEX），
+ * 由 FolderResourceProvider 按相对路径查找，找不到时继续查 MDD。
  */
 class LocalResourceInterceptor(private val provider: MddResourceProvider?) {
 
@@ -25,24 +28,22 @@ class LocalResourceInterceptor(private val provider: MddResourceProvider?) {
             return null
         }
 
-        val name = resolveResourceName(url) ?: return denied()
-        val stream = openResource(name) ?: return notFound()
+        val name = resolveResourceName(url)
+        if (name == null) {
+            DictionaryDiagnostics.log("res", "DENY（外链/不可映射） $url")
+            return denied()
+        }
+        val stream = openResource(name)
+        if (stream == null) {
+            DictionaryDiagnostics.log("res", "MISS $url -> $name")
+            return notFound()
+        }
+        // 命中不写日志：一本词典加载会命中成百上千个资源，只记录失败便于定位。
         return WebResourceResponse(mimeTypeOf(name), encodingOf(name), stream)
     }
 
     /** 源 URL 到 MDD 文件名的映射；无法映射（外链等）返回 null。 */
-    private fun resolveResourceName(url: String): String? {
-        val lower = url.lowercase(Locale.ROOT)
-        val rawName = when {
-            lower.startsWith(BASE_URL) -> url.substring(BASE_URL.length)
-            lower.startsWith("sound://") -> url.substring("sound://".length)
-            lower.startsWith("mdict://") -> url.substring("mdict://".length)
-            else -> return null
-        }
-        val withoutFragment = rawName.substringBefore('#').substringBefore('?')
-        val decoded = Uri.decode(withoutFragment).trim()
-        return decoded.takeIf { it.isNotEmpty() }
-    }
+    private fun resolveResourceName(url: String): String? = resolveDictionaryResourceName(url)
 
     /** shouldInterceptRequest 在 WebView 工作线程调用，这里同步等待 IO 完成。 */
     private fun openResource(name: String): InputStream? = provider?.let { current ->
@@ -60,6 +61,9 @@ class LocalResourceInterceptor(private val provider: MddResourceProvider?) {
             "css" -> "text/css"
             "html", "htm" -> "text/html"
             "js" -> "application/javascript"
+            "json" -> "application/json"
+            "xml" -> "application/xml"
+            "txt" -> "text/plain"
             "mp3" -> "audio/mpeg"
             "wav" -> "audio/wav"
             "ogg" -> "audio/ogg"
@@ -72,7 +76,9 @@ class LocalResourceInterceptor(private val provider: MddResourceProvider?) {
         }
 
     private fun encodingOf(name: String): String? = when (mimeTypeOf(name)) {
-        "text/css", "text/html", "application/javascript", "image/svg+xml" -> "utf-8"
+        "text/css", "text/html", "application/javascript", "application/json",
+        "application/xml", "text/plain", "image/svg+xml" -> "utf-8"
+
         else -> null
     }
 
@@ -99,3 +105,35 @@ class LocalResourceInterceptor(private val provider: MddResourceProvider?) {
             url.startsWith(BASE_URL) && url.substring(BASE_URL.length).startsWith("#")
     }
 }
+
+/**
+ * 把词典 HTML 中的资源引用（sound://、mdict://、以 BASE_URL 为基准的相对路径）
+ * 解析为可在 MDD / 词典文件夹中查找的资源名。JS 发音桥接与页面拦截器共用此规则。
+ */
+fun resolveDictionaryResourceName(url: String): String? {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return null
+    val lower = trimmed.lowercase(Locale.ROOT)
+    val rawName = when {
+        lower.startsWith(LocalResourceInterceptor.BASE_URL) ->
+            trimmed.substring(LocalResourceInterceptor.BASE_URL.length)
+        lower.startsWith("mdict://sound://") -> trimmed.substring("mdict://sound://".length)
+        lower.startsWith("gdau://sound://") -> trimmed.substring("gdau://sound://".length)
+        lower.startsWith("sound://") -> trimmed.substring("sound://".length)
+        lower.startsWith("sound:") -> trimmed.substring("sound:".length)
+        lower.startsWith("mdict://") -> trimmed.substring("mdict://".length)
+        lower.startsWith("gdau://") -> trimmed.substring("gdau://".length)
+        // 词典脚本/例句常直接给出相对资源名（如 media/word.mp3、./uk/xxx.wav）：
+        // 无协议头时视作当前词典资源；外链 http(s)/其他协议仍拒绝。
+        !SCHEME_PREFIX.containsMatchIn(trimmed) && !trimmed.startsWith("//") -> trimmed
+        else -> return null
+    }
+    val withoutFragment = rawName.substringBefore('#').substringBefore('?')
+    val decoded = Uri.decode(withoutFragment).trim().replace('\\', '/')
+    if (decoded.isEmpty()) return null
+    val normalized = decoded.trimStart('/').removePrefix("./")
+    if (normalized.isEmpty() || normalized.split('/').any { it == ".." }) return null
+    return normalized
+}
+
+private val SCHEME_PREFIX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")

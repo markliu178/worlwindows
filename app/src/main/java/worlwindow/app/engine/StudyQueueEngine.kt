@@ -20,6 +20,10 @@ data class SmartFilter(
     val familiarityMin: Int = 0,
     val familiarityMax: Int = 13,
     val excludedPrefixes: List<String> = emptyList(),
+    /** 只保留纯英文单词（字母，可含词内空格/连字符/撇号；剔除数字、中文、符号等）。 */
+    val pureEnglishOnly: Boolean = false,
+    /** 以这些后缀结尾的单词剔除（大小写不敏感）。 */
+    val excludedSuffixes: Set<String> = emptySet(),
 )
 
 /** 词典学习统计（需求 三.5、五.5）。 */

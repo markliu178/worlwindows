@@ -52,6 +52,8 @@ data class StudyUiState(
     val a: Int = 0,
     /** b：每日新学目标 + 当天到期复习总数。 */
     val b: Int = 0,
+    /** 累计有学习记录的天数（书籍卡“第N天”）。 */
+    val studyDay: Int = 0,
     val goalCompleted: Boolean = false,
     val goalWordsEmpty: Boolean = true,
     val filterStats: List<DictionaryFilterStat> = emptyList(),
@@ -93,7 +95,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     val message: StateFlow<String?> = _message.asStateFlow()
 
     /** 进入卡片学习页的一次性导航事件。 */
-    private val navigateEvents = Channel<Unit>(Channel.BUFFERED)
+    // CONFLATED：页面不在前台时最多积压一次导航，返回后不会连续叠加多个卡片页。
+    private val navigateEvents = Channel<Unit>(Channel.CONFLATED)
 
     /** receiveAsFlow 支持每次 collect 重新从 channel 接收（多收集者/重收集场景安全）。 */
     val navigateToCards = navigateEvents.receiveAsFlow()
@@ -133,6 +136,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 选择学习词典：只写词典 id，不影响其他学习设置（需求 三.3–3.4）。 */
     fun selectDictionary(id: String) {
+        // 立即更新内存快照：弹窗关闭后马上点“开始学习”也不会读到旧词典。
+        latestSettings = latestSettings.copy(studyDictionaryId = id)
         viewModelScope.launch { settingsRepository.setStudyDictionaryId(id) }
     }
 
@@ -259,6 +264,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setAppearanceMaskOpacity(percent) }
     }
 
+    /** 学习卡片单词字母间隔（em）。 */
+    fun setWordLetterSpacingEm(em: Float) {
+        viewModelScope.launch { settingsRepository.setWordLetterSpacingEm(em) }
+    }
+
     private suspend fun referencedImageUris(): Set<String> =
         setOfNotNull(settingsRepository.load().appearance.backgroundImageUri)
 
@@ -368,11 +378,12 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         sessionManager.settleIfNeeded(today)
 
         val filter = settings.smartFilter.toEngineFilter()
-        val selected = dicts.firstOrNull { it.id == settings.studyDictionaryId }
-        val ready = selected?.status == ParseStatus.READY
+        val studyDictionaryId = settings.studyDictionaryId
+        val selected = dicts.firstOrNull { it.id == studyDictionaryId }
+        val ready = selected?.status == ParseStatus.READY && studyDictionaryId != null
 
-        val session: SessionSnapshot? = if (ready) {
-            val dictionaryId = settings.studyDictionaryId!!
+        val session: SessionSnapshot? = if (ready && studyDictionaryId != null) {
+            val dictionaryId = studyDictionaryId
             val cached = cache.restore(today, dictionaryId)
             val existing = sessionManager.todaySnapshot(today)
             val untouched = existing == null ||
@@ -399,8 +410,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         latestSession = refreshed
 
         val completed = refreshed?.let { sessionManager.isGoalCompleted(it, today) } ?: false
-        val stats = if (ready) {
-            sessionManager.studyStats(settings.studyDictionaryId!!, filter)
+        val stats = if (ready && studyDictionaryId != null) {
+            sessionManager.studyStats(studyDictionaryId, filter)
         } else {
             null
         }
@@ -415,9 +426,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             !refreshed.completionCelebrated &&
             refreshed.goalWords.isNotEmpty()
 
+        val studyDay = runCatching {
+            container.sessionRepository.allSessions()
+                .count { it.completedCount > 0 || it.extraCount > 0 }
+        }.getOrDefault(0)
+
         _state.value = StudyUiState(
             loading = false,
             dictionaries = dicts,
+            studyDay = studyDay,
             selectedDictionary = if (ready) selected else null,
             x = stats?.everVeryFamiliarCount ?: 0,
             y = stats?.remainingWords ?: 0,

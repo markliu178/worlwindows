@@ -44,6 +44,8 @@ class DictionaryImporter(
     suspend fun import(
         mdxUri: Uri,
         mddUris: List<Uri> = emptyList(),
+        /** 文件夹导入时传入词典所在文件夹的 SAF 树 URI，供详情页读取 CSS/JS/图片散文件。 */
+        resourceFolderUri: String? = null,
         onProgress: suspend (ImportProgress) -> Unit = {},
     ): ImportResult = dictionaryRepository.runExclusiveImport {
         withContext(Dispatchers.IO) {
@@ -66,6 +68,8 @@ class DictionaryImporter(
                     name = existing?.name ?: baseName,
                     mdxUri = mdxUri.toString(),
                     mddUris = pairedMdds.joinToString("\n") { it.uri.toString() },
+                    resourceFolderUri = resourceFolderUri?.takeIf { it.isNotBlank() }
+                        ?: existing?.resourceFolderUri.orEmpty(),
                     priority = priority,
                     parseStatus = ParseStatus.PENDING.name,
                     entryCount = 0,

@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import worlwindow.app.R
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.QuickButton
@@ -36,6 +37,7 @@ import worlwindow.app.ui.components.VerticalSearchBox
 import worlwindow.app.ui.components.VerticalSearchBoxPlaceholder
 import worlwindow.app.ui.components.WordCard
 import worlwindow.app.ui.web.ArticleWebView
+import worlwindow.app.util.AppLog
 
 /** 横屏搜索结果点击后详情栏指向的目标（单词 + 词典）。 */
 private data class DetailTarget(val word: String, val dictionaryId: String?)
@@ -71,6 +73,10 @@ fun CardScreenLandscape(
 
     val detailWord = detailTarget?.word ?: card?.displayWord
     val detailDictionaryId = detailTarget?.dictionaryId ?: ui.dictionaryId
+    // 稳定回调，避免 ArticleWebView 因 lambda 每次重组而重建。
+    val onPlaySound = remember(viewModel, detailDictionaryId) {
+        { url: String -> viewModel.playArticleSound(url, detailDictionaryId) }
+    }
 
     var article by remember { mutableStateOf<CardViewModel.LandscapeArticle?>(null) }
     var articleLoading by remember { mutableStateOf(true) }
@@ -78,8 +84,22 @@ fun CardScreenLandscape(
 
     LaunchedEffect(detailWord, detailDictionaryId) {
         articleLoading = true
-        article = detailWord?.let { viewModel.loadArticle(it, detailDictionaryId) }
-        articleProvider = viewModel.mddProviderFor(detailDictionaryId)
+        article = try {
+            detailWord?.let { viewModel.loadArticle(it, detailDictionaryId) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            AppLog.e("CardScreenLandscape", "加载常驻详情失败: $detailWord", error)
+            CardViewModel.LandscapeArticle.ParseFailed
+        }
+        articleProvider = try {
+            viewModel.mddProviderFor(detailDictionaryId)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            AppLog.e("CardScreenLandscape", "创建资源提供者失败: $detailDictionaryId", error)
+            null
+        }
         articleLoading = false
     }
 
@@ -131,6 +151,9 @@ fun CardScreenLandscape(
                             ArticleWebView(
                                 html = html,
                                 provider = articleProvider,
+                                onPlaySound = onPlaySound,
+                                // 词条内跳转：详情栏显示目标词，下一次换卡回到当前卡。
+                                onOpenWord = { word -> detailTarget = DetailTarget(word, null) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -207,6 +230,7 @@ fun CardScreenLandscape(
                                         viewModel.onPhoneticPronounce(Accent.AMERICAN)
                                     },
                                     showExample = false,
+                                    letterSpacingEm = ui.wordLetterSpacingEm,
                                 )
                             }
                         }

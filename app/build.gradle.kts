@@ -83,6 +83,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    // NavHost 自定义快速过渡（fadeIn/fadeOut/tween）显式声明，避免依赖传递。
+    implementation("androidx.compose.animation:animation")
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")

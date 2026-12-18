@@ -2,6 +2,7 @@ package worlwindow.app
 
 import android.app.Application
 import worlwindow.app.data.AppContainer
+import worlwindow.app.util.AppLog
 
 /**
  * 应用入口。
@@ -16,6 +17,8 @@ class WorlWindowApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 先装崩溃记录与日志，再初始化依赖：初始化过程中的异常也能留下现场。
+        AppLog.installCrashHandler(this)
         container = AppContainer.get(this)
     }
 }

@@ -28,6 +28,10 @@ import worlwindow.app.data.local.entity.SettingEntity
  * 索引导入：version = 4，entries 增加 soundRefsJson 与 contentParsed；
  *          旧数据原有字段保留，全部标记为未解析，首次使用时回读 MDX 补齐音频引用等字段
  *          （MDX 不可用时沿用旧字段）。
+ * 详情页资源：version = 5，dictionaries 增加 resourceFolderUri，
+ *          用于从词典文件夹读取 MDX 引用的 CSS/JS/图片等散文件。
+ * 词条重定向：version = 6，entries 增加 redirectTarget（@@@LINK= 目标词），
+ *          旧词条标记为未解析，首次查词时按新规则重新识别。
  */
 @Database(
     entities = [
@@ -37,7 +41,7 @@ import worlwindow.app.data.local.entity.SettingEntity
         DailySessionEntity::class,
         SettingEntity::class,
     ],
-    version = 4,
+    version = 6,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -88,7 +92,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        /** 详情页资源：记录词典所在文件夹，已有数据默认空（重新扫描文件夹后补齐）。 */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE dictionaries ADD COLUMN resourceFolderUri " +
+                        "TEXT NOT NULL DEFAULT ''",
+                )
+                // 释义提取规则更新（例句翻译不再混入单词释义）：旧词条标记为未解析，
+                // 首次查词/学习时按新规则回读 MDX 重新生成释义，避免卡片继续显示旧结果。
+                db.execSQL("UPDATE entries SET contentParsed = 0")
+            }
+        }
+
+        /** 词条重定向：记录 @@@LINK= 目标词；旧词条需重新解析才能识别。 */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE entries ADD COLUMN redirectTarget TEXT")
+                // 旧版本的解析不识别 @@@LINK=：已解析的重定向词条被当成了空释义。
+                // 标记为未解析，首次查词/学习时按新规则重新识别（按需、不阻塞启动）。
+                db.execSQL("UPDATE entries SET contentParsed = 0")
+            }
+        }
+
+        private val MIGRATIONS: Array<Migration> =
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 
         @Volatile
         private var instance: AppDatabase? = null

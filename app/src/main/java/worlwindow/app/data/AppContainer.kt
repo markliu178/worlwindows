@@ -2,9 +2,12 @@ package worlwindow.app.data
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import worlwindow.app.audio.AudioRepository
 import worlwindow.app.audio.SystemTtsSpeaker
 import worlwindow.app.backup.BackupManager
@@ -36,6 +39,8 @@ import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.MdxEntryContentLoader
 import worlwindow.app.parser.MdxParser
 import worlwindow.app.parser.mdd.CompositeMddResourceProvider
+import worlwindow.app.parser.mdd.FolderResourceProvider
+import worlwindow.app.parser.mdd.MddPairing
 import worlwindow.app.parser.mdd.MddResourceProviderImpl
 import worlwindow.app.parser.mdx.MdxParserImpl
 import worlwindow.app.ui.screens.backscreen.BackScreenController
@@ -49,6 +54,12 @@ import worlwindow.app.ui.screens.backscreen.BackScreenController
 class AppContainer(context: Context) {
 
     private val appContext: Context = context.applicationContext
+
+    /**
+     * 应用级后台协程作用域：页面/ViewModel 销毁后仍需完成的工作
+     * （学习会话缓存持久化等）不随页面取消；与 ViewModel 生命周期解耦。
+     */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val database: AppDatabase = AppDatabase.get(appContext)
 
@@ -139,26 +150,126 @@ class AppContainer(context: Context) {
             ),
         )
 
+    /** 词典文件夹提供者缓存：同一文件夹只递归建一次索引（详情页注入 JS 与资源读取共用）。 */
+    private val folderProviders = ConcurrentHashMap<String, FolderResourceProvider>()
+
+    fun folderResourceProvider(uri: String): FolderResourceProvider {
+        val key = uri.trim()
+        return folderProviders.getOrPut(key) { FolderResourceProvider(appContext, Uri.parse(key)) }
+    }
+
+    /** 词典所在文件夹内的散文件相对路径（不含 MDX/MDD）；无文件夹或不可读返回空。 */
+    suspend fun dictionaryFolderFiles(resourceFolderUri: String?): List<String> {
+        val uri = resourceFolderUri?.trim().orEmpty()
+        if (uri.isEmpty()) return emptyList()
+        return try {
+            folderResourceProvider(uri).listFiles()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            emptyList()
+        }
+    }
+
     /**
-     * 按词典记录的 MDD URI 建立合并资源读取器。
+     * 词典资源读取器缓存（按 MDD 列表 + 资源文件夹）。
      *
-     * base.mdd、base.1.mdd… 按存储顺序串联，任一命中即返回；无 MDD 时返回空实现。
+     * 每个 MDD 首次读取资源时要解压全部文件名建立索引，大词典可达数秒；
+     * 之前每次进入详情页都会重新建一遍。按最近使用缓存少量提供者，
+     * 在“同一词典反复查词”和内存占用之间取平衡。
      */
+    private val dictionaryResourceProviders =
+        object : LinkedHashMap<String, MddResourceProvider>(4, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, MddResourceProvider>?,
+            ): Boolean = size > MAX_CACHED_RESOURCE_PROVIDERS
+        }
+
+    /**
+     * 详情页资源读取器：优先词典文件夹中的散文件（CSS/JS/图片/字体），
+     * 找不到时回退到 MDD；多卷 MDD 按 base、.1、.2… 顺序合并查找。
+     * 同一词典返回同一个实例，MDD 文件名索引只建一次。
+     */
+    fun createDictionaryResourceProvider(
+        mddUris: String,
+        resourceFolderUri: String? = null,
+    ): MddResourceProvider {
+        val key = mddUris.trim() + "\n" + resourceFolderUri?.trim().orEmpty()
+        synchronized(dictionaryResourceProviders) {
+            dictionaryResourceProviders[key]?.let { return it }
+            val providers = buildList {
+                resourceFolderUri
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { uri -> add(folderResourceProvider(uri)) }
+                addAll(
+                    mddUris.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .map { uri -> MddResourceProviderImpl(appContext, Uri.parse(uri)) },
+                )
+            }
+            val provider = CompositeMddResourceProvider(providers)
+            dictionaryResourceProviders[key] = provider
+            return provider
+        }
+    }
+
+    /** 仅按 MDD 建立资源读取器（兼容旧调用）。 */
     fun createMddResourceProvider(mddUris: String): MddResourceProvider =
-        CompositeMddResourceProvider(
-            mddUris.lines()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .map { uri -> MddResourceProviderImpl(appContext, Uri.parse(uri)) },
-        )
+        createDictionaryResourceProvider(mddUris)
+
+    /**
+     * 词典资源文件夹：只使用导入时为**这本词典**记录的文件夹。
+     *
+     * 绝不再回退到全局设置里的词典文件夹——那样会让所有词典共用同一批 JS/CSS/PNG，
+     * 把某本词典（或用户另外发来的）文件变成全局文件。旧数据由启动时的 backfill
+     * 按每本词典实际所在子文件夹补齐。
+     */
+    suspend fun resolveResourceFolderUri(dictionary: worlwindow.app.data.local.entity.DictionaryEntity): String =
+        dictionary.resourceFolderUri.trim()
 
     init {
         CoroutineScope(Dispatchers.IO).launch {
             dictionaryRepository.recoverInterruptedImports()
+            backfillDictionaryResourceFolders()
+        }
+    }
+
+    /**
+     * 旧版本导入的词典没有记录所在文件夹（详情页无法读取 CSS/JS/图片散文件）。
+     * 启动时按已保存的词典文件夹补一次，只处理缺字段的词典；
+     * 用户无需重新导入，也不用先打开“词典”Tab。
+     */
+    private suspend fun backfillDictionaryResourceFolders() {
+        val existing = dictionaryRepository.getAll()
+        if (existing.none { it.resourceFolderUri.isBlank() }) return
+        val folder = settingsRepository.load().dictionaryFolderUri ?: return
+        val scanned = runCatching {
+            dictionaryFolderScanner.scan(Uri.parse(folder))
+        }.getOrNull().orEmpty()
+        if (scanned.isEmpty()) return
+        val byName = existing.associateBy { it.name }
+        val now = System.currentTimeMillis()
+        scanned.forEach { scannedDictionary ->
+            val baseName = MddPairing.mdxBaseName(scannedDictionary.mdxName)
+                ?: return@forEach
+            val current = byName[baseName] ?: return@forEach
+            if (current.resourceFolderUri.isNotBlank()) return@forEach
+            runCatching {
+                dictionaryRepository.fillResourceFolderUriIfBlank(
+                    id = current.id,
+                    folderUri = scannedDictionary.resourceFolderUri,
+                    updatedAt = now,
+                )
+            }
         }
     }
 
     companion object {
+        /** 资源提供者缓存数量：MDD 索引常驻内存，不宜过多。 */
+        private const val MAX_CACHED_RESOURCE_PROVIDERS = 3
+
         @Volatile
         private var instance: AppContainer? = null
 

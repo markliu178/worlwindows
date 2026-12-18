@@ -13,6 +13,8 @@ import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.model.toSummary
+import worlwindow.app.util.AppLog
+import worlwindow.app.util.WordKey
 
 /** 按需解析 MDX 正文的入口（parser 层实现，数据层通过接口调用，保持分层）。 */
 fun interface EntryContentLoader {
@@ -78,6 +80,14 @@ class DictionaryRepository(
     suspend fun findByName(name: String): DictionaryEntity? = dictionaryDao.findByName(name)
 
     suspend fun upsert(dictionary: DictionaryEntity) = dictionaryDao.upsert(dictionary)
+
+    /** 详情页资源文件夹：只更新该列。 */
+    suspend fun setResourceFolderUri(id: String, folderUri: String, updatedAt: Long) =
+        dictionaryDao.updateResourceFolderUri(id, folderUri, updatedAt)
+
+    /** 旧数据回填：仅当文件夹字段为空时写入。 */
+    suspend fun fillResourceFolderUriIfBlank(id: String, folderUri: String, updatedAt: Long) =
+        dictionaryDao.fillResourceFolderUriIfBlank(id, folderUri, updatedAt)
 
     /** 开始覆盖导入：状态与旧词条清理原子完成，绝不触碰 word_progress。 */
     suspend fun beginImport(dictionary: DictionaryEntity) = database.withTransaction {
@@ -182,10 +192,16 @@ class DictionaryRepository(
     // -------------------------------------------------------- 正文按需解析
 
     /**
+     * 带回正文的查询入口：先按需解析，再跟随 `@@@LINK=` 重定向。
+     */
+    private suspend fun withContent(entries: List<EntryEntity>): List<EntryEntity> =
+        resolveRedirects(parsePendingContent(entries))
+
+    /**
      * 对尚未解析正文的词条回读 MDX 并写回；解析失败的条目原样返回（卡片显示“无”），
      * 单个词条失败不影响其余词条，也不向上抛出。结果按词典分组，各打开一次文件。
      */
-    private suspend fun withContent(entries: List<EntryEntity>): List<EntryEntity> {
+    private suspend fun parsePendingContent(entries: List<EntryEntity>): List<EntryEntity> {
         val loader = contentLoader ?: return entries
         val pending = entries.filterNot { it.contentParsed }
         if (pending.isEmpty()) return entries
@@ -202,6 +218,48 @@ class DictionaryRepository(
         return entries.map { byId[it.id] ?: it }
     }
 
+    /**
+     * 重定向词条（`@@@LINK=目标词`）没有独立正文：沿目标链找到真正词条，
+     * 返回“别名词头 + 目标内容”的条目（不写回数据库，重定向记录保留）。
+     * 目标不存在、解析失败或成环时原样返回别名条目。
+     */
+    private suspend fun resolveRedirects(entries: List<EntryEntity>): List<EntryEntity> {
+        if (entries.none { !it.redirectTarget.isNullOrBlank() }) return entries
+        return entries.map { entry -> resolveRedirect(entry) ?: entry }
+    }
+
+    private suspend fun resolveRedirect(entry: EntryEntity): EntryEntity? {
+        var current = entry
+        val visited = HashSet<String>()
+        repeat(MAX_REDIRECT_DEPTH) {
+            val targetWord = current.redirectTarget?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return null
+            if (!visited.add(current.wordFolded)) {
+                AppLog.w("REDIRECT", "${entry.word} 的重定向成环：$targetWord")
+                return null
+            }
+            val target = entryDao.findExact(entry.dictionaryId, WordKey.of(targetWord), 1)
+                .firstOrNull()
+            if (target == null) {
+                AppLog.w("REDIRECT", "${entry.word} 的目标词条不存在：$targetWord")
+                return null
+            }
+            AppLog.d("REDIRECT", "${current.word} → ${target.word}")
+            val parsed = parsePendingContent(listOf(target)).firstOrNull() ?: target
+            if (parsed.redirectTarget.isNullOrBlank()) {
+                // 保留别名的主键与词头，内容替换为目标词条（详情页因此读取目标原文）。
+                return parsed.copy(
+                    id = entry.id,
+                    word = entry.word,
+                    wordFolded = entry.wordFolded,
+                    redirectTarget = null,
+                )
+            }
+            current = parsed
+        }
+        return null
+    }
+
     /** 取消异常照常向上传播；其余失败按“解析失败”处理，不阻断调用方。 */
     private suspend fun EntryContentLoader.loadSafely(
         mdxUri: String,
@@ -210,7 +268,9 @@ class DictionaryRepository(
         load(mdxUri, entries)
     } catch (error: CancellationException) {
         throw error
-    } catch (error: Exception) {
+    } catch (error: Throwable) {
+        // 损坏/异常巨大的词条 HTML 可能在解析时抛 StackOverflowError 等 Error，
+        // 按“解析失败”降级，不让学习卡片切换协程崩溃闪退。
         emptyList()
     }
 
@@ -234,4 +294,9 @@ class DictionaryRepository(
         .replace("\\", "\\\\")
         .replace("%", "\\%")
         .replace("_", "\\_")
+
+    private companion object {
+        /** @@@LINK 链最大跟随深度（防止异常数据导致无限跳转）。 */
+        const val MAX_REDIRECT_DEPTH = 5
+    }
 }

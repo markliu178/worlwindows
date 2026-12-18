@@ -91,6 +91,13 @@ data class SmartFilterSettings(
     val maxFamiliarity: Int = 13,
     /** 逗号分隔的剔除前缀；匹配时大小写不敏感。 */
     val excludedPrefixes: String = "",
+    /** 只保留纯英文单词（剔除含数字、中文、符号等的词条）。 */
+    val pureEnglishOnly: Boolean = false,
+    /**
+     * 要剔除的后缀（如 ing、ed、ly），大小写不敏感。
+     * 空列表表示不限制。
+     */
+    val excludedSuffixes: List<String> = emptyList(),
 )
 
 /** 第 5 层：设置层的筛选器转 engine 筛选器。 */
@@ -104,6 +111,11 @@ fun SmartFilterSettings.toEngineFilter() = worlwindow.app.engine.SmartFilter(
         .split(',')
         .map { it.trim() }
         .filter { it.isNotEmpty() },
+    pureEnglishOnly = pureEnglishOnly,
+    excludedSuffixes = excludedSuffixes
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet(),
 )
 
 /**
@@ -169,6 +181,8 @@ data class AppSettings(
     val landscapeButtonOrder: List<QuickButton> = DEFAULT_LANDSCAPE_BUTTON_ORDER,
     /** 第 12 层：底色、图片背景与可读性遮罩。 */
     val appearance: AppearanceSettings = AppearanceSettings(),
+    /** 学习卡片单词的字母间隔（em，0 = 紧密）。 */
+    val wordLetterSpacingEm: Float = DEFAULT_WORD_LETTER_SPACING_EM,
 
     // 全局发音库
     val globalBritishAudioLibraryUri: String? = null,
@@ -195,6 +209,11 @@ data class AppSettings(
         const val MAX_GESTURE_ANGLE_DEGREES = 80
 
         const val DEFAULT_SHAKE_SENSITIVITY = 0.5f
+
+        /** 单词字母间隔（em）：默认略微拉开，便于阅读。 */
+        const val DEFAULT_WORD_LETTER_SPACING_EM = 0.12f
+        const val MIN_WORD_LETTER_SPACING_EM = 0f
+        const val MAX_WORD_LETTER_SPACING_EM = 0.6f
 
         /** 内置滑动音效数量与默认编号（res/raw/swipe_sound_1..3）。 */
         const val BUILT_IN_SWIPE_SOUND_COUNT = 3

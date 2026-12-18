@@ -15,6 +15,12 @@ data class DictionaryEntity(
     val mdxUri: String,
     /** MDD URI 列表，换行分隔；多个 MDD 按顺序合并。 */
     val mddUris: String = "",
+    /**
+     * 词典所在文件夹的 SAF 树 URI（文件夹导入时记录）。
+     * 详情页会优先从该文件夹读取 MDX 引用的 CSS/JS/图片/字体等散文件，
+     * 找不到时再回退到 MDD 内资源。
+     */
+    val resourceFolderUri: String = "",
     val priority: Int = 0,
     /** ParseStatus 名称：PENDING / PARSING / READY / FAILED。 */
     val parseStatus: String = "PENDING",

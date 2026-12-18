@@ -52,4 +52,9 @@ data class EntryEntity(
     val soundRefsJson: String = "[]",
     /** 正文是否已按需解析并写回；false 表示各释义字段为空、需回读 MDX。 */
     val contentParsed: Boolean = false,
+    /**
+     * MDict 重定向词条的目标词（正文形如 `@@@LINK=目标词`）。
+     * 非空表示本词条没有独立正文，查词时应跳到目标词条；null 表示普通词条。
+     */
+    val redirectTarget: String? = null,
 )

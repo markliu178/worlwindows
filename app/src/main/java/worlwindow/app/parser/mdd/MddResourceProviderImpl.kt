@@ -79,6 +79,12 @@ class CompositeMddResourceProvider(
     }
 
     override suspend fun open(name: String): InputStream? {
+        // 1. 先在所有来源中做精确匹配：文件夹里的近似名兜底不得挡住 MDD/其它分卷中
+        //    同名资源的真实匹配（例如 oaldpex 的 oaldpex_sen.js 常在 MDD 内）。
+        providers.forEach { provider ->
+            provider.openExact(name)?.let { return it }
+        }
+        // 2. 精确匹配全部落空后，再做近似名兜底（仅文件夹提供者会用到）。
         providers.forEach { provider ->
             provider.open(name)?.let { return it }
         }

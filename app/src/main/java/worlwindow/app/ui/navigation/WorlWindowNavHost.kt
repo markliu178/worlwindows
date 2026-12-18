@@ -1,8 +1,12 @@
 package worlwindow.app.ui.navigation
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -18,6 +22,7 @@ import worlwindow.app.ui.screens.detail.DetailScreen
 import worlwindow.app.ui.screens.dictionary.DictionaryScreen
 import worlwindow.app.ui.screens.search.SearchScreen
 import worlwindow.app.ui.screens.study.StudyScreen
+import worlwindow.app.util.AppLog
 
 /**
  * 应用导航骨架。
@@ -32,6 +37,10 @@ fun WorlWindowNavHost(
     val currentRoute = backStackEntry?.destination?.route
     val isTopLevel = TopLevelDestination.entries.any { it.route == currentRoute }
 
+    LaunchedEffect(currentRoute) {
+        currentRoute?.let { AppLog.i("NAV", "route=$it") }
+    }
+
     Scaffold(
         // 背景由 AppBackground（底色/图片/遮罩）统一绘制，容器保持透明。
         containerColor = Color.Transparent,
@@ -45,16 +54,32 @@ fun WorlWindowNavHost(
             navController = navController,
             startDestination = Routes.SEARCH,
             modifier = Modifier.padding(innerPadding),
+            // navigation-compose 默认是 700ms 交叉淡入淡出：既慢，又会让两个页面
+            // （含 WebView）长时间重叠显示，表现为“残影”和高内存峰值。
+            // 这里改为“先快速淡出，再淡入”：退出 90ms，进入 180ms（延迟 90ms），
+            // 总时长约 270ms，且两页几乎不重叠。
+            enterTransition = { fadeIn(tween(durationMillis = 180, delayMillis = 90)) },
+            exitTransition = { fadeOut(tween(durationMillis = 90)) },
+            popEnterTransition = { fadeIn(tween(durationMillis = 180, delayMillis = 90)) },
+            popExitTransition = { fadeOut(tween(durationMillis = 90)) },
         ) {
             composable(Routes.SEARCH) {
                 SearchScreen(
                     onOpenWord = { dictionaryId, word ->
-                        navController.navigate(Routes.detail(word, dictionaryId))
+                        // 连点同一条结果时不叠加多个相同的详情页。
+                        navController.navigate(Routes.detail(word, dictionaryId)) {
+                            launchSingleTop = true
+                        }
                     },
                 )
             }
             composable(Routes.STUDY) {
-                StudyScreen(onStartStudy = { navController.navigate(Routes.CARD) })
+                StudyScreen(
+                    onStartStudy = {
+                        // 快速连点/事件积压时不叠加多个卡片页（否则会创建多个学习会话实例）。
+                        navController.navigate(Routes.CARD) { launchSingleTop = true }
+                    },
+                )
             }
             composable(Routes.DICTIONARY) {
                 DictionaryScreen()
@@ -63,7 +88,9 @@ fun WorlWindowNavHost(
                 CardScreen(
                     onBack = { navController.popBackStack() },
                     onOpenDetail = { word, dictionaryId, origin ->
-                        navController.navigate(Routes.detail(word, dictionaryId, origin))
+                        navController.navigate(Routes.detail(word, dictionaryId, origin)) {
+                            launchSingleTop = true
+                        }
                     },
                 )
             }
@@ -82,11 +109,18 @@ fun WorlWindowNavHost(
                     },
                 ),
             ) { entry ->
+                val origin = entry.arguments?.getString(Routes.ARG_ORIGIN) ?: Routes.ORIGIN_NONE
                 DetailScreen(
                     word = entry.arguments?.getString(Routes.ARG_WORD).orEmpty(),
                     dictionaryId = entry.arguments?.getString(Routes.ARG_DICTIONARY_ID),
-                    origin = entry.arguments?.getString(Routes.ARG_ORIGIN) ?: Routes.ORIGIN_NONE,
+                    origin = origin,
                     onBack = { navController.popBackStack() },
+                    onOpenWord = { target ->
+                        // 词条内链接：压入目标词条详情，返回键回到原词条。
+                        navController.navigate(Routes.detail(target, null, origin)) {
+                            launchSingleTop = true
+                        }
+                    },
                 )
             }
         }

@@ -22,7 +22,9 @@ import java.util.concurrent.ConcurrentHashMap
  * 发音优先级（需求 十.2–十.4）：
  * - 音标点击（左英右美）：词条内 sound:// 引用优先，其次当前学习词典的
  *   MDD 音频，缺失时回退到对应口音的全局发音库；
- * - 底部发音按钮：只使用全局发音库，口音按设置，不查当前词典。
+ * - 底部发音按钮：只使用全局发音库，口音按设置，不查当前词典；
+ * - 全局发音库可选择一个词典文件夹，自动读取其中全部 MDD，并按文件名中的
+ *   uk/us 等口音标记区分英音与美音。
  *
  * MDD 音频文件名匹配为启发式（真实词典差异大，真机再校正）：
  * 1. 归一化文件名（去路径、去扩展名、小写）与 wordKey 完全一致；
@@ -43,7 +45,10 @@ class AudioRepository(
     private val dictionaryProviders =
         ConcurrentHashMap<String, Pair<String, MddResourceProvider>>()
 
-    /** 全局发音库提供者缓存：library URI → provider。 */
+    /** 全局发音库解析：选择文件夹后自动读取其中全部 MDD，并按口音筛选。 */
+    private val globalLibrary = GlobalAudioLibrary(appContext)
+
+    /** 全局发音库提供者缓存：library URI + 口音 → provider。 */
     private val globalProviders = ConcurrentHashMap<String, MddResourceProvider>()
 
     /** 发音文件名索引缓存（提供者 → 索引），见 [audioNameIndex]。 */
@@ -98,11 +103,23 @@ class AudioRepository(
             }
         }
 
-        // 3. 全局发音库回退。
+        // 3. 全局发音库回退（选择的是文件夹时，自动读取其中的 MDD）。
         if (globalLibraryUri != null) {
             return playGlobalPronunciation(w, accent, globalLibraryUri)
         }
         return 0L
+    }
+
+    /**
+     * 直接播放指定资源提供者中的音频（详情页点击 sound:// 音标链接）。
+     * 提供者由调用方给出当前词典的 MDD / 文件夹资源读取器，不查全局库。
+     */
+    suspend fun playResource(provider: MddResourceProvider, name: String): Long =
+        playFrom(provider, name)
+
+    /** 等待当前已开始的单词发音自然播放完毕（不打断已开始的播放）。 */
+    suspend fun awaitPlaybackFinished() {
+        mddPlayer.awaitIdle()
     }
 
     /** 底部发音按钮：只用全局发音库（需求 十.4），不查当前词典。 */
@@ -113,7 +130,7 @@ class AudioRepository(
     ): Long {
         val w = wordKey.trim().lowercase(Locale.ROOT)
         if (w.isEmpty() || globalLibraryUri == null) return 0L
-        val provider = globalProvider(globalLibraryUri)
+        val provider = globalProvider(globalLibraryUri, accent) ?: return 0L
         val name = withContext(Dispatchers.IO) { findAudioName(provider, w, accent) }
         return if (name != null) playFrom(provider, name) else 0L
     }
@@ -150,7 +167,13 @@ class AudioRepository(
     }
 
     private suspend fun playFrom(provider: MddResourceProvider, name: String): Long {
-        val stream = runCatching { provider.open(name) }.getOrNull() ?: return 0L
+        val stream = try {
+            provider.open(name)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        } ?: return 0L
         return mddPlayer.play(stream)
     }
 
@@ -172,10 +195,28 @@ class AudioRepository(
         return provider
     }
 
-    private fun globalProvider(libraryUri: String): MddResourceProvider =
-        globalProviders.getOrPut(libraryUri) {
-            MddResourceProviderImpl(appContext, Uri.parse(libraryUri))
-        }
+    /**
+     * 全局发音库提供者：文件夹会扫描其中全部 MDD 并按口音筛选；
+     * 扫描在 IO 线程执行，避免首次点击发音时阻塞主线程。
+     */
+    private suspend fun globalProvider(
+        libraryUri: String,
+        accent: Accent,
+    ): MddResourceProvider? {
+        val key = "$libraryUri|${accent.name}"
+        globalProviders[key]?.let { return it }
+        val provider = withContext(Dispatchers.IO) {
+            try {
+                globalLibrary.resolve(libraryUri, accent)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                null
+            }
+        } ?: return null
+        globalProviders[key] = provider
+        return provider
+    }
 
     // -------------------------------------------------------- 音频名匹配启发式
 
@@ -221,11 +262,21 @@ class AudioRepository(
      */
     private suspend fun audioNameIndex(provider: MddResourceProvider): Map<String, List<String>> {
         audioIndexes[provider]?.let { return it }
-        val files = runCatching { provider.listFiles() }.getOrNull() ?: return emptyMap()
+        val files = try {
+            provider.listFiles()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            return emptyMap()
+        }
         val index = HashMap<String, MutableList<String>>()
         for (file in files) {
             val normalized = normalizeAudioName(file) ?: continue
-            val baseName = normalized.split(FILE_SEPARATOR, '/').last().substringBeforeLast('.')
+            val fileName = normalized.split(FILE_SEPARATOR, '/').last()
+            if (fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in NON_AUDIO_EXTENSIONS) {
+                continue
+            }
+            val baseName = fileName.substringBeforeLast('.')
             val firstToken = tokenize(baseName).firstOrNull() ?: continue
             index.getOrPut(firstToken) { ArrayList(1) }.add(file)
         }
@@ -274,5 +325,12 @@ class AudioRepository(
 
         /** 英式口音常见标记。 */
         val UK_MARKERS = setOf("uk", "bre", "br", "rp", "gb")
+
+        /** 同名资源中明确不是音频的扩展名，跳过以免把图片当成发音。 */
+        val NON_AUDIO_EXTENSIONS = setOf(
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico",
+            "css", "js", "html", "htm", "xml", "json", "txt",
+            "woff", "woff2", "ttf", "otf", "eot",
+        )
     }
 }

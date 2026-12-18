@@ -2,7 +2,7 @@ package worlwindow.app.ui.screens.detail
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,10 +33,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import worlwindow.app.R
 import worlwindow.app.WorlWindowApplication
 import worlwindow.app.engine.StudyAction
+import worlwindow.app.util.AppLog
 import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.ui.screens.card.CardGestureClassifier
 import worlwindow.app.ui.screens.card.SwipeDirection
@@ -58,6 +61,8 @@ fun DetailScreen(
     dictionaryId: String?,
     origin: String = worlwindow.app.ui.navigation.Routes.ORIGIN_NONE,
     onBack: () -> Unit,
+    /** 词条内 entry:// 链接：打开目标单词（由导航层决定是替换还是压栈）。 */
+    onOpenWord: (String) -> Unit = {},
     viewModel: DetailViewModel = viewModel(
         key = "detail:$word:${dictionaryId.orEmpty()}",
         factory = DetailViewModel.factory(word, dictionaryId),
@@ -76,20 +81,52 @@ fun DetailScreen(
         Modifier.swipeFromStudyGesture(
             onSwipeLeft = {
                 scope.launch {
-                    (context.applicationContext as WorlWindowApplication)
-                        .container.studySessionController.undoLast()
+                    try {
+                        val container = (context.applicationContext as? WorlWindowApplication)?.container
+                            ?: return@launch
+                        container.studySessionController.undoLast()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        AppLog.e("DetailScreen", "左滑撤回失败", error)
+                    }
                 }
             },
             onSwipeRight = {
                 scope.launch {
-                    (context.applicationContext as WorlWindowApplication)
-                        .container.studySessionController
-                        .perform(StudyAction.KNOWN, System.currentTimeMillis())
+                    try {
+                        val container = (context.applicationContext as? WorlWindowApplication)?.container
+                            ?: return@launch
+                        container.studySessionController
+                            .perform(StudyAction.KNOWN, System.currentTimeMillis())
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        AppLog.e("DetailScreen", "右滑标记认识失败", error)
+                    }
                 }
             },
         )
     } else {
         Modifier
+    }
+
+    // 回调必须稳定：ArticleWebView 用它作为 key，重建 WebView 会导致页面闪动。
+    val onPlaySound = remember(viewModel, selectedSection?.dictionaryId) {
+        val soundDictionaryId = selectedSection?.dictionaryId
+        { url: String ->
+            if (soundDictionaryId != null) {
+                scope.launch {
+                    try {
+                        viewModel.playSound(url, soundDictionaryId)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        AppLog.e("DetailScreen", "播放词条发音失败 $url", error)
+                    }
+                }
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().then(gestureModifier)) {
@@ -146,6 +183,8 @@ fun DetailScreen(
                 ArticleWebView(
                     html = section.html,
                     provider = viewModel.mddProvider(section.dictionaryId),
+                    onPlaySound = onPlaySound,
+                    onOpenWord = onOpenWord,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -157,23 +196,25 @@ fun DetailScreen(
 
 /**
  * 学习卡来源详情的左右滑手势（上下滑不生效，需求 七.5）。
- * 仅识别水平方向的大距离拖动；不消费事件，不影响 WebView 内部滚动。
+ *
+ * 只识别水平方向拖动：使用 [detectHorizontalDragGestures]，它要等水平方向超过
+ * touch slop 才消费事件，垂直滑动不会被拦截，可正常交给 WebView 上下滚动。
  */
 private fun Modifier.swipeFromStudyGesture(
     onSwipeLeft: () -> Unit,
     onSwipeRight: () -> Unit,
 ): Modifier = this.pointerInput(onSwipeLeft, onSwipeRight) {
-    var drag = Offset.Zero
-    detectDragGestures(
-        onDragStart = { drag = Offset.Zero },
-        onDrag = { change, amount ->
+    var dragX = 0f
+    detectHorizontalDragGestures(
+        onDragStart = { dragX = 0f },
+        onHorizontalDrag = { change, amount ->
             change.consume()
-            drag += amount
+            dragX += amount
         },
-        onDragCancel = { drag = Offset.Zero },
+        onDragCancel = { dragX = 0f },
         onDragEnd = {
             val direction = CardGestureClassifier.classify(
-                totalDrag = drag,
+                totalDrag = Offset(dragX, 0f),
                 angleDegrees = 36,
                 minDistancePx = size.width.toFloat() * 0.3f,
             )
@@ -182,7 +223,7 @@ private fun Modifier.swipeFromStudyGesture(
                 SwipeDirection.RIGHT -> onSwipeRight()
                 else -> Unit // 上下滑与无效拖动不处理
             }
-            drag = Offset.Zero
+            dragX = 0f
         },
     )
 }

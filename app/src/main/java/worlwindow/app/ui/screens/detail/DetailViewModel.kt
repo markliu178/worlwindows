@@ -10,6 +10,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +21,11 @@ import worlwindow.app.WorlWindowApplication
 import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.ui.web.DictionaryDiagnostics
+import worlwindow.app.util.AppLog
+import worlwindow.app.ui.web.enhanceDictionaryArticle
+import worlwindow.app.ui.web.resolveDictionaryResourceName
+import worlwindow.app.ui.web.selectDictionaryScriptsToInject
 import worlwindow.app.util.WordKey
 import java.util.concurrent.ConcurrentHashMap
 
@@ -77,28 +84,60 @@ class DetailViewModel(
     /** 当前词典的 MDD 合并资源提供者（可能为空实现）。 */
     fun mddProvider(dictionaryId: String): MddResourceProvider? = providers[dictionaryId]
 
+    /**
+     * 详情页点击音标/喇叭（sound:// 链接）时发音：从当前词典的 MDD / 文件夹
+     * 读取对应音频资源。无资源时静音返回 0。
+     */
+    suspend fun playSound(url: String, dictionaryId: String): Long {
+        val name = resolveDictionaryResourceName(url)
+        if (name == null) {
+            DictionaryDiagnostics.log("sound", "无法解析 URL: $url")
+            return 0L
+        }
+        val provider = providers[dictionaryId] ?: run {
+            DictionaryDiagnostics.log("sound", "无资源提供者: $name")
+            return 0L
+        }
+        val played = container.audioRepository.playResource(provider, name)
+        DictionaryDiagnostics.log("sound", "播放 $name -> 时长 ${played}ms")
+        return played
+    }
+
     private suspend fun load() = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
         val folded = WordKey.of(word)
         if (folded.isEmpty()) {
             _state.value = DetailUiState.NotFound
             return@withContext
         }
 
-        var anyFailure = false
-        val sections = mutableListOf<DetailSection>()
         val dictionaries = repository.getAll()
             .filter { it.parseStatus == ParseStatus.READY.name }
-        for (dictionary in dictionaries) {
-            val section = try {
-                buildSection(dictionary, folded)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                anyFailure = true
-                null
-            }
-            if (section != null) sections += section
+        // 每本词典是独立文件与独立查询：并行加载，多词典时不再串行等待。
+        val results = coroutineScope {
+            dictionaries.map { dictionary ->
+                async(Dispatchers.IO) {
+                    val dictionaryStartedAt = System.currentTimeMillis()
+                    try {
+                        val section = buildSection(dictionary, folded)
+                        AppLog.d(
+                            TAG,
+                            "词典“${dictionary.name}” ${System.currentTimeMillis() - dictionaryStartedAt}ms " +
+                                "命中=${section != null}",
+                        )
+                        section to false
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        // 单本词典解析失败不应拖垮整个详情页（含 Error，如畸形 HTML 的栈溢出）。
+                        AppLog.e(TAG, "词典“${dictionary.name}”解析 $word 失败", error)
+                        null to true
+                    }
+                }
+            }.map { it.await() }
         }
+        val sections = results.mapNotNull { it.first }
+        val anyFailure = results.any { it.second }
 
         _state.value = when {
             sections.isNotEmpty() -> DetailUiState.Content(
@@ -111,6 +150,11 @@ class DetailViewModel(
             anyFailure -> DetailUiState.ParseFailed
             else -> DetailUiState.NotFound
         }
+        AppLog.i(
+            TAG,
+            "详情 $word：${sections.size} 本词典有内容，失败=$anyFailure，" +
+                "优先词典=$preferredDictionaryId，总耗时 ${System.currentTimeMillis() - startedAt}ms",
+        )
     }
 
     private suspend fun buildSection(
@@ -135,14 +179,39 @@ class DetailViewModel(
             if (article.isNotBlank()) parts += article
         }
         if (parts.isEmpty()) return null
-        val html = parts.joinToString("\n<hr>\n").trim()
-        if (html.isEmpty()) return null
+        val rawHtml = parts.joinToString("\n<hr>\n").trim()
+        if (rawHtml.isEmpty()) return null
 
-        providers[dictionary.id] = container.createMddResourceProvider(dictionary.mddUris)
+        val resourceFolderUri = container.resolveResourceFolderUri(dictionary)
+        providers[dictionary.id] = container.createDictionaryResourceProvider(
+            mddUris = dictionary.mddUris,
+            resourceFolderUri = resourceFolderUri,
+        )
+        // 预置 oaldpex.js 运行环境，并读取词典文件夹自带的 JS 注入词条 HTML 执行其交互功能。
+        val folderFiles = container.dictionaryFolderFiles(resourceFolderUri)
+        val injectable = selectDictionaryScriptsToInject(folderFiles, dictionary.name, rawHtml)
+        val mddNames = dictionary.mddUris.lines()
+            .filter { it.isNotBlank() }
+            .joinToString(", ") { it.substringAfterLast('/') }
+        DictionaryDiagnostics.log(
+            "setup",
+            "词典=${dictionary.name} 文件夹=${resourceFolderUri?.substringAfterLast('/')} MDD=[$mddNames]",
+        )
+        DictionaryDiagnostics.log(
+            "setup",
+            "待注入脚本=$injectable 词条内已有<script>=${if (rawHtml.contains("<script", ignoreCase = true)) "是" else "否"}",
+        )
+        val html = enhanceDictionaryArticle(
+            html = rawHtml,
+            dictionaryName = dictionary.name,
+            mddUris = dictionary.mddUris,
+            folderFiles = folderFiles,
+        )
         return DetailSection(dictionary.id, dictionary.name, html)
     }
 
     companion object {
+        private const val TAG = "DetailViewModel"
         private const val SECTION_ENTRY_LIMIT = 5
 
         fun factory(word: String, dictionaryId: String?): ViewModelProvider.Factory =
