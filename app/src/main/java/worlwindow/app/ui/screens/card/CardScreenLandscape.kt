@@ -16,23 +16,28 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import worlwindow.app.R
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.QuickButton
 import worlwindow.app.domain.search.SearchResultGroup
 import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.ui.components.ArticleTitleBar
 import worlwindow.app.ui.components.QuickButtonOrientation
 import worlwindow.app.ui.components.SearchResultOverlay
 import worlwindow.app.ui.components.StudyQuickButtons
 import worlwindow.app.ui.components.SwipeableStudyCard
+import worlwindow.app.ui.components.TitleBarDictionary
 import worlwindow.app.ui.components.VerticalSearchBox
 import worlwindow.app.ui.components.VerticalSearchBoxPlaceholder
 import worlwindow.app.ui.components.WordCard
@@ -73,33 +78,50 @@ fun CardScreenLandscape(
 
     val detailWord = detailTarget?.word ?: card?.displayWord
     val detailDictionaryId = detailTarget?.dictionaryId ?: ui.dictionaryId
-    // 稳定回调，避免 ArticleWebView 因 lambda 每次重组而重建。
-    val onPlaySound = remember(viewModel, detailDictionaryId) {
-        { url: String -> viewModel.playArticleSound(url, detailDictionaryId) }
-    }
 
     var article by remember { mutableStateOf<CardViewModel.LandscapeArticle?>(null) }
     var articleLoading by remember { mutableStateOf(true) }
     var articleProvider by remember { mutableStateOf<MddResourceProvider?>(null) }
+    var selectedArticleDictionaryId by remember { mutableStateOf<String?>(null) }
+    var selectionRequest by remember { mutableStateOf(0) }
+    val articleScope = rememberCoroutineScope()
+
+    // 稳定回调，避免 ArticleWebView 因 lambda 每次重组而重建。
+    val onPlaySound = remember(viewModel, selectedArticleDictionaryId) {
+        { url: String -> viewModel.playArticleSound(url, selectedArticleDictionaryId) }
+    }
 
     LaunchedEffect(detailWord, detailDictionaryId) {
         articleLoading = true
-        article = try {
-            detailWord?.let { viewModel.loadArticle(it, detailDictionaryId) }
+        val loaded = try {
+            detailWord?.let { viewModel.loadArticle(it) }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
             AppLog.e("CardScreenLandscape", "加载常驻详情失败: $detailWord", error)
             CardViewModel.LandscapeArticle.ParseFailed
         }
-        articleProvider = try {
-            viewModel.mddProviderFor(detailDictionaryId)
+        val sections = (loaded as? CardViewModel.LandscapeArticle.Content)?.sections.orEmpty()
+        // 默认选中：搜索目标/当前学习词典优先，否则按 priority 第一本。
+        val initialId = sections.firstOrNull { it.dictionaryId == detailDictionaryId }?.dictionaryId
+            ?: sections.firstOrNull()?.dictionaryId
+        AppLog.d(
+            "CardScreenLandscape",
+            "详情加载完成 sections=${sections.size} selected=$initialId " +
+                "命中=${sections.joinToString { it.dictionaryName }}",
+        )
+        val provider = try {
+            viewModel.mddProviderFor(initialId)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            AppLog.e("CardScreenLandscape", "创建资源提供者失败: $detailDictionaryId", error)
+            AppLog.e("CardScreenLandscape", "创建资源提供者失败: $initialId", error)
             null
         }
+        // 无挂起点地一起写入：选中态与资源提供者只触发一次重组，WebView 不闪。
+        article = loaded
+        articleProvider = provider
+        selectedArticleDictionaryId = initialId
         articleLoading = false
     }
 
@@ -142,25 +164,62 @@ fun CardScreenLandscape(
                         .fillMaxSize()
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                 ) {
-                    when {
-                        articleLoading -> Box(
-                            Modifier.fillMaxSize(), contentAlignment = Alignment.Center,
-                        ) { CircularProgressIndicator() }
-                        article is CardViewModel.LandscapeArticle.Content -> {
-                            val html = (article as CardViewModel.LandscapeArticle.Content).html
-                            ArticleWebView(
-                                html = html,
+                    // 加载中不显示上一词的词典条，避免标题栏与正文错位。
+                    val sections = if (articleLoading) {
+                        emptyList()
+                    } else {
+                        (article as? CardViewModel.LandscapeArticle.Content)?.sections.orEmpty()
+                    }
+                    val selectedSection = sections
+                        .firstOrNull { it.dictionaryId == selectedArticleDictionaryId }
+                        ?: sections.firstOrNull()
+                    // 固定 Title 栏：应用独占，正文 WebView 不绘制到这里；词典条按命中词典动态生成。
+                    ArticleTitleBar(
+                        title = selectedSection?.dictionaryName ?: detailWord.orEmpty(),
+                        dictionaries = sections.map {
+                            TitleBarDictionary(it.dictionaryId, it.dictionaryName)
+                        },
+                        selectedDictionaryId = selectedArticleDictionaryId,
+                        onSelectDictionary = { id ->
+                            if (id != selectedArticleDictionaryId) {
+                                val request = ++selectionRequest
+                                articleScope.launch {
+                                    val provider = try {
+                                        viewModel.mddProviderFor(id)
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Throwable) {
+                                        AppLog.e("CardScreenLandscape", "创建资源提供者失败: $id", error)
+                                        null
+                                    }
+                                    // 连点时只应用最后一次选择；同一快照内更新只重建一次 WebView。
+                                    if (request == selectionRequest) {
+                                        articleProvider = provider
+                                        selectedArticleDictionaryId = id
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    // 正文区独立裁剪：即使 WebView 的绘制层位置异常，也不可能覆盖到 Title 栏。
+                    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                        when {
+                            articleLoading -> Box(
+                                Modifier.fillMaxSize(), contentAlignment = Alignment.Center,
+                            ) { CircularProgressIndicator() }
+                            selectedSection != null -> ArticleWebView(
+                                html = selectedSection.html,
                                 provider = articleProvider,
                                 onPlaySound = onPlaySound,
                                 // 词条内跳转：详情栏显示目标词，下一次换卡回到当前卡。
                                 onOpenWord = { word -> detailTarget = DetailTarget(word, null) },
                                 modifier = Modifier.fillMaxSize(),
                             )
+                            article is CardViewModel.LandscapeArticle.ParseFailed -> CardMessage(
+                                text = stringResource(R.string.search_parse_failed),
+                            )
+                            else -> CardMessage(text = stringResource(R.string.search_no_result))
                         }
-                        article is CardViewModel.LandscapeArticle.ParseFailed -> CardMessage(
-                            text = stringResource(R.string.search_parse_failed),
-                        )
-                        else -> CardMessage(text = stringResource(R.string.search_no_result))
                     }
                 }
             }
@@ -215,9 +274,9 @@ fun CardScreenLandscape(
                             SwipeableStudyCard(
                                 card = card,
                                 gestureAngleDegrees = ui.gestureAngleDegrees,
-                                exitDirection = SwipeDirection.RIGHT,
                                 onSwipe = viewModel::onSwipe,
                                 allowedDirections = HORIZONTAL_SWIPE_ONLY,
+                                peekCard = viewModel::peekCard,
                                 modifier = Modifier.fillMaxSize(),
                             ) { content ->
                                 WordCard(
@@ -231,6 +290,7 @@ fun CardScreenLandscape(
                                     },
                                     showExample = false,
                                     letterSpacingEm = ui.wordLetterSpacingEm,
+                                    wordColor = ui.wordColorArgb?.let { Color(it) },
                                 )
                             }
                         }

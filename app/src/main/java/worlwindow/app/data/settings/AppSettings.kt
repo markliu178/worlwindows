@@ -81,55 +81,91 @@ enum class QuickButton {
 /**
  * 智能筛选器（需求 五.5）。
  *
- * 各项为 AND 关系；长度上下限为 null 表示不限制。
+ * 各项为 AND 关系：字符出现次数上限、有效长度区间、屏蔽开头/结尾、熟悉度区间。
+ * 开头/结尾为文本，用户用英文单引号 `'` 分隔多项（也兼容逗号）。
  */
 data class SmartFilterSettings(
-    val excludeNumbers: Boolean = true,
-    val minLength: Int? = null,
-    val maxLength: Int? = null,
-    val minFamiliarity: Int = 0,
-    val maxFamiliarity: Int = 13,
-    /** 逗号分隔的剔除前缀；匹配时大小写不敏感。 */
+    /** 空格最多出现次数。 */
+    val maxSpaces: Int = 2,
+    /** 连字符 `-` 最多出现次数。 */
+    val maxHyphens: Int = 1,
+    /** 单引号 `'` / `’` 最多出现次数。 */
+    val maxApostrophes: Int = 1,
+    /** 其它字符最多出现次数。 */
+    val maxOtherChars: Int = 0,
+    /** 数字最多出现次数。 */
+    val maxDigits: Int = 0,
+    val minLength: Int = 1,
+    val maxLength: Int = 15,
+    /** 熟悉度下限默认 -3：不排除“不认识”的词，它们仍需继续学习。 */
+    val minFamiliarity: Int = -3,
+    val maxFamiliarity: Int = 19,
+    /** 屏蔽开头；英文单引号分隔，匹配时大小写不敏感。 */
     val excludedPrefixes: String = "",
-    /** 只保留纯英文单词（剔除含数字、中文、符号等的词条）。 */
-    val pureEnglishOnly: Boolean = false,
-    /**
-     * 要剔除的后缀（如 ing、ed、ly），大小写不敏感。
-     * 空列表表示不限制。
-     */
-    val excludedSuffixes: List<String> = emptyList(),
-)
+    /** 屏蔽结尾；英文单引号分隔，匹配时大小写不敏感。 */
+    val excludedSuffixes: String = "",
+) {
+    companion object {
+        /** 字符出现次数上限的可调范围。 */
+        const val MAX_COUNT_LIMIT = 10
+
+        /** 单词有效长度的可调范围。 */
+        const val MIN_WORD_LENGTH = 1
+        const val MAX_WORD_LENGTH = 30
+
+        /** 把 `'` 分隔的文本拆成词项（兼容逗号、中文逗号与换行）。 */
+        fun splitTokens(text: String): List<String> =
+            text.split('\'', ',', '，', '\n', '\r')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+    }
+}
 
 /** 第 5 层：设置层的筛选器转 engine 筛选器。 */
-fun SmartFilterSettings.toEngineFilter() = worlwindow.app.engine.SmartFilter(
-    excludeArabicDigits = excludeNumbers,
-    minLength = minLength,
-    maxLength = maxLength,
-    familiarityMin = minFamiliarity,
-    familiarityMax = maxFamiliarity,
-    excludedPrefixes = excludedPrefixes
-        .split(',')
-        .map { it.trim() }
-        .filter { it.isNotEmpty() },
-    pureEnglishOnly = pureEnglishOnly,
-    excludedSuffixes = excludedSuffixes
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .toSet(),
-)
+fun SmartFilterSettings.toEngineFilter(): worlwindow.app.engine.SmartFilter {
+    return worlwindow.app.engine.SmartFilter(
+        maxSpaces = maxSpaces,
+        maxHyphens = maxHyphens,
+        maxApostrophes = maxApostrophes,
+        maxOtherChars = maxOtherChars,
+        maxDigits = maxDigits,
+        minLength = minLength,
+        maxLength = maxLength,
+        excludedPrefixes = SmartFilterSettings.splitTokens(excludedPrefixes),
+        excludedSuffixes = SmartFilterSettings.splitTokens(excludedSuffixes).toSet(),
+        familiarityMin = minFamiliarity,
+        familiarityMax = maxFamiliarity,
+    )
+}
+
+/** 夜间模式：跟随系统 / 强制浅色 / 强制深色。 */
+enum class DarkMode {
+    SYSTEM,
+    LIGHT,
+    DARK,
+    ;
+
+    companion object {
+        fun fromStorage(value: String?): DarkMode =
+            entries.firstOrNull { it.name == value } ?: SYSTEM
+    }
+}
 
 /**
  * 外观设置（第 12 层，需求 14.3–14.4、三 词典 Tab 7）。
  *
  * - [baseColorArgb]：软件底色（ARGB），null 表示默认配色；
  * - [backgroundImageUri]：图片背景（SAF 持久化 URI），null 表示纯色；
- * - [maskOpacityPercent]：图片背景上的可读性遮罩强度 0–90，默认 40。
- * 亮/暗模式始终跟随系统。词典 Tab 与学习 Tab 的外观分组指向同一份设置。
+ * - [maskOpacityPercent]：图片背景上的可读性遮罩强度 0–90，默认 40；
+ * - [darkMode]：夜间模式开关（查词 Tab 右上角），默认跟随系统。
+ * 词典 Tab 与学习 Tab 的外观分组指向同一份设置。
  */
 data class AppearanceSettings(
     val baseColorArgb: Int? = null,
     val backgroundImageUri: String? = null,
     val maskOpacityPercent: Int = DEFAULT_MASK_OPACITY_PERCENT,
+    val darkMode: DarkMode = DarkMode.SYSTEM,
 ) {
     companion object {
         const val DEFAULT_MASK_OPACITY_PERCENT = 40
@@ -170,7 +206,7 @@ data class AppSettings(
 
     // 手势与摇一摇
     val gestureAngleDegrees: Int = DEFAULT_GESTURE_ANGLE_DEGREES,
-    /** 0f–1f，越大越灵敏。 */
+    /** 0f–1f：0 = 关闭摇一摇，越大越灵敏。 */
     val shakeSensitivity: Float = DEFAULT_SHAKE_SENSITIVITY,
     val shakeRecoveryStrategy: ShakeRecoveryStrategy = ShakeRecoveryStrategy.CLOSE_QUICK_LEARN,
     val shakePauseSeconds: Int = AppConstants.DEFAULT_BACKSCREEN_PAUSE_SECONDS,
@@ -183,6 +219,8 @@ data class AppSettings(
     val appearance: AppearanceSettings = AppearanceSettings(),
     /** 学习卡片单词的字母间隔（em，0 = 紧密）。 */
     val wordLetterSpacingEm: Float = DEFAULT_WORD_LETTER_SPACING_EM,
+    /** 学习卡片单词颜色（ARGB）；null 跟随主题。 */
+    val wordColorArgb: Int? = null,
 
     // 全局发音库
     val globalBritishAudioLibraryUri: String? = null,
@@ -210,8 +248,8 @@ data class AppSettings(
 
         const val DEFAULT_SHAKE_SENSITIVITY = 0.5f
 
-        /** 单词字母间隔（em）：默认略微拉开，便于阅读。 */
-        const val DEFAULT_WORD_LETTER_SPACING_EM = 0.12f
+        /** 单词字母间隔（em）：默认接近正常字距（参考卡片排版），可在设置中调大。 */
+        const val DEFAULT_WORD_LETTER_SPACING_EM = 0.02f
         const val MIN_WORD_LETTER_SPACING_EM = 0f
         const val MAX_WORD_LETTER_SPACING_EM = 0.6f
 

@@ -4,6 +4,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +45,8 @@ fun WorlWindowNavHost(
     Scaffold(
         // 背景由 AppBackground（底色/图片/遮罩）统一绘制，容器保持透明。
         containerColor = Color.Transparent,
+        // 透明容器推导不出内容色（Unspecified 会退回黑色文字），显式给出。
+        contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             if (isTopLevel) {
                 WorlWindowBottomBar(navController = navController, currentRoute = currentRoute)

@@ -9,6 +9,7 @@ import worlwindow.app.parser.MdxEntry
 import worlwindow.app.parser.MdxHeader
 import worlwindow.app.parser.MdxKeyLocation
 import worlwindow.app.parser.MdxParser
+import worlwindow.app.util.AppLog
 import java.nio.channels.SeekableByteChannel
 
 /**
@@ -35,6 +36,15 @@ class MdxParserImpl(
      */
     private val articleCache = LinkedHashMap<String, String>(32, 0.75f, true)
     private var articleCacheChars = 0L
+
+    /** 内存紧张时释放结构与正文缓存；下次使用时按需重建。 */
+    override fun clearCaches() {
+        synchronized(structureCache) { structureCache.clear() }
+        synchronized(articleCache) {
+            articleCache.clear()
+            articleCacheChars = 0L
+        }
+    }
 
     override suspend fun readHeader(uri: Uri): MdxHeader = withStructure(uri) { _, structure ->
         structure.header
@@ -72,6 +82,11 @@ class MdxParserImpl(
             locations.map { location ->
                 readArticleCached(uri, channel, structure, location.offset, location.length)
             }
+        }
+
+    override suspend fun findKeyLocations(uri: Uri, word: String): List<MdxKeyLocation> =
+        withStructure(uri) { channel, structure ->
+            reader.findKeyLocations(channel, structure, word)
         }
 
     /** 带 LRU 缓存的单条正文读取（多线程并发访问，缓存需同步）。 */
@@ -116,6 +131,14 @@ class MdxParserImpl(
                 ?.takeIf { it.first == fileSize }
                 ?.second
             val structure = cached ?: reader.readStructure(channel).also { parsed ->
+                // 词典格式差异（加密标记、索引兜底扫描）在日志里留痕，便于排查导入问题。
+                AppLog.i(
+                    "MDX",
+                    "解析 ${uri.lastPathSegment}: entries=${parsed.header.entryCount} " +
+                        "encoding=${parsed.encoding} encrypted=${parsed.encrypted} " +
+                        "keyIndexScanned=${parsed.keyIndexScanned} keyBlocks=${parsed.keyBlocks.size} " +
+                        "recordBlocks=${parsed.recordBlocks.size}",
+                )
                 synchronized(structureCache) {
                     structureCache[key] = fileSize to parsed
                     while (structureCache.size > MAX_CACHED_STRUCTURES) {

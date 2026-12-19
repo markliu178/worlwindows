@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +31,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import worlwindow.app.R
+import worlwindow.app.data.settings.DarkMode
 import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.domain.search.SearchResultGroup
@@ -63,6 +69,8 @@ fun SearchScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val groups = state.groups
+    val darkMode by viewModel.darkMode.collectAsStateWithLifecycle()
+    var themeMenuExpanded by remember { mutableStateOf(false) }
 
     // 确认键搜索：直接打开首条命中（最高优先级词典的第一条），无需在结果列表里选词典。
     // 先消费再导航，从详情返回后不会再次自动打开。
@@ -77,15 +85,63 @@ fun SearchScreen(
             .fillMaxSize()
             .padding(horizontal = 20.dp),
     ) {
-        Text(
-            text = stringResource(R.string.app_name),
-            style = MaterialTheme.typography.headlineLarge,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
+        // 标题居中，右上角是夜间模式开关（跟随系统 / 浅色 / 深色）。
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 40.dp),
-        )
+        ) {
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                IconButton(onClick = { themeMenuExpanded = true }) {
+                    Icon(
+                        imageVector = when (darkMode) {
+                            DarkMode.SYSTEM -> AppIcons.AutoMode
+                            DarkMode.LIGHT -> AppIcons.LightMode
+                            DarkMode.DARK -> AppIcons.DarkMode
+                        },
+                        contentDescription = "夜间模式",
+                    )
+                }
+                DropdownMenu(
+                    expanded = themeMenuExpanded,
+                    onDismissRequest = { themeMenuExpanded = false },
+                ) {
+                    listOf(
+                        DarkMode.SYSTEM to "跟随系统",
+                        DarkMode.LIGHT to "浅色",
+                        DarkMode.DARK to "深色",
+                    ).forEach { (mode, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = when (mode) {
+                                        DarkMode.SYSTEM -> AppIcons.AutoMode
+                                        DarkMode.LIGHT -> AppIcons.LightMode
+                                        DarkMode.DARK -> AppIcons.DarkMode
+                                    },
+                                    contentDescription = null,
+                                )
+                            },
+                            trailingIcon = {
+                                if (mode == darkMode) Text("✓")
+                            },
+                            onClick = {
+                                viewModel.setDarkMode(mode)
+                                themeMenuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
         Spacer(Modifier.weight(1f))
         OutlinedTextField(
             value = state.query,

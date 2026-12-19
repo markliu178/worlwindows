@@ -10,10 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,13 +71,13 @@ fun DictionaryBookHeader(
     resourceFolderUri: String? = null,
 ) {
     val coverImageUri = rememberDictionaryCoverImageUri(resourceFolderUri)
-    val coverShape = RoundedCornerShape(14.dp)
+    val coverShape = RoundedCornerShape(12.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            // 最小高度 132dp；系统字体放大时按内容自适应增高，避免底部“词条/状态”数值被裁切。
-            .heightIn(min = 132.dp)
-            .height(IntrinsicSize.Min)
+            // 紧凑高度：书封固定尺寸，卡片高度只由右侧文字内容决定，
+            // 不再让封面图片的原始尺寸把整张卡撑高（系统字体放大时自适应）。
+            .heightIn(min = 112.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(
                 Brush.linearGradient(
@@ -90,11 +88,11 @@ fun DictionaryBookHeader(
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 左：书封。
+        // 左：书封。固定紧凑尺寸，图片只做等比裁切缩放，不参与行高计算。
         Box(
             modifier = Modifier
-                .width(96.dp)
-                .fillMaxHeight()
+                .width(72.dp)
+                .height(96.dp)
                 .clip(coverShape),
         ) {
             val imageBitmap = rememberCoverImageBitmap(coverImageUri)
@@ -117,53 +115,53 @@ fun DictionaryBookHeader(
                 Text(
                     text = coverText,
                     color = Color.White,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                        .padding(horizontal = 5.dp, vertical = 6.dp)
                         .weight(1f),
                 )
                 if (imageBitmap == null) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
                             .background(CoverDark),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Canvas(modifier = Modifier.size(22.dp)) {
+                        Canvas(modifier = Modifier.size(14.dp)) {
                             drawPlayTriangle(CoverOrange)
                         }
                     }
                 } else {
-                    Spacer(Modifier.height(46.dp))
+                    Spacer(Modifier.height(30.dp))
                 }
                 if (day != null) {
                     Text(
                         text = "第${day}天",
                         color = Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(CoverDark)
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 3.dp),
                     )
                 } else {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
                 }
             }
         }
 
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(12.dp))
 
         // 右：标题、更换、进度、统计。
-        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+        Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = title,
@@ -260,15 +258,37 @@ private fun rememberCoverImageBitmap(uri: Uri?): androidx.compose.ui.graphics.Im
             null
         } else {
             withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        BitmapFactory.decodeStream(input)?.asImageBitmap()
-                    }
-                }.getOrNull()
+                runCatching { decodeDownsampledBitmap(context, uri)?.asImageBitmap() }.getOrNull()
             }
         }
     }
     return bitmap
+}
+
+/**
+ * 封面按目标尺寸降采样解码：书封只有 72×96dp，原图（常见几百甚至几千像素）
+ * 整张解码既浪费内存也会拖慢页面切换。
+ */
+private fun decodeDownsampledBitmap(
+    context: Context,
+    uri: Uri,
+    maxSizePx: Int = 256,
+): android.graphics.Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input, null, bounds)
+    } ?: return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (bounds.outWidth / (sampleSize * 2) >= maxSizePx ||
+        bounds.outHeight / (sampleSize * 2) >= maxSizePx
+    ) {
+        sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return context.contentResolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input, null, options)
+    }
 }
 
 private fun DrawScope.drawPlayTriangle(color: Color) {

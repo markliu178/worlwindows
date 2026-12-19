@@ -7,7 +7,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -21,8 +23,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import worlwindow.app.WorlWindowApplication
+import worlwindow.app.audio.AudioAccent
 import worlwindow.app.audio.AudioRepository
+import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.local.entity.EntryEntity
+import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.session.CachedStudySession
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.Accent
@@ -35,6 +40,7 @@ import worlwindow.app.engine.StudyAction
 import worlwindow.app.engine.StudyCard
 import worlwindow.app.engine.StudyMode
 import worlwindow.app.engine.StudySessionController
+import worlwindow.app.engine.StudySessionState
 import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.mdx.DefinitionFilter
 import worlwindow.app.parser.mdx.MdxArticleParser
@@ -59,6 +65,11 @@ data class CardContent(
     val reappearance: Boolean = false,
     /** 词条 HTML 中 sound:// 音频引用（第 9 层发音优先命中）。 */
     val soundRefs: List<String> = emptyList(),
+    /**
+     * 发音查询用的词：跟随跳转关联（Refer to X / @@@LINK=X）时为最终目标词，
+     * 否则同 [wordKey]。学习进度始终记在 [wordKey] 上。
+     */
+    val pronounceWord: String = wordKey,
     /** 占位卡：切卡瞬间先显示单词，完整释义/例句后台补全（避免切卡等待解析卡顿）。 */
     val placeholder: Boolean = false,
     /**
@@ -87,6 +98,8 @@ data class CardUiState(
     val landscapeButtonOrder: List<QuickButton> = AppSettings.DEFAULT_LANDSCAPE_BUTTON_ORDER,
     /** 学习卡片单词字母间隔（em，可在设置中调整）。 */
     val wordLetterSpacingEm: Float = AppSettings.DEFAULT_WORD_LETTER_SPACING_EM,
+    /** 学习卡片单词颜色（ARGB）；null 跟随主题。 */
+    val wordColorArgb: Int? = null,
     /** 滑动手势角度（需求 五.11，决定四个方向区间）。 */
     val gestureAngleDegrees: Int = AppSettings.DEFAULT_GESTURE_ANGLE_DEGREES,
     /** 摇一摇灵敏度（需求 五.12）。 */
@@ -146,6 +159,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     /** 串行化卡片操作：快速连续滑动/快速学习/摇一摇不得并发改写会话状态与播放器。 */
     private val actionMutex = Mutex()
 
+    /**
+     * 尚未完成的学习操作数。大于 0 时不做乐观预览：
+     * 此时会话状态还在推进中，预览可能与最终换卡结果不一致（会闪出一张错卡）。
+     */
+    private var pendingActions = 0
+
     /** 当前卡内容补全任务（占位卡先展示，完整词条解析完再回填）。 */
     private var cardDisplayJob: Job? = null
     private var cardDisplayGeneration = 0
@@ -157,15 +176,25 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     /** 后续卡片正文预取任务：提前解析下一批词条，降低首次切词卡顿。 */
     private var prefetchJob: Job? = null
 
+    /** 预取队列：换卡时整体替换为目标，但不取消正在进行的读取（避免快速滑动永远预取不完）。 */
+    private val prefetchQueue = ArrayDeque<StudyCard>()
+
     /** 最近一次自动发音的时长（快速学习反馈计时，需求 八.5）。 */
     private var lastAutoPronounceDurationMs = 0L
 
     /** 最近展示过的卡（wordKey + 是否重现），自动发音去重。 */
     private var lastShownCard: Pair<String, Boolean>? = null
 
-    /** 展示序号：每次真正换卡自增；同一张卡被重复镜像时保持不变。 */
+    /**
+     * 展示序号：按“队列位置 + 单词 + 是否重现”判断是否换卡。
+     * 必须包含队列位置：同一个单词的连续重现卡 wordKey/reappearance 完全相同，
+     * 只用单词判断会导致换卡后界面不切换（第一次滑动“无效”，要再滑一次）。
+     */
     private var presentationCounter = 0L
-    private var lastPresentationId = 0L
+    private var lastPresentationKey: PresentationKey? = null
+
+    /** 当前已展示的展示序号；重复镜像同一张卡时据此跳过重启动画/加载。 */
+    private var shownPresentationId = 0L
 
     private val _state = MutableStateFlow(CardUiState())
     val state: StateFlow<CardUiState> = _state.asStateFlow()
@@ -269,8 +298,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 发音按钮（第 9 层，需求 十.4）：只使用全局发音库，口音按设置，
-     * 不查当前词典；无音频静音，不提示。
+     * 底部喇叭按钮（第 9 层，需求 十.4）：只使用全局发音库（词典 Tab 中设置的文件夹），
+     * 不查当前学习词典；口音按设置。自动发音与音标点击才走词典内音频。
      */
     fun onPronounce() {
         val current = _card.value ?: return
@@ -279,7 +308,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 playTracked {
                     audioRepository.playGlobalPronunciation(
-                        wordKey = current.wordKey,
+                        // 全局发音库按头词索引：先试 ironically，再试跟随后的 ironic。
+                        wordKeys = AudioAccent.globalWordCandidates(
+                            current.wordKey,
+                            current.pronounceWord,
+                        ),
                         accent = settings.accent,
                         globalLibraryUri = globalLibraryUriFor(settings.accent),
                     )
@@ -294,8 +327,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 音标点击发音（第 9 层，需求 十.2–十.3）：当前词典对应口音频优先，
-     * 缺失回退对应口音的全局发音库。
+     * 音标点击发音（第 9 层）：只用当前学习词典对应口音的音频，不查全局库。
      */
     fun onPhoneticPronounce(accent: Accent) {
         val current = _card.value ?: return
@@ -304,11 +336,10 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 playTracked {
                     audioRepository.playPronunciation(
-                        wordKey = current.wordKey,
+                        wordKey = current.pronounceWord,
                         accent = accent,
                         dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
                         soundRefs = current.soundRefs,
-                        globalLibraryUri = globalLibraryUriFor(accent),
                     )
                 }
             } catch (error: CancellationException) {
@@ -354,54 +385,104 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------- 横屏常驻详情（第 8 层）
 
+    /** 横屏常驻详情中一本词典的内容。 */
+    data class ArticleSection(
+        val dictionaryId: String,
+        val dictionaryName: String,
+        val html: String,
+    )
+
     /** 横屏中左栏常驻详情的加载状态（需求 十二.3；固定文案“无”“解析失败”）。 */
     sealed interface LandscapeArticle {
         data object NotFound : LandscapeArticle
         data object ParseFailed : LandscapeArticle
-        data class Content(val html: String) : LandscapeArticle
+        data class Content(val sections: List<ArticleSection>) : LandscapeArticle
+    }
+
+    /** 横屏常驻详情缓存：词 → 各词典 section；容量有上限，长时间学习不会无限增长。 */
+    private val landscapeArticleCache = object : LinkedHashMap<String, LandscapeArticle>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LandscapeArticle>?): Boolean =
+            size > MAX_CACHED_ARTICLES
     }
 
     /**
-     * 横屏中左栏完整 MDX 详情（需求 十二.3）：读取词条原文。
-     * 原文按记录位置回读 MDX（索引导入不再整库保存原文）；旧版本导入且已保存原文的直接使用。
+     * 横屏中左栏完整 MDX 详情（需求 十二.3）：读取所有命中词典的词条原文。
+     *
+     * 与详情页同一套规则：只查解析完成的词典、并行读取、按词典 priority 顺序返回；
+     * 原文按记录位置回读 MDX（索引导入不再整库保存原文）。
+     * 单本词典失败不拖垮整体；无内容且全部失败时返回解析失败。
      */
-    suspend fun loadArticle(word: String, dictionaryId: String?): LandscapeArticle =
-        withContext(Dispatchers.IO) {
-            val targetDictionaryId = dictionaryId?.takeIf { it.isNotBlank() }
-                ?: _state.value.dictionaryId.takeIf { it.isNotEmpty() }
-                ?: return@withContext LandscapeArticle.NotFound
-            val dictionary = dictionaryRepository.findById(targetDictionaryId)
-                ?: return@withContext LandscapeArticle.NotFound
-            val entry = dictionaryRepository
-                .findExactEntriesWithContent(targetDictionaryId, WordKey.of(word), 1)
-                .firstOrNull()
-                ?: return@withContext LandscapeArticle.NotFound
-            val rawArticle = if (entry.rawHtml.isNotBlank()) {
+    suspend fun loadArticle(word: String): LandscapeArticle = withContext(Dispatchers.IO) {
+        val folded = WordKey.of(word)
+        if (folded.isEmpty()) return@withContext LandscapeArticle.NotFound
+        synchronized(landscapeArticleCache) {
+            landscapeArticleCache[folded]
+        }?.let { return@withContext it }
+
+        val dictionaries = dictionaryRepository.getAll()
+            .filter { it.parseStatus == ParseStatus.READY.name }
+        val results = coroutineScope {
+            dictionaries.map { dictionary ->
+                async(Dispatchers.IO) {
+                    try {
+                        buildArticleSection(dictionary, folded) to false
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        // 单本词典解析失败不应拖垮整个详情（含 Error，如畸形 HTML 的栈溢出）。
+                        AppLog.e(TAG, "横屏详情“${dictionary.name}”解析 $word 失败", error)
+                        null to true
+                    }
+                }
+            }.map { it.await() }
+        }
+        val sections = results.mapNotNull { it.first }
+        val anyFailure = results.any { it.second }
+        val article: LandscapeArticle = when {
+            sections.isNotEmpty() -> LandscapeArticle.Content(sections)
+            anyFailure -> LandscapeArticle.ParseFailed
+            else -> LandscapeArticle.NotFound
+        }
+        synchronized(landscapeArticleCache) { landscapeArticleCache[folded] = article }
+        article
+    }
+
+    /** 单本词典的横屏详情内容；未命中返回 null。 */
+    private suspend fun buildArticleSection(
+        dictionary: DictionaryEntity,
+        foldedWord: String,
+    ): ArticleSection? {
+        val entries = dictionaryRepository
+            .findExactEntriesWithContent(dictionary.id, foldedWord, SECTION_ENTRY_LIMIT)
+        if (entries.isEmpty()) return null
+
+        val parts = mutableListOf<String>()
+        for (entry in entries) {
+            val article = if (entry.rawHtml.isNotBlank()) {
                 entry.rawHtml
             } else {
-                runCatching {
-                    mdxParser.readArticle(
-                        Uri.parse(dictionary.mdxUri),
-                        entry.articleOffset,
-                        entry.articleLength,
-                    )
-                }.getOrNull()
+                mdxParser.readArticle(
+                    Uri.parse(dictionary.mdxUri),
+                    entry.articleOffset,
+                    entry.articleLength,
+                )
             }
-            if (rawArticle.isNullOrBlank()) {
-                // 词条存在但原文读取失败：解析失败（需求 十一.7）。
-                return@withContext LandscapeArticle.ParseFailed
-            }
-            val resourceFolderUri = container.resolveResourceFolderUri(dictionary)
-            val folderFiles = container.dictionaryFolderFiles(resourceFolderUri)
-            LandscapeArticle.Content(
-                enhanceDictionaryArticle(
-                    html = rawArticle,
-                    dictionaryName = dictionary.name,
-                    mddUris = dictionary.mddUris,
-                    folderFiles = folderFiles,
-                ),
-            )
+            if (article.isNotBlank()) parts += article
         }
+        if (parts.isEmpty()) return null
+        val rawHtml = parts.joinToString("\n<hr>\n").trim()
+        if (rawHtml.isEmpty()) return null
+
+        val resourceFolderUri = container.resolveResourceFolderUri(dictionary)
+        val folderFiles = container.dictionaryFolderFiles(resourceFolderUri)
+        val html = enhanceDictionaryArticle(
+            html = rawHtml,
+            dictionaryName = dictionary.name,
+            mddUris = dictionary.mddUris,
+            folderFiles = folderFiles,
+        )
+        return ArticleSection(dictionary.id, dictionary.name, html)
+    }
 
     /** 横屏常驻详情的 MDD 资源提供者（同详情页拦截规则）。 */
     suspend fun mddProviderFor(dictionaryId: String?): MddResourceProvider? {
@@ -462,7 +543,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         vibrate()
         playSwipeSoundNonBlocking()
         launchAction {
-            controller.undoLast()
+            controller.undoLast(earlyMirror())
             afterOperation(0L)
             // 背屏模式：回到上一张后重新朗读该卡（需求 九.7）。
             if (backScreenActive) restartBackScreenLoop()
@@ -612,6 +693,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 buttonOrder = settings.portraitButtonOrder,
                 landscapeButtonOrder = settings.landscapeButtonOrder,
                 wordLetterSpacingEm = settings.wordLetterSpacingEm,
+                wordColorArgb = settings.wordColorArgb,
             )
             return
         }
@@ -630,6 +712,33 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             displayWords = displayWords,
         )
         quickLearn = container.createQuickLearnController(settings)
+        // 预热全局发音库（只解析文件夹与 MDD 列表），底部喇叭首次点击不再等待 SAF 扫描。
+        viewModelScope.launch {
+            audioRepository.prewarmGlobalLibrary(
+                globalLibraryUriFor(settings.accent),
+                settings.accent,
+            )
+        }
+        // 预热滑动音效：首次滑动不再等 SoundPool 解码，音效与动画同时开始。
+        if (settings.swipeSoundEnabled) {
+            viewModelScope.launch {
+                audioRepository.preloadSwipeSound(
+                    builtInId = settings.builtInSwipeSoundId,
+                    customUri = settings.swipeSoundUri,
+                )
+            }
+        }
+        // 设置可能在卡片页存活期间被修改（学习 Tab 的滑块）：实时同步手感相关项，
+        // 摇一摇灵敏度与手势角度不需要退出重进卡片页。
+        viewModelScope.launch {
+            settingsRepository.observe().collect { latest ->
+                settings = latest
+                _state.value = _state.value.copy(
+                    shakeSensitivity = latest.shakeSensitivity,
+                    gestureAngleDegrees = latest.gestureAngleDegrees,
+                )
+            }
+        }
         backScreen.quickLearnEnabled = false
 
         // 背屏学习模式（第 10 层，需求 九）：会话进行中才允许锁屏进入；由控制器状态驱动循环。
@@ -645,6 +754,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             buttonOrder = settings.portraitButtonOrder,
             landscapeButtonOrder = settings.landscapeButtonOrder,
             wordLetterSpacingEm = settings.wordLetterSpacingEm,
+            wordColorArgb = settings.wordColorArgb,
             gestureAngleDegrees = settings.gestureAngleDegrees,
             shakeSensitivity = settings.shakeSensitivity,
         )
@@ -668,18 +778,83 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
      * 避免 viewModelScope 的未捕获异常直接导致应用闪退。
      */
     private fun launchAction(block: suspend () -> Unit) {
+        pendingActions++
         viewModelScope.launch {
-            actionMutex.withLock {
-                if (exited) return@withLock
-                try {
-                    block()
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    AppLog.e(TAG, "study action failed", error)
-                    safeMirrorAfterFailure()
+            try {
+                actionMutex.withLock {
+                    if (exited) return@withLock
+                    try {
+                        block()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        AppLog.e(TAG, "study action failed", error)
+                        safeMirrorAfterFailure()
+                    }
                 }
+            } finally {
+                pendingActions--
             }
+        }
+    }
+
+    /**
+     * 内存状态更新后立即切卡的镜像回调：滑动动画不必等数据库写入。
+     *
+     * 只把相邻卡放到卡片位置（预览），不启动正文加载/发音/预取：
+     * 这些都等落库后的正式镜像再做，避免读到尚未写入的进度。
+     * 背屏模式由背屏循环自己刷新卡片，不提前镜像，避免与朗读循环互相打断。
+     */
+    private fun earlyMirror(): ((StudySessionState) -> Unit)? {
+        if (backScreenActive) return null
+        return { state ->
+            mirrorSessionNumbers(state)
+            state.currentCard?.let { previewCard(it, state.currentIndex) }
+        }
+    }
+
+    /** 相邻卡的即时内容（缓存或单词占位）；纯内存读取，不碰加载/发音状态。 */
+    private fun cardPreview(card: StudyCard, index: Int): CardContent {
+        val presentationId = presentationIdFor(card, index)
+        val cached = contentCache[card.wordKey]
+        return cached?.copy(
+            presentationId = presentationId,
+            reappearance = card.reappearance,
+        ) ?: CardContent(
+            wordKey = card.wordKey,
+            displayWord = card.displayWord,
+            reappearance = card.reappearance,
+            placeholder = true,
+            presentationId = presentationId,
+        )
+    }
+
+    /**
+     * 拖动/松手时的同步预览（不查数据库）：
+     * 右滑/上滑是下一张，左滑在可撤回时是上一张；下滑只进详情，不预览。
+     */
+    fun peekCard(direction: SwipeDirection): CardContent? {
+        // 还有操作在推进会话时，队列下标不可靠：交给镜像路径，不做预览。
+        if (pendingActions > 0) return null
+        val session = controller.state
+        val delta = when (direction) {
+            SwipeDirection.RIGHT, SwipeDirection.UP -> 1
+            SwipeDirection.LEFT -> if (session.canUndo) -1 else return null
+            SwipeDirection.DOWN -> return null
+        }
+        val index = session.currentIndex + delta
+        val card = session.cards.getOrNull(index) ?: return null
+        return cardPreview(card, index)
+    }
+
+    /**
+     * 乐观预览：立即在卡片位置显示某张卡（内容取自缓存，未命中则先显示单词占位）。
+     * 不更新 [shownPresentationId] 与 [lastShownCard]，随后的正式镜像会补齐正文与发音。
+     */
+    private fun previewCard(card: StudyCard, index: Int) {
+        val preview = cardPreview(card, index)
+        if (_card.value != preview) {
+            publishCard(preview)
         }
     }
 
@@ -689,7 +864,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         if (fromSwipe) playSwipeSoundNonBlocking()
         launchAction {
             AppLog.d(TAG, "操作 $action 当前=${controller.state.currentCard?.wordKey}")
-            controller.perform(action, System.currentTimeMillis())
+            controller.perform(action, System.currentTimeMillis(), earlyMirror())
             logSessionPosition(action.name)
             afterOperation(0L)
         }
@@ -701,7 +876,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         playSwipeSoundNonBlocking()
         launchAction {
             AppLog.d(TAG, "撤回 当前=${controller.state.currentCard?.wordKey}")
-            controller.undoLast()
+            controller.undoLast(earlyMirror())
             logSessionPosition("UNDO")
             afterOperation(0L)
         }
@@ -751,13 +926,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     /** 把 engine 会话状态镜像到 UI 状态流；切卡立即展示，内容/发音后台异步处理。 */
     private fun mirrorSessionState() {
         val sessionState = controller.state
-        _state.value = _state.value.copy(
-            a = sessionState.completedCount,
-            b = sessionState.plannedTotal,
-            canUndo = sessionState.canUndo,
-            exhausted = sessionState.exhausted,
-        )
-        showCard(sessionState.currentCard)
+        mirrorSessionNumbers(sessionState)
+        showCard(sessionState.currentCard, sessionState.currentIndex)
     }
 
     /**
@@ -766,28 +936,70 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
      * - 同时取消上一张卡尚未开始播放的发音任务（已开始播放的音频不打断，新卡发音等其播完再开始）；
      * - 预取后续卡片正文，减少首次切新词卡顿。
      */
-    private fun showCard(card: StudyCard?) {
-        val displayGeneration = ++cardDisplayGeneration
-        cardDisplayJob?.cancel()
-        prefetchJob?.cancel()
-        cancelAutoPronounce()
-        lastAutoPronounceDurationMs = 0L
-        if (card == null) {
-            _card.value = null
+    /**
+     * 当前卡内容的唯一写入口：展示序号只增不减。
+     *
+     * 预览、正式镜像、占位卡补全、撤回、背屏循环都是异步任务，任何一次过期写入
+     * 都会让旧卡重新出现在界面上（慢放视频里能看到旧卡闪回一帧）。序号更旧的
+     * 写入一律丢弃并记日志，日志里能直接看到是谁试图写回旧卡。
+     */
+    private fun publishCard(content: CardContent?) {
+        val current = _card.value
+        if (content != null && current != null && content.presentationId < current.presentationId) {
+            AppLog.w(
+                TAG,
+                "丢弃过期卡片 #${content.presentationId} ${content.wordKey} " +
+                    "当前=#${current.presentationId} ${current.wordKey}",
+            )
             return
         }
-        val isNewCard = (card.wordKey to card.reappearance) != lastShownCard
-        val presentationId = presentationIdFor(card)
+        _card.value = content
+    }
+
+    private fun showCard(card: StudyCard?, index: Int) {
+        if (card == null) {
+            cardDisplayGeneration += 1
+            cardDisplayJob?.cancel()
+            cancelAutoPronounce()
+            lastAutoPronounceDurationMs = 0L
+            shownPresentationId = 0L
+            publishCard(null)
+            return
+        }
+        val presentationId = presentationIdFor(card, index)
+        // 同一张卡的重复镜像（先切卡、落库完成后各镜像一次）：不重启动画与内容加载。
+        if (presentationId == shownPresentationId) {
+            val current = _card.value
+            if (current != null) {
+                if (current.reappearance != card.reappearance) {
+                    publishCard(current.copy(reappearance = card.reappearance))
+                }
+                if (!current.placeholder || cardDisplayJob?.isActive == true) {
+                    return
+                }
+            }
+        }
+        shownPresentationId = presentationId
+
+        val displayGeneration = ++cardDisplayGeneration
+        cardDisplayJob?.cancel()
+        cancelAutoPronounce()
+        lastAutoPronounceDurationMs = 0L
+        val shownKey = card.wordKey to card.reappearance
+        val isNewCard = shownKey != lastShownCard
+        lastShownCard = shownKey
         val cached = if (contentCache.containsKey(card.wordKey)) contentCache[card.wordKey] else null
-        _card.value = cached?.copy(
-            presentationId = presentationId,
-            reappearance = card.reappearance,
-        ) ?: CardContent(
-            wordKey = card.wordKey,
-            displayWord = card.displayWord,
-            reappearance = card.reappearance,
-            placeholder = true,
-            presentationId = presentationId,
+        publishCard(
+            cached?.copy(
+                presentationId = presentationId,
+                reappearance = card.reappearance,
+            ) ?: CardContent(
+                wordKey = card.wordKey,
+                displayWord = card.displayWord,
+                reappearance = card.reappearance,
+                placeholder = true,
+                presentationId = presentationId,
+            ),
         )
         if (isNewCard) {
             AppLog.d(
@@ -814,9 +1026,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 null
             } ?: return@launch
             if (exited || displayGeneration != cardDisplayGeneration) return@launch
-            _card.value = content.copy(
-                presentationId = presentationId,
-                reappearance = card.reappearance,
+            publishCard(
+                content.copy(
+                    presentationId = presentationId,
+                    reappearance = card.reappearance,
+                ),
             )
             if (isNewCard && !backScreenActive && settings.autoPronounceEnabled) {
                 startAutoPronounce(content, displayGeneration)
@@ -826,17 +1040,27 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 当前卡片的展示序号：只有真正换卡（含同一单词重现、撤回后回到同一张卡）才自增；
-     * 占位卡补全内容、同一张卡被重复镜像时保持不变，滑动容器据此复位位移。
+     * 当前卡片的展示序号：只有真正换卡才自增。
+     *
+     * 队列位置是关键：同一单词的多张连续重现卡 wordKey/reappearance 相同，
+     * 但 index 不同，必须视为换卡；占位卡补全内容、同一张卡被重复镜像时 index 不变，
+     * 序号保持不变，滑动容器据此复位位移。
      */
-    private fun presentationIdFor(card: StudyCard): Long {
-        val shownKey = card.wordKey to card.reappearance
-        if (shownKey != lastShownCard) {
-            lastShownCard = shownKey
-            lastPresentationId = ++presentationCounter
+    private fun presentationIdFor(card: StudyCard, index: Int): Long {
+        val key = PresentationKey(index, card.wordKey, card.reappearance)
+        if (key != lastPresentationKey) {
+            lastPresentationKey = key
+            presentationCounter += 1
         }
-        return lastPresentationId
+        return presentationCounter
     }
+
+    /** 换卡判定键：队列位置 + 单词 + 是否重现。 */
+    private data class PresentationKey(
+        val index: Int,
+        val wordKey: String,
+        val reappearance: Boolean,
+    )
 
     /** 取消尚未开始播放的自动发音任务；已开始播放的音频由 MddAudioPlayer 自然播完。 */
     private fun cancelAutoPronounce() {
@@ -866,11 +1090,10 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 val duration = withTimeoutOrNull(AUTO_PRONOUNCE_TIMEOUT_MS) {
                     playTracked {
                         audioRepository.playPronunciation(
-                            wordKey = content.wordKey,
+                            wordKey = content.pronounceWord,
                             accent = settings.accent,
                             dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
                             soundRefs = content.soundRefs,
-                            globalLibraryUri = globalLibraryUriFor(settings.accent),
                         )
                     }
                 }
@@ -885,21 +1108,29 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 后台预取当前卡之后若干张卡的正文，避免首次切到新词时现场解析 MDX 造成卡顿。 */
+    /**
+     * 后台预取当前卡之后若干张卡的正文，避免首次切到新词时现场解析 MDX 造成卡顿。
+     *
+     * 只替换队列、不取消正在进行的读取：快速连续滑动时旧任务做完手头这张后，
+     * 立即接着做最新队列，而不是每次换卡都从头再来、永远预取不到。
+     */
     private fun schedulePrefetch() {
-        prefetchJob?.cancel()
         if (exited) return
         val state = controller.state
         if (state.exhausted) return
         val targets = state.cards
-            .drop(state.currentIndex)
+            .drop(state.currentIndex + 1)
             .distinctBy { it.wordKey }
             .filterNot { contentCache.containsKey(it.wordKey) }
             .take(PREFETCH_CARD_COUNT)
-        if (targets.isEmpty()) return
+        prefetchQueue.clear()
+        prefetchQueue.addAll(targets)
+        if (prefetchJob?.isActive == true) return
         prefetchJob = viewModelScope.launch {
-            for (target in targets) {
-                if (exited) return@launch
+            while (true) {
+                val target = prefetchQueue.removeFirstOrNull() ?: break
+                if (exited) break
+                if (contentCache.containsKey(target.wordKey)) continue
                 try {
                     loadCardContent(target)
                 } catch (error: CancellationException) {
@@ -934,9 +1165,14 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                     phoneticUs = entry?.phoneticUs,
                     definitions = definitions.take(AppConstants.MAX_DEFINITION_LINES_ON_CARD),
                     hasMoreDefinitions = definitions.size > AppConstants.MAX_DEFINITION_LINES_ON_CARD,
-                    example = examples.firstOrNull { it.isNotBlank() },
+                    // 优先纯英文例句（词典常把英文例句与其中文翻译放在同一块），没有再退回第一条。
+                    example = examples.firstOrNull {
+                        it.isNotBlank() && !DefinitionFilter.containsChinese(it)
+                    } ?: examples.firstOrNull { it.isNotBlank() },
                     reappearance = card.reappearance,
                     soundRefs = entry?.let(::soundRefsOf) ?: emptyList(),
+                    pronounceWord = entry?.redirectTarget?.takeIf { it.isNotBlank() }
+                        ?: card.wordKey,
                 )
             } catch (error: CancellationException) {
                 throw error
@@ -1046,7 +1282,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 每张卡切换时中英文各读一次（需求 九.7）。
                 val content = loadCardContent(card)
-                _card.value = content?.copy(presentationId = presentationIdFor(card))
+                publishCard(
+                    content?.copy(
+                        presentationId = presentationIdFor(card, sessionState.currentIndex),
+                    ),
+                )
                 mirrorSessionNumbers()
                 if (content != null) {
                     try {
@@ -1107,11 +1347,10 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         val english: suspend () -> Unit = {
             val durationMs = playTracked {
                 audioRepository.playPronunciation(
-                    wordKey = content.wordKey,
+                    wordKey = content.pronounceWord,
                     accent = settings.accent,
                     dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
                     soundRefs = content.soundRefs,
-                    globalLibraryUri = globalLibraryUriFor(settings.accent),
                 )
             }
             // 无英文音频时静音（durationMs = 0）。
@@ -1150,8 +1389,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 只刷新 a/b、可撤回与完成状态，不触发自动发音。 */
-    private fun mirrorSessionNumbers() {
-        val sessionState = controller.state
+    private fun mirrorSessionNumbers(sessionState: StudySessionState = controller.state) {
         _state.value = _state.value.copy(
             a = sessionState.completedCount,
             b = sessionState.plannedTotal,
@@ -1275,7 +1513,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             actionMutex.withLock {
                 if (exited) return@withLock
                 try {
-                    controller.performQuickLearn(System.currentTimeMillis())
+                    controller.performQuickLearn(System.currentTimeMillis(), earlyMirror())
                     afterOperation(0L)
                 } catch (error: CancellationException) {
                     throw error
@@ -1305,6 +1543,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
         /** 词条内容缓存上限（张）。 */
         const val MAX_CACHED_CARDS = 64
+
+        /** 横屏详情缓存上限（词）。 */
+        const val MAX_CACHED_ARTICLES = 8
+
+        /** 单本词典最多拼接的词条记录数（与详情页一致）。 */
+        const val SECTION_ENTRY_LIMIT = 5
 
         /** 释义中的 HTML 标签（背屏 TTS 朗读前去除）。 */
         val HTML_TAG_REGEX = Regex("<[^>]+>")

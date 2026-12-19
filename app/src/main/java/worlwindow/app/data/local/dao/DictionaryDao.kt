@@ -22,6 +22,14 @@ interface DictionaryDao {
     @Query("SELECT * FROM dictionaries WHERE name = :name COLLATE NOCASE LIMIT 1")
     suspend fun findByName(name: String): DictionaryEntity?
 
+    /** 按 MDX 原始名查找（`name` 可能已被用户重命名）。 */
+    @Query("SELECT * FROM dictionaries WHERE sourceName = :name COLLATE NOCASE LIMIT 1")
+    suspend fun findBySourceName(name: String): DictionaryEntity?
+
+    /** 只改显示名；sourceName 保持不变，重新扫描仍识别为同一本词典。 */
+    @Query("UPDATE dictionaries SET name = :name, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateName(id: String, name: String, updatedAt: Long)
+
     @Upsert
     suspend fun upsert(dictionary: DictionaryEntity)
 

@@ -24,4 +24,13 @@ interface MdxParser {
 
     /** 批量按需读取正文：只解析一次文件头，每条只解压所在记录块。 */
     suspend fun readArticles(uri: Uri, locations: List<MdxKeyLocation>): List<String>
+
+    /**
+     * 按单词（忽略大小写与首尾空白）查找词条记录位置；同名词条全部返回。
+     * 只解压命中的词块，不建立全量索引；找不到返回空列表。
+     */
+    suspend fun findKeyLocations(uri: Uri, word: String): List<MdxKeyLocation>
+
+    /** 内存紧张时释放结构/正文缓存；默认无事可做，实现可按需覆盖。 */
+    fun clearCaches() {}
 }

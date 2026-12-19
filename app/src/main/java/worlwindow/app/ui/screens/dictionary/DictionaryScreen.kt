@@ -1,6 +1,7 @@
 package worlwindow.app.ui.screens.dictionary
 
 import android.net.Uri
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -23,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -74,6 +77,7 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val globalAmericanUri by viewModel.globalAmericanUri.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<DictionarySummary?>(null) }
+    var pendingRename by remember { mutableStateOf<DictionarySummary?>(null) }
     var pendingMdx by remember { mutableStateOf<Uri?>(null) }
     var showSingleFileImport by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
@@ -139,6 +143,17 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
         }
     }
 
+    pendingRename?.let { dictionary ->
+        RenameDictionaryDialog(
+            dictionary = dictionary,
+            onDismiss = { pendingRename = null },
+            onConfirm = { newName ->
+                viewModel.rename(dictionary.id, newName)
+                pendingRename = null
+            },
+        )
+    }
+
     pendingDelete?.let { dictionary ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
@@ -159,6 +174,8 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = Color.Transparent,
+        // 透明容器推导不出内容色：暗色模式下不显式指定会退回黑色文字。
+        contentColor = MaterialTheme.colorScheme.onBackground,
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -285,7 +302,7 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                 ) {
                     Text(
                         globalBritishUri?.let { "英式全局发音库文件夹：${audioLibraryName(it)}" }
-                            ?: "选择英式全局发音库文件夹（自动读取全部 MDD）",
+                            ?: "选择英式全局发音库文件夹（自动读取全部 MDX/MDD）",
                     )
                 }
             }
@@ -296,15 +313,16 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                 ) {
                     Text(
                         globalAmericanUri?.let { "美式全局发音库文件夹：${audioLibraryName(it)}" }
-                            ?: "选择美式全局发音库文件夹（自动读取全部 MDD）",
+                            ?: "选择美式全局发音库文件夹（自动读取全部 MDX/MDD）",
                     )
                 }
             }
             item {
                 Text(
-                    text = "全局发音库选择的是词典文件夹：软件自动读取其中所有 MDD。" +
-                        "文件名含 uk / br / bre / rp / gb 的归英式，含 us / ame / ga 的归美式，" +
-                        "无口音标记的 MDD 作为两种口音通用的回退库。",
+                    text = "全局发音库选择的是词典文件夹：软件自动读取其中全部 MDX/MDD 词典。" +
+                        "点卡片发音按钮时，用单词在词典自己的词条中查出发音引用，再按同名 MDD 取音频，" +
+                        "不依赖不同词典的命名规则。MDD 文件名含 uk / br / bre / rp / gb 的归英式，" +
+                        "含 us / ame / ga 的归美式，无口音标记的作为两种口音通用。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -357,6 +375,7 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     entries = entries[dictionary.id],
                     onMoveUp = { viewModel.move(dictionary.id, moveUp = true) },
                     onMoveDown = { viewModel.move(dictionary.id, moveUp = false) },
+                    onRename = { pendingRename = dictionary },
                     onDelete = { pendingDelete = dictionary },
                     onToggleEntries = { viewModel.toggleEntries(dictionary.id, dictionary.status) },
                     onBackup = {
@@ -418,6 +437,7 @@ private fun DictionaryCard(
     entries: List<EntryEntity>?,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
     onToggleEntries: () -> Unit,
     onBackup: () -> Unit,
@@ -455,10 +475,18 @@ private fun DictionaryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp),
+                    .padding(top = 10.dp)
+                    // 操作较多：窄屏可横向滚动，不会把按钮挤出屏幕。
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                IconTextButton(
+                    icon = AppIcons.Rename,
+                    text = "改名",
+                    onClick = onRename,
+                    enabled = !importing,
+                )
                 IconTextButton(
                     icon = AppIcons.MoveUp,
                     text = "上移",
@@ -499,6 +527,46 @@ private fun DictionaryCard(
             }
         }
     }
+}
+
+/** 重命名词典：只改显示名，原始文件名（sourceName）保持不变。 */
+@Composable
+private fun RenameDictionaryDialog(
+    dictionary: DictionarySummary,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember(dictionary.id) { mutableStateOf(dictionary.name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("重命名词典") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("显示名称") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "新名称会应用到学习、查词、详情等所有页面；词典文件本身不变。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(name) },
+                enabled = name.isNotBlank(),
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 /** 图标 + 文字的文字按钮（统一线性图标风格）。 */

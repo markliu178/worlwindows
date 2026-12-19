@@ -47,6 +47,50 @@ object AppIcons {
     /** 下移。 */
     val MoveDown: ImageVector by lazy { line("app_move_down", "M6,10 L12,16 L18,10") }
 
+    /** 重命名（铅笔）。 */
+    val Rename: ImageVector by lazy {
+        line("app_rename", "M4,20 h4 L19,9 a2.8,2.8 0 0 0 -4,-4 L4,16 z M13.5,6.5 l4,4")
+    }
+
+    /** 浅色模式（太阳）。 */
+    val LightMode: ImageVector by lazy {
+        line(
+            "app_light_mode",
+            "M12,8 a4,4 0 1,0 0,8 a4,4 0 1,0 0,-8",
+            "M12,2 v2 M12,20 v2 M2,12 h2 M20,12 h2 " +
+                "M4.9,4.9 l1.4,1.4 M17.7,17.7 l1.4,1.4 " +
+                "M19.1,4.9 l-1.4,1.4 M6.3,17.7 l-1.4,1.4",
+        )
+    }
+
+    /** 深色模式（月亮）。 */
+    val DarkMode: ImageVector by lazy {
+        line("app_dark_mode", "M20,14.5 A8.5,8.5 0 0 1 9.5,4 a8.5,8.5 0 1,0 10.5,10.5 z")
+    }
+
+    /** 跟随系统（对比圆：描边圆 + 右半填充）。 */
+    val AutoMode: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "app_auto_mode",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = addPathNodes("M12,3 a9,9 0 1,0 0,18 a9,9 0 1,0 0,-18"),
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+            addPath(
+                pathData = addPathNodes("M12,3 a9,9 0 0 1 0,18 z"),
+                fill = SolidColor(Color.Black),
+            )
+        }.build()
+    }
+
     /** 备份进度（导出）。 */
     val BackupProgress: ImageVector by lazy {
         line("app_backup", "M12,15 V4 M8,8 L12,4 L16,8 M5,13 v6 h14 v-6")

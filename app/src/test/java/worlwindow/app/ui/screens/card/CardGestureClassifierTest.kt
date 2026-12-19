@@ -55,6 +55,29 @@ class CardGestureClassifierTest {
     }
 
     @Test
+    fun `位移不足但速度足够时按速度方向触发`() {
+        assertEquals(
+            SwipeDirection.RIGHT,
+            CardGestureClassifier.classify(
+                totalDrag = Offset(3f, 0f),
+                angleDegrees = 36,
+                minDistancePx = minDistance,
+                velocity = Offset(1200f, 0f),
+                minVelocityPxPerSec = 900f,
+            ),
+        )
+        assertNull(
+            CardGestureClassifier.classify(
+                totalDrag = Offset(3f, 0f),
+                angleDegrees = 36,
+                minDistancePx = minDistance,
+                velocity = Offset(500f, 0f),
+                minVelocityPxPerSec = 900f,
+            ),
+        )
+    }
+
+    @Test
     fun `角度被限制在合法范围`() {
         // 角度 5° 被提升到 10°：15° 拖角不再落入任何区间
         assertNull(CardGestureClassifier.classify(Offset(100f, -27f), 5, minDistance))

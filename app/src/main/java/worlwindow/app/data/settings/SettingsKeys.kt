@@ -12,16 +12,22 @@ object SettingsKeys {
     const val DAILY_NEW_TARGET = "study.daily_new_target"
     const val STUDY_ORDER = "study.order"
 
-    // 智能筛选器（需求 五.5）
-    const val FILTER_EXCLUDE_NUMBERS = "filter.exclude_numbers"
+    // 智能筛选器（需求 五.5）：各类字符最多出现次数 + 长度 + 屏蔽开头/结尾 + 熟悉度
+    const val FILTER_MAX_SPACES = "filter.max_spaces"
+    const val FILTER_MAX_HYPHENS = "filter.max_hyphens"
+    const val FILTER_MAX_APOSTROPHES = "filter.max_apostrophes"
+    const val FILTER_MAX_OTHER_CHARS = "filter.max_other_chars"
+    const val FILTER_MAX_DIGITS = "filter.max_digits"
     const val FILTER_MIN_LENGTH = "filter.min_length"
     const val FILTER_MAX_LENGTH = "filter.max_length"
     const val FILTER_MIN_FAMILIARITY = "filter.min_familiarity"
     const val FILTER_MAX_FAMILIARITY = "filter.max_familiarity"
     const val FILTER_EXCLUDED_PREFIXES = "filter.excluded_prefixes"
-    /** 只保留纯英文单词（替代已删除的“剔除符号”功能）。 */
-    const val FILTER_PURE_ENGLISH_ONLY = "filter.pure_english_only"
     const val FILTER_EXCLUDED_SUFFIXES = "filter.excluded_suffixes"
+
+    /** 旧版开关：新版本不再写入，只在升级读取时迁移为次数上限。 */
+    const val FILTER_EXCLUDE_NUMBERS = "filter.exclude_numbers"
+    const val FILTER_PURE_ENGLISH_ONLY = "filter.pure_english_only"
 
     // 快速学习（需求 五.6）
     const val QUICK_LEARN_INTERVAL_MS = "quick_learn.interval_ms"
@@ -53,8 +59,12 @@ object SettingsKeys {
     const val APPEARANCE_BASE_COLOR = "appearance.base_color_argb"
     const val APPEARANCE_BACKGROUND_IMAGE_URI = "appearance.background_image_uri"
     const val APPEARANCE_MASK_OPACITY = "appearance.mask_opacity_percent"
+    /** 夜间模式：SYSTEM / LIGHT / DARK。 */
+    const val APPEARANCE_DARK_MODE = "appearance.dark_mode"
     /** 学习卡片单词字母间隔（em）。 */
     const val WORD_LETTER_SPACING_EM = "appearance.word_letter_spacing_em"
+    /** 学习卡片单词颜色（ARGB）；缺省跟随主题。 */
+    const val WORD_COLOR_ARGB = "appearance.word_color_argb"
 
     // 全局发音库（需求 十.5）
     const val GLOBAL_BRITISH_AUDIO_URI = "audio.library.british"

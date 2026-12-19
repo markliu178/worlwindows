@@ -3,17 +3,28 @@ package worlwindow.app.engine
 import java.util.Locale
 
 /**
- * 智能筛选器（需求 五.5、十六.10）。
+ * 智能筛选器（需求 五.5）。
  *
- * 多项筛选 AND 叠加：
- * 1) 剔除包含阿拉伯数字的单词；
- * 2) 按单词长度筛选（null 表示不限制）；
- * 3) 按熟悉度区间筛选（默认 0–13，可自定义上下限）；
- * 4) 按前缀剔除（逗号分隔、大小写不敏感）；
- * 5) 只保留纯英文单词（可选）；
- * 6) 按后缀剔除（大小写不敏感）。
+ * 逐字符分类后按上限判定，全部条件 AND 叠加：
+ * 1) 空格、连字符、单引号、其它字符、数字的出现次数；
+ * 2) 有效长度（不含空格、连字符、单引号）区间；
+ * 3) 屏蔽开头 / 结尾；
+ * 4) 熟悉度区间（最后判定）。
+ *
+ * “字母”只认 ASCII 英文字母：中文、é、@、= 等都算“其它字符”。
  */
 object SmartFilterEvaluator {
+
+    /** 一个单词的字符分类结果。 */
+    data class WordStats(
+        val spaces: Int,
+        val hyphens: Int,
+        val apostrophes: Int,
+        val digits: Int,
+        val others: Int,
+        /** 有效长度：字母 + 数字 + 其它字符（不含空格、连字符、单引号）。 */
+        val effectiveLength: Int,
+    )
 
     /**
      * 判断单词是否通过筛选。
@@ -22,39 +33,53 @@ object SmartFilterEvaluator {
      * @param familiarity 当前全局熟悉度；null 表示从未学习（按初始值 0 处理）
      */
     fun matches(word: String, familiarity: Int?, filter: SmartFilter): Boolean {
-        if (filter.excludeArabicDigits && containsArabicDigit(word)) return false
-        val length = word.length
-        filter.minLength?.let { if (length < it) return false }
-        filter.maxLength?.let { if (length > it) return false }
-        val value = familiarity ?: 0
-        if (value < filter.familiarityMin || value > filter.familiarityMax) return false
+        val stats = analyze(word)
+        if (stats.spaces > filter.maxSpaces) return false
+        if (stats.hyphens > filter.maxHyphens) return false
+        if (stats.apostrophes > filter.maxApostrophes) return false
+        if (stats.others > filter.maxOtherChars) return false
+        if (stats.digits > filter.maxDigits) return false
+        if (stats.effectiveLength < filter.minLength ||
+            stats.effectiveLength > filter.maxLength
+        ) {
+            return false
+        }
         if (hasExcludedPrefix(word, filter.excludedPrefixes)) return false
-        if (filter.pureEnglishOnly && !isPureEnglishWord(word)) return false
         if (hasExcludedSuffix(word, filter.excludedSuffixes)) return false
-        return true
+        // 熟悉度区间最后判定。
+        val value = familiarity ?: 0
+        return value in filter.familiarityMin..filter.familiarityMax
     }
 
-    /** 单词中是否包含阿拉伯数字。 */
-    fun containsArabicDigit(word: String): Boolean = word.any { it in '0'..'9' }
-
-    /**
-     * 纯英文单词：只含英文字母，以及词内常见的空格、连字符、撇号
-     * （如 ice cream、well-known、don't），且至少有一个字母。
-     *
-     * 数字、中文、@ = / 等符号都视为“非纯英文”。
-     */
-    fun isPureEnglishWord(word: String): Boolean {
-        if (word.isEmpty()) return false
-        var hasLetter = false
+    /** 逐字符统计：字母只认 ASCII，数字按 Unicode 数字，单引号含弯引号 ’。 */
+    fun analyze(word: String): WordStats {
+        var spaces = 0
+        var hyphens = 0
+        var apostrophes = 0
+        var digits = 0
+        var others = 0
+        var effectiveLength = 0
         for (char in word) {
             when {
-                char in 'a'..'z' || char in 'A'..'Z' -> hasLetter = true
-                char == ' ' || char == '-' || char == '\'' || char == '’' -> Unit
-                else -> return false
+                char == ' ' -> spaces++
+                char == '-' -> hyphens++
+                char == '\'' || char == '’' -> apostrophes++
+                char.isDigit() -> {
+                    digits++
+                    effectiveLength++
+                }
+                char in 'a'..'z' || char in 'A'..'Z' -> effectiveLength++
+                else -> {
+                    others++
+                    effectiveLength++
+                }
             }
         }
-        return hasLetter
+        return WordStats(spaces, hyphens, apostrophes, digits, others, effectiveLength)
     }
+
+    /** 有效长度（不含空格、连字符、单引号）。 */
+    fun effectiveLength(word: String): Int = analyze(word).effectiveLength
 
     /** 后缀剔除，大小写不敏感；空白后缀忽略。 */
     fun hasExcludedSuffix(word: String, suffixes: Set<String>): Boolean {
@@ -68,10 +93,11 @@ object SmartFilterEvaluator {
 
     /** 前缀剔除，大小写不敏感（需求 五.5）。 */
     fun hasExcludedPrefix(word: String, prefixes: List<String>): Boolean {
+        if (prefixes.isEmpty()) return false
+        val lower = word.lowercase(Locale.ROOT)
         for (prefix in prefixes) {
-            val trimmed = prefix.trim()
-            if (trimmed.isEmpty()) continue
-            if (word.startsWith(trimmed.lowercase(Locale.ROOT))) return true
+            val trimmed = prefix.trim().lowercase(Locale.ROOT)
+            if (trimmed.isNotEmpty() && lower.startsWith(trimmed)) return true
         }
         return false
     }

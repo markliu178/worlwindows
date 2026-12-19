@@ -1,36 +1,29 @@
 package worlwindow.app.ui.screens.detail
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
@@ -40,6 +33,8 @@ import worlwindow.app.WorlWindowApplication
 import worlwindow.app.engine.StudyAction
 import worlwindow.app.util.AppLog
 import worlwindow.app.ui.components.AppIcons
+import worlwindow.app.ui.components.ArticleTitleBar
+import worlwindow.app.ui.components.TitleBarDictionary
 import worlwindow.app.ui.screens.card.CardGestureClassifier
 import worlwindow.app.ui.screens.card.SwipeDirection
 import worlwindow.app.ui.web.ArticleWebView
@@ -47,8 +42,9 @@ import worlwindow.app.ui.web.ArticleWebView
 /**
  * 单词详情页（需求 十一、十六.16）。
  *
- * 顶部返回按钮 + 当前词典名；正文 WebView 禁 JavaScript、禁网络，
- * 只渲染本地 MDX 内容并从 MDD 读取图片/音频。
+ * 顶部固定 Title 栏（返回按钮 + 当前词典名 + 命中词典切换条）：该区域由应用独占，
+ * 正文 WebView 永远不绘制到这里，也不随正文滚动。
+ * 正文 WebView 只渲染本地 MDX 内容并从 MDD 读取图片/音频（断网，允许词典自带 JS）。
  *
  * 滑动手势按入口区分（需求 七.5）：
  * - 从学习卡片下滑进入（origin = study）：左右滑仍生效（右滑认识、左滑撤回），
@@ -129,66 +125,88 @@ fun DetailScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().then(gestureModifier)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    AppIcons.Back,
-                    contentDescription = stringResource(R.string.back),
-                )
-            }
-            Text(
-                text = selectedSection?.dictionaryName ?: word,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-            )
-        }
+    // 词典切换回调保持稳定：Title 栏不随正文状态变化而重建。
+    val selectDictionary = remember(viewModel) { viewModel::select }
 
-        when (val current = state) {
-            DetailUiState.Loading -> CenteredBox(Modifier.weight(1f)) {
-                CircularProgressIndicator()
-            }
-            DetailUiState.NotFound -> CenteredBox(Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.search_no_result),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            }
-            DetailUiState.ParseFailed -> CenteredBox(Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.search_parse_failed),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            }
-            is DetailUiState.Content -> {
-                if (current.sections.size > 1) {
-                    DictionarySelector(
-                        sections = current.sections,
-                        selectedDictionaryId = current.selectedDictionaryId,
-                        onSelect = viewModel::select,
+    // 诊断：Title 栏数据变化时记录一次（复现问题时对照日志用）。
+    LaunchedEffect(content?.sections?.size, content?.selectedDictionaryId) {
+        AppLog.d(
+            "DetailScreen",
+            "TitleBar 数据 sections=${content?.sections?.size ?: 0} " +
+                "selected=${content?.selectedDictionaryId} " +
+                "title=${selectedSection?.dictionaryName ?: word}",
+        )
+    }
+    // 诊断：栏尺寸只在变化时记录，避免 onGloballyPositioned 每次布局都刷日志。
+    val lastTitleBarSize = remember { intArrayOf(-1, -1) }
+
+    Column(modifier = Modifier.fillMaxSize().then(gestureModifier)) {
+        // 固定 Title 栏：由应用独占，正文 WebView 永远不绘制到这里，也不随正文滚动。
+        // 词典切换条按当前单词实际命中的词典动态生成（DetailViewModel 只返回命中的词典）。
+        ArticleTitleBar(
+            title = selectedSection?.dictionaryName ?: word,
+            dictionaries = content?.sections
+                ?.map { TitleBarDictionary(it.dictionaryId, it.dictionaryName) }
+                .orEmpty(),
+            selectedDictionaryId = content?.selectedDictionaryId,
+            onSelectDictionary = selectDictionary,
+            modifier = Modifier.onGloballyPositioned { coordinates ->
+                val size = coordinates.size
+                if (size.width != lastTitleBarSize[0] || size.height != lastTitleBarSize[1]) {
+                    lastTitleBarSize[0] = size.width
+                    lastTitleBarSize[1] = size.height
+                    AppLog.d(
+                        "DetailScreen",
+                        "TitleBar 布局 ${size.width}x${size.height}px " +
+                            "pos=${coordinates.positionInWindow()}",
                     )
                 }
-                val section = current.sections.firstOrNull {
-                    it.dictionaryId == current.selectedDictionaryId
-                } ?: current.sections.first()
-                ArticleWebView(
-                    html = section.html,
-                    provider = viewModel.mddProvider(section.dictionaryId),
-                    onPlaySound = onPlaySound,
-                    onOpenWord = onOpenWord,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                )
+            },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        AppIcons.Back,
+                        contentDescription = stringResource(R.string.back),
+                    )
+                }
+            },
+        )
+
+        // 正文区独立裁剪：即使 WebView 的绘制层位置异常，也不可能覆盖到 Title 栏。
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
+        ) {
+            when (val current = state) {
+                DetailUiState.Loading -> CenteredBox(Modifier.fillMaxSize()) {
+                    CircularProgressIndicator()
+                }
+                DetailUiState.NotFound -> CenteredBox(Modifier.fillMaxSize()) {
+                    Text(
+                        text = stringResource(R.string.search_no_result),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+                DetailUiState.ParseFailed -> CenteredBox(Modifier.fillMaxSize()) {
+                    Text(
+                        text = stringResource(R.string.search_parse_failed),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+                is DetailUiState.Content -> {
+                    val section = current.sections.firstOrNull {
+                        it.dictionaryId == current.selectedDictionaryId
+                    } ?: current.sections.first()
+                    ArticleWebView(
+                        html = section.html,
+                        provider = viewModel.mddProvider(section.dictionaryId),
+                        onPlaySound = onPlaySound,
+                        onOpenWord = onOpenWord,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }
@@ -238,46 +256,5 @@ private fun CenteredBox(
         contentAlignment = Alignment.Center,
     ) {
         content()
-    }
-}
-
-/** 多词典命中时的词典切换条；默认选中 priority 最高的一本。 */
-@Composable
-private fun DictionarySelector(
-    sections: List<DetailSection>,
-    selectedDictionaryId: String,
-    onSelect: (String) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        sections.forEach { section ->
-            val selected = section.dictionaryId == selectedDictionaryId
-            Text(
-                text = section.dictionaryName,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        if (selected) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        },
-                    )
-                    .clickable { onSelect(section.dictionaryId) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-            )
-        }
     }
 }

@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 /** 学习会话控制器测试（需求 七、十六.12–13）。 */
 private const val TODAY = 100L
@@ -69,7 +70,8 @@ class StudySessionControllerTest {
         val progress = InMemoryProgressStore()
         val sessions = InMemorySessionStore()
         val operations = RecordingOperationLog()
-        val controller = StudySessionController(progress, sessions, operations)
+        // 固定种子：重现卡随机插入位置在测试中可复现。
+        val controller = StudySessionController(progress, sessions, operations, random = Random(7))
         val session = SessionSnapshot(
             dateEpochDay = TODAY,
             newTarget = goalWords.size,
@@ -111,6 +113,27 @@ class StudySessionControllerTest {
         assertFalse(state.goalCompleted)
         assertEquals(1, f.operations.entries.size)
         assertFalse(f.operations.entries[0].reappearance)
+    }
+
+    @Test
+    fun `重现卡按复习曲线分散插入且不与同词卡相邻`() = runBlocking {
+        val words = (1..30).map { "w$it" }
+        val f = fixture(*words.toTypedArray())
+        f.start()
+        val state = f.controller.perform(StudyAction.KNOWN, 1000)
+        val cards = state.cards
+        val indices = cards.indices.filter { cards[it].wordKey == "w1" }
+
+        // 首次卡 + 两张重现卡。
+        assertEquals(0, indices.first())
+        assertTrue("重现卡不足: $indices", indices.size >= 3)
+        indices.zipWithNext().forEach { (first, second) ->
+            assertTrue("同词卡相邻: $indices", second - first >= 3)
+        }
+        // 不是全部堆在队尾。
+        assertTrue(indices.drop(1).any { it < cards.size - 2 })
+        // 其它单词顺序不变。
+        assertEquals(words, cards.filterNot { it.reappearance }.map { it.wordKey })
     }
 
     @Test
@@ -187,6 +210,22 @@ class StudySessionControllerTest {
         assertTrue(state.goalCompleted)
         assertTrue(state.goalJustCompleted)
         assertEquals(1, state.completedCount)
+    }
+
+    @Test
+    fun `换卡回调在落库之前触发`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        var stateAtCallback: StudySessionState? = null
+        var progressSavedAtCallback: Boolean? = null
+        f.controller.perform(StudyAction.KNOWN, 1000) { state ->
+            stateAtCallback = state
+            progressSavedAtCallback = f.progress.data.containsKey("apple")
+        }
+        // 回调时内存状态已推进到下一张，但数据库尚未写入：界面不必等落库。
+        assertEquals(1, stateAtCallback?.currentIndex)
+        assertEquals(false, progressSavedAtCallback)
+        assertNotNull(f.progress.data["apple"])
     }
 
     @Test
@@ -286,11 +325,11 @@ class StudySessionControllerTest {
     fun `a只统计当日目标队列中已完成的不同单词`() = runBlocking {
         val f = fixture("apple", "banana")
         f.start()
-        // 队列 [apple, banana]：apple 认识后重现卡追加到队尾
+        // 队列 [apple, banana]：认识后重现卡按复习曲线分散插入后续队列
         f.controller.perform(StudyAction.KNOWN, 1000) // apple 首次：重现 2
         val b = f.controller.perform(StudyAction.KNOWN, 2000) // banana 首次：重现 2
         assertEquals(0, b.completedCount)
-        // apple 两张重现卡走完
+        // 两张重现卡走完（顺序由随机种子决定，不断言具体单词）
         f.controller.perform(StudyAction.KNOWN, 3000)
         val done = f.controller.perform(StudyAction.KNOWN, 4000)
         assertEquals(1, done.completedCount)

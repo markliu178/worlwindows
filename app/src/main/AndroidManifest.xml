@@ -22,11 +22,17 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
 
+    <!--
+        largeHeap：词典应用需要同时持有 MDX/MDD 索引、词条 HTML 与 WebView，
+        默认堆上限下容易 OOM（实测 256MB 时在无障碍语义遍历中崩溃）。
+        仍配合缓存软引用与 onTrimMemory 主动释放，不单靠加大堆。
+    -->
     <application
         android:name=".WorlWindowApplication"
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.WorlWindow">
 

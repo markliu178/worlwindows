@@ -13,6 +13,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -26,6 +27,8 @@ import kotlin.coroutines.resumeWithException
  * - 内置音效：res/raw 资源（软件自带，可随 GPL-3.0 分发）；
  * - 自定义音效：SAF 持久化 URI（mp3/ogg/wav）；
  * - 同一时刻只保留一个已加载音效，切换音效时卸载旧的；
+ * - 允许多路流同时播放：连续快速滑动时新音效不会掐断上一段（那听起来像“卡顿”）；
+ * - 支持 [preloadRaw]/[preloadUri] 预热，进入学习页后首次滑动不再等解码；
  * - 返回音效时长（毫秒），供快速学习推进计时（需求 八.5）；无声/失败返回 0，不提示。
  */
 class SoundEffectPlayer(context: Context) {
@@ -34,7 +37,7 @@ class SoundEffectPlayer(context: Context) {
 
     /** 在主线程创建：加载完成回调派发到创建线程的 Looper。 */
     private val soundPool: SoundPool = SoundPool.Builder()
-        .setMaxStreams(1)
+        .setMaxStreams(MAX_STREAMS)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
@@ -58,6 +61,16 @@ class SoundEffectPlayer(context: Context) {
     suspend fun playUri(uri: Uri): Long =
         play("uri:$uri") { appContext.contentResolver.openAssetFileDescriptor(uri, "r") }
 
+    /** 预热内置音效：进入学习页时调用，首次滑动立即发声。 */
+    suspend fun preloadRaw(@RawRes resId: Int) {
+        preload("raw:$resId") { appContext.resources.openRawResourceFd(resId) }
+    }
+
+    /** 预热自定义音效（SAF 持久化 URI）。 */
+    suspend fun preloadUri(uri: Uri) {
+        preload("uri:$uri") { appContext.contentResolver.openAssetFileDescriptor(uri, "r") }
+    }
+
     /** 停止并卸载当前音效（退出学习时调用）；播放器本身可继续使用。 */
     fun release() {
         runCatching { soundPool.autoPause() }
@@ -73,23 +86,7 @@ class SoundEffectPlayer(context: Context) {
         openDescriptor: () -> AssetFileDescriptor?,
     ): Long = mutex.withLock {
         try {
-            val current = loaded
-            val sound = if (current?.key == key) {
-                current
-            } else {
-                current?.let { runCatching { soundPool.unload(it.soundId) } }
-                loaded = null
-                val next = withContext(Dispatchers.IO) {
-                    val descriptor = openDescriptor() ?: error("音效不可用")
-                    descriptor.use { afd ->
-                        val soundId = awaitLoaded { soundPool.load(afd, 1) }
-                        val durationMs = readDuration(afd)
-                        LoadedSound(key, soundId, durationMs)
-                    }
-                }
-                loaded = next
-                next
-            }
+            val sound = ensureLoaded(key, openDescriptor)
             soundPool.play(sound.soundId, 1f, 1f, 1, 0, 1f)
             sound.durationMs
         } catch (error: CancellationException) {
@@ -98,6 +95,42 @@ class SoundEffectPlayer(context: Context) {
             loaded = null
             0L
         }
+    }
+
+    /** 预热：失败静默，正式播放时会重试。 */
+    private suspend fun preload(
+        key: String,
+        openDescriptor: () -> AssetFileDescriptor?,
+    ) {
+        mutex.withLock {
+            try {
+                withTimeoutOrNull(PRELOAD_TIMEOUT_MS) { ensureLoaded(key, openDescriptor) }
+                    ?: run { loaded = null }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                loaded = null
+            }
+        }
+    }
+
+    /** 取已加载音效，必要时解码加载（调用方持有 mutex）。 */
+    private suspend fun ensureLoaded(
+        key: String,
+        openDescriptor: () -> AssetFileDescriptor?,
+    ): LoadedSound {
+        loaded?.takeIf { it.key == key }?.let { return it }
+        loaded?.let { runCatching { soundPool.unload(it.soundId) } }
+        loaded = null
+        val next = withContext(Dispatchers.IO) {
+            val descriptor = openDescriptor() ?: error("音效不可用")
+            descriptor.use { afd ->
+                val soundId = awaitLoaded { soundPool.load(afd, 1) }
+                LoadedSound(key, soundId, readDuration(afd))
+            }
+        }
+        loaded = next
+        return next
     }
 
     /**
@@ -163,4 +196,12 @@ class SoundEffectPlayer(context: Context) {
     }.getOrDefault(0L)
 
     private data class LoadedSound(val key: String, val soundId: Int, val durationMs: Long)
+
+    private companion object {
+        /** 同时可播放的音效流数：连续快速滑动时新音效不掐断上一段。 */
+        const val MAX_STREAMS = 4
+
+        /** 预热的最长等待：SoundPool 异常不回调时不能永久占用互斥锁。 */
+        const val PRELOAD_TIMEOUT_MS = 1500L
+    }
 }

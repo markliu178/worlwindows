@@ -19,7 +19,9 @@ import worlwindow.app.data.repository.SessionRepository
 import worlwindow.app.data.repository.SettingsRepository
 import worlwindow.app.data.repository.toSnapshot
 import worlwindow.app.data.saf.StorageAccess
+import worlwindow.app.data.search.HeadwordIndexStore
 import worlwindow.app.data.search.SearchHistoryStore
+import worlwindow.app.data.session.FilterStatsCache
 import worlwindow.app.data.session.StudySessionCache
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
@@ -92,7 +94,10 @@ class AppContainer(context: Context) {
     val searchHistoryStore: SearchHistoryStore = SearchHistoryStore(appContext)
 
     /** 查词用例（第 4 层）：只读词典与词条，不修改全局进度。 */
-    val searchUseCase: SearchUseCase = SearchUseCase(dictionaryRepository)
+    val searchUseCase: SearchUseCase = SearchUseCase(
+        repository = dictionaryRepository,
+        indexStore = HeadwordIndexStore(appContext),
+    )
 
     /** 学习队列引擎（第 5 层）：纯 JVM 实现，数据经 provider 注入。 */
     val studyQueueEngine: StudyQueueEngine = StudyQueueEngine()
@@ -108,9 +113,12 @@ class AppContainer(context: Context) {
     /** 学习会话缓存（第 5 层）：队列与当前卡，跨 00:00 作废。 */
     val studySessionCache: StudySessionCache = StudySessionCache(appContext)
 
+    /** 智能筛选统计缓存：只在筛选设置/词典集合变化时重新过滤。 */
+    val filterStatsCache: FilterStatsCache = FilterStatsCache(appContext)
+
     /** 发音与音效仓库（第 9 层）：MDD 优先级回退、全局发音库、滑动音效。 */
     val audioRepository: AudioRepository =
-        AudioRepository(appContext, dictionaryRepository)
+        AudioRepository(appContext, dictionaryRepository, mdxParser)
 
     /** 振动反馈（第 9 层）：操作时触发，开关由设置控制。 */
     val vibrationFeedback: VibrationFeedback = VibrationFeedback(appContext)
@@ -249,7 +257,8 @@ class AppContainer(context: Context) {
             dictionaryFolderScanner.scan(Uri.parse(folder))
         }.getOrNull().orEmpty()
         if (scanned.isEmpty()) return
-        val byName = existing.associateBy { it.name }
+        // 按 MDX 原始名索引：显示名可被用户重命名，不能用于与文件名匹配。
+        val byName = existing.associateBy { it.sourceName.ifBlank { it.name } }
         val now = System.currentTimeMillis()
         scanned.forEach { scannedDictionary ->
             val baseName = MddPairing.mdxBaseName(scannedDictionary.mdxName)

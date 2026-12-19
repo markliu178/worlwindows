@@ -13,6 +13,12 @@ data class EntryWordRow(
     val wordFolded: String,
 )
 
+/** 只有主键与折叠单词的投影：可由 (dictionaryId, wordFolded) 覆盖索引直接提供。 */
+data class EntryKeyRow(
+    val id: Long,
+    val wordFolded: String,
+)
+
 @Dao
 interface EntryDao {
 
@@ -26,6 +32,13 @@ interface EntryDao {
         limit: Int = 20,
     ): List<EntryEntity>
 
+    /** 批量精确查找（重定向解析）：一次查询取回本轮所有目标词。 */
+    @Query(
+        "SELECT * FROM entries WHERE dictionaryId = :dictionaryId " +
+            "AND wordFolded IN (:words) ORDER BY id",
+    )
+    suspend fun findExactByWords(dictionaryId: String, words: List<String>): List<EntryEntity>
+
     /** 前缀或包含匹配；[pattern] 由数据层转义并附加 %。 */
     @Query(
         "SELECT * FROM entries WHERE dictionaryId = :dictionaryId " +
@@ -38,6 +51,24 @@ interface EntryDao {
         limit: Int,
     ): List<EntryEntity>
 
+    /**
+     * 前缀范围查询（`start <= wordFolded < end`）。
+     *
+     * 与 `LIKE '前缀%'` 结果一致，但走 (dictionaryId, wordFolded) 覆盖索引，
+     * 只按索引顺序扫描目标区间；排序仍保持旧行为（长度、单词、id）。
+     */
+    @Query(
+        "SELECT id FROM entries WHERE dictionaryId = :dictionaryId " +
+            "AND wordFolded >= :start AND wordFolded < :end " +
+            "ORDER BY LENGTH(wordFolded), wordFolded, id LIMIT :limit",
+    )
+    suspend fun findPrefixIds(
+        dictionaryId: String,
+        start: String,
+        end: String,
+        limit: Int,
+    ): List<Long>
+
     @Query(
         "SELECT id, word, wordFolded FROM entries WHERE dictionaryId = :dictionaryId " +
             "ORDER BY id LIMIT :limit OFFSET :offset",
@@ -47,6 +78,22 @@ interface EntryDao {
         limit: Int,
         offset: Int,
     ): List<EntryWordRow>
+
+    /**
+     * 按键集翻页（替代 OFFSET）：`(wordFolded, id)` 严格大于上一页末行。
+     * 走 (dictionaryId, wordFolded) 索引，总代价 O(n)，不会随页码平方增长。
+     */
+    @Query(
+        "SELECT id, wordFolded FROM entries WHERE dictionaryId = :dictionaryId " +
+            "AND (wordFolded > :lastWord OR (wordFolded = :lastWord AND id > :lastId)) " +
+            "ORDER BY wordFolded, id LIMIT :limit",
+    )
+    suspend fun getWordPageAfter(
+        dictionaryId: String,
+        lastWord: String,
+        lastId: Long,
+        limit: Int,
+    ): List<EntryKeyRow>
 
     @Query(
         "SELECT * FROM entries WHERE id IN (:ids) " +

@@ -3,12 +3,14 @@ package worlwindow.app.ui.screens.search
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,6 +42,20 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     val history: StateFlow<List<String>> = historyStore.observe()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** 夜间模式（查词 Tab 右上角开关）；跟随系统 / 浅色 / 深色。 */
+    val darkMode: StateFlow<worlwindow.app.data.settings.DarkMode> =
+        container.settingsRepository.observe()
+            .map { settings -> settings.appearance.darkMode }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5_000),
+                worlwindow.app.data.settings.DarkMode.SYSTEM,
+            )
+
+    fun setDarkMode(mode: worlwindow.app.data.settings.DarkMode) {
+        viewModelScope.launch { container.settingsRepository.setDarkMode(mode) }
+    }
+
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
 
@@ -62,9 +78,15 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = _state.value.copy(query = word, searching = true, pendingOpen = null)
         searchJob = viewModelScope.launch {
             runCatching { historyStore.record(word) }
-            val groups = runCatching {
+            val groups = try {
                 withContext(Dispatchers.Default) { searchUseCase.search(word) }
-            }.getOrDefault(emptyList())
+            } catch (error: CancellationException) {
+                // 新查询已取消旧查询：不能把旧查询的空结果写回状态。
+                throw error
+            } catch (error: Throwable) {
+                AppLog.w("SEARCH", "查词失败: $word", error)
+                emptyList()
+            }
             val first = groups.firstOrNull()?.let { group ->
                 group.entries.firstOrNull()?.let { entry ->
                     SearchOpenRequest(group.dictionaryId, entry.word)

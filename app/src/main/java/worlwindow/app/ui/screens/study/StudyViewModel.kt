@@ -19,12 +19,11 @@ import worlwindow.app.WorlWindowApplication
 import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.model.toSummary
+import worlwindow.app.data.session.CachedDictionaryStats
 import worlwindow.app.data.session.CachedStudySession
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.SmartFilterSettings
 import worlwindow.app.data.settings.toEngineFilter
-import worlwindow.app.engine.DictionaryRef
-import worlwindow.app.engine.DictionaryStudyStats
 import worlwindow.app.engine.SessionSnapshot
 import worlwindow.app.engine.StudyMode
 import worlwindow.app.util.TimeUtils
@@ -76,6 +75,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val dictionaryRepository = container.dictionaryRepository
     private val sessionManager = container.sessionManager
     private val cache = container.studySessionCache
+    private val filterStatsCache = container.filterStatsCache
+
+    /** 手动“重新统计”后强制忽略一次缓存。 */
+    private var forceStatsRefresh = false
 
     /** 用于查询 SAF 文件显示名（自定义音效导入校验）。 */
     private val appContext: Application = application
@@ -269,6 +272,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setWordLetterSpacingEm(em) }
     }
 
+    /** 学习卡片单词颜色（ARGB）；null 跟随主题。 */
+    fun setWordColorArgb(argb: Int?) {
+        viewModelScope.launch { settingsRepository.setWordColorArgb(argb) }
+    }
+
     private suspend fun referencedImageUris(): Set<String> =
         setOfNotNull(settingsRepository.load().appearance.backgroundImageUri)
 
@@ -410,16 +418,38 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         latestSession = refreshed
 
         val completed = refreshed?.let { sessionManager.isGoalCompleted(it, today) } ?: false
-        val stats = if (ready && studyDictionaryId != null) {
-            sessionManager.studyStats(studyDictionaryId, filter)
-        } else {
+        // 筛选统计需要对每本词典全量单词 + 进度做过滤，大词典时很慢。
+        // 签名（筛选设置 + 词典集合）一致时直接用持久化缓存，不重复计算；
+        // 只有改了筛选条目、导入/删除词典或手动“重新统计”才重新过滤。
+        val statsSignature = filterStatsSignature(settings, dicts)
+        val cachedStats = if (forceStatsRefresh) {
             null
+        } else {
+            filterStatsCache.read()?.takeIf { it.signature == statsSignature }
         }
-        val filterStats = sessionManager
-            .filterStatsForAll(filter)
-            .map { (ref: DictionaryRef, stat: DictionaryStudyStats) ->
-                DictionaryFilterStat(ref.id, ref.name, stat.remainingWords, stat.totalWords)
+        val allStats: List<CachedDictionaryStats> = if (cachedStats != null) {
+            cachedStats.stats
+        } else {
+            val fresh = sessionManager.filterStatsForAll(filter).map { (ref, stat) ->
+                CachedDictionaryStats(
+                    dictionaryId = ref.id,
+                    remaining = stat.remainingWords,
+                    total = stat.totalWords,
+                    everVeryFamiliar = stat.everVeryFamiliarCount,
+                )
             }
+            filterStatsCache.save(statsSignature, fresh)
+            forceStatsRefresh = false
+            fresh
+        }
+        val selectedStats = studyDictionaryId?.let { id ->
+            allStats.firstOrNull { it.dictionaryId == id }
+        }
+        val filterStats = allStats.mapNotNull { stat ->
+            val dictionary = dicts.firstOrNull { it.id == stat.dictionaryId }
+                ?: return@mapNotNull null
+            DictionaryFilterStat(dictionary.id, dictionary.name, stat.remaining, stat.total)
+        }
 
         val showDialog = completed &&
             refreshed != null &&
@@ -436,8 +466,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             dictionaries = dicts,
             studyDay = studyDay,
             selectedDictionary = if (ready) selected else null,
-            x = stats?.everVeryFamiliarCount ?: 0,
-            y = stats?.remainingWords ?: 0,
+            x = selectedStats?.everVeryFamiliar ?: 0,
+            y = selectedStats?.remaining ?: 0,
             a = refreshed?.completedCount ?: 0,
             b = refreshed?.plannedTotal ?: 0,
             goalCompleted = completed,
@@ -445,6 +475,30 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             filterStats = filterStats,
             showCompletionDialog = showDialog,
         )
+    }
+
+    /** 手动重新统计筛选结果（学习后缓存数字可能过期）。 */
+    fun refreshFilterStats() {
+        forceStatsRefresh = true
+        viewModelScope.launch {
+            val dicts = dictionaryRepository.getAll().map { dict -> dict.toSummary() }
+            refresh(latestSettings, dicts)
+        }
+    }
+
+    /** 筛选统计缓存签名：筛选设置 + 词典集合；任一变化即失效。 */
+    private fun filterStatsSignature(
+        settings: AppSettings,
+        dicts: List<DictionarySummary>,
+    ): String = buildString {
+        append("v1|")
+        append(settings.smartFilter)
+        append('|')
+        dicts.forEach { dictionary ->
+            append(dictionary.id).append(':')
+                .append(dictionary.entryCount).append(':')
+                .append(dictionary.status.name).append(',')
+        }
     }
 
     private fun worlwindow.app.data.settings.StudyOrder.toEngineOrder() =

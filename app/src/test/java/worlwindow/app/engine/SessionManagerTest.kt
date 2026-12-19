@@ -259,13 +259,13 @@ class SessionManagerTest {
         )
         val manager = manager(data, InMemorySessionStore())
 
-        val stats = manager.studyStats("d1", filter.copy(excludeArabicDigits = true))
+        val stats = manager.studyStats("d1", filter)
         assertEquals(2, stats.totalWords)
         // apple 熟悉度 20 超出默认区间，被剔除
         assertEquals(1, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
 
-        val all = manager.filterStatsForAll(filter.copy(excludeArabicDigits = true))
+        val all = manager.filterStatsForAll(filter)
         assertEquals(2, all.size)
         assertEquals("词典一", all[0].first.name)
         assertEquals(1, all[0].second.remainingWords)

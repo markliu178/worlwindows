@@ -32,10 +32,17 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            // 外观设置（第 12 层，需求 十四.3–十四.4）：底色、图片背景与遮罩，亮暗跟随系统。
+            // 外观设置（第 12 层，需求 十四.3–十四.4）：底色、图片背景、遮罩与夜间模式。
             val settings by container.settingsRepository.observe()
                 .collectAsState(initial = AppSettings())
-            WorlWindowTheme(appearance = settings.appearance) {
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            // 夜间模式开关（查词 Tab 右上角）与详情页深色适配读取同一个结果。
+            val darkTheme = when (settings.appearance.darkMode) {
+                worlwindow.app.data.settings.DarkMode.SYSTEM -> systemDark
+                worlwindow.app.data.settings.DarkMode.LIGHT -> false
+                worlwindow.app.data.settings.DarkMode.DARK -> true
+            }
+            WorlWindowTheme(darkTheme = darkTheme, appearance = settings.appearance) {
                 AppBackground(appearance = settings.appearance) {
                     WorlWindowNavHost()
                 }

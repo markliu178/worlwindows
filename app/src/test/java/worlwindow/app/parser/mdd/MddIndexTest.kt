@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.fixture.MdictFixture
+import worlwindow.app.parser.mdx.MdxReader
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 
@@ -24,10 +25,72 @@ class MddIndexTest {
         )
         MdictFixture.withChannel(bytes) { channel ->
             val index = MddIndex.read(channel)
-            assertEquals(listOf("\\images\\a.png", "\\audio\\b.mp3"), index.listFiles())
+            // listFiles 返回规范化后的名字（与查找键共用同一批字符串，节省内存）。
+            assertEquals(listOf("images\\a.png", "audio\\b.mp3"), index.listFiles())
             index.open(channel, "/IMAGES/A.PNG")!!.use { assertArrayEquals(image, it.readBytes()) }
             index.open(channel, "audio/b.mp3")!!.use { assertArrayEquals(audio, it.readBytes()) }
             assertNull(index.open(channel, "missing.png"))
+        }
+    }
+
+    @Test
+    fun `按词块二分查找单个资源与全量索引结果一致`() {
+        // 每个词块 2 条：验证跨块边界（目标恰为块内最后一条）时长度仍取到下一个块的偏移。
+        val resources = (1..7).map { index ->
+            "\\dir\\file$index.bin" to ByteArray(index * 3) { (it + index).toByte() }
+        }
+        val bytes = MdictFixture.createMdd(
+            resources = resources,
+            entriesPerKeyBlock = 2,
+            recordChunkSize = 5,
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            val index = MddIndex.read(channel)
+            val structure = index.structure
+            val reader = MdxReader()
+            resources.forEach { (name, expected) ->
+                val lookup = MddIndex.findResource(channel, reader, structure, name)
+                assertTrue("未找到 $name: $lookup", lookup is ResourceLookup.Found)
+                val location = (lookup as ResourceLookup.Found).location
+                assertEquals(index.find(name), location)
+                reader.openRecord(channel, structure, location.offset, location.length).use {
+                    assertArrayEquals(expected, it.readBytes())
+                }
+            }
+            // 确定不存在：调用方不再为未命中建立全量索引。
+            assertEquals(
+                ResourceLookup.Missing,
+                MddIndex.findResource(channel, reader, structure, "\\dir\\missing.bin"),
+            )
+            assertEquals(
+                ResourceLookup.Missing,
+                MddIndex.findResource(channel, reader, structure, "\\aaa\\before-first.bin"),
+            )
+        }
+    }
+
+    @Test
+    fun `全量索引可按目录或分隔符差异近似查找图片`() {
+        val resources = listOf(
+            "\\img\\spkr.png" to ByteArray(3) { it.toByte() },
+            "\\fonts\\Optima_LT.ttf" to ByteArray(2),
+            "\\CECSD.css" to ByteArray(1),
+            "\\a\\dup.png" to ByteArray(1),
+            "\\b\\dup.png" to ByteArray(1),
+        )
+        val bytes = MdictFixture.createMdd(resources = resources)
+        MdictFixture.withChannel(bytes) { channel ->
+            val index = MddIndex.read(channel)
+            // 请求少了目录、大小写/分隔符不同、或带版本号后缀，都能唯一命中。
+            assertEquals(index.find("\\img\\spkr.png"), index.findApproximate("spkr.png"))
+            assertEquals(index.find("\\img\\spkr.png"), index.findApproximate("/IMG/SPKR.PNG"))
+            assertEquals(
+                index.find("\\fonts\\Optima_LT.ttf"),
+                index.findApproximate("fonts/Optima LT.ttf"),
+            )
+            assertEquals(index.find("\\CECSD.css"), index.findApproximate("CECSD_01.03.12.css"))
+            // 同名文件存在于多个目录：有歧义时绝不乱选。
+            assertNull(index.findApproximate("dup.png"))
         }
     }
 

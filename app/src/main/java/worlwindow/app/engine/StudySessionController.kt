@@ -1,5 +1,7 @@
 package worlwindow.app.engine
 
+import kotlin.random.Random
+
 /**
  * 学习会话控制器（第 6 层，需求 七、八、十六.12–14）。
  *
@@ -16,6 +18,8 @@ class StudySessionController(
     private val sessions: DailySessionStore,
     private val operations: StudyOperationLog? = null,
     private val scheduler: ReviewScheduler = ReviewScheduler(),
+    /** 重现卡插入位置随机化使用；测试可传固定种子。 */
+    private val random: Random = Random.Default,
 ) {
 
     /** 当前会话状态；每次操作/撤回后整体替换，UI 可直接观察。 */
@@ -67,8 +71,15 @@ class StudySessionController(
      *
      * 快速学习等同右滑“认识”（需求 七.8）。每次操作都更新熟悉度、
      * 复习计划（按当天最后一次操作后的熟悉度）与当日重现队列。
+     *
+     * @param onAdvanced 内存状态已更新、数据库尚未写入时回调。界面据此立即切卡，
+     *   落库与动画并行完成，滑动不再等待数据库（背屏等不需要即时切换的调用方传 null）。
      */
-    suspend fun perform(action: StudyAction, nowMillis: Long): StudySessionState {
+    suspend fun perform(
+        action: StudyAction,
+        nowMillis: Long,
+        onAdvanced: ((StudySessionState) -> Unit)? = null,
+    ): StudySessionState {
         val card = state.currentCard ?: return state.copy(goalJustCompleted = false)
         val today = state.dateEpochDay
         val before = progress.findProgress(card.wordKey)
@@ -85,17 +96,6 @@ class StudySessionController(
             lastActionEpochDay = today,
             everMarkedVeryFamiliar = transition.everMarkedVeryFamiliar,
             updatedAt = nowMillis,
-        )
-        progress.saveProgress(after)
-        operations?.appendOperation(
-            StudyOperationEntry(
-                wordKey = card.wordKey,
-                action = action,
-                epochDay = today,
-                timestampMillis = nowMillis,
-                reappearance = reappearance,
-                mode = state.mode,
-            ),
         )
 
         // 撤回记录：保存操作前的完整队列与进度，最多撤回一个单词（需求 七 手势.7）。
@@ -114,22 +114,43 @@ class StudySessionController(
             canUndo = true,
             goalJustCompleted = false,
         )
+        // 先通知界面换卡，再落库：滑出的动画期间完成数据库写入。
+        // finally 保证回调异常时进度仍然写入，不丢一次操作。
+        try {
+            onAdvanced?.invoke(state)
+        } finally {
+            progress.saveProgress(after)
+            operations?.appendOperation(
+                StudyOperationEntry(
+                    wordKey = card.wordKey,
+                    action = action,
+                    epochDay = today,
+                    timestampMillis = nowMillis,
+                    reappearance = reappearance,
+                    mode = state.mode,
+                ),
+            )
+        }
         if (state.mode == StudyMode.GOAL) refreshGoalProgress()
         return state
     }
 
     /** 快速学习自动推进：等同右滑“认识”，其产生的卡同样可撤回。 */
-    suspend fun performQuickLearn(nowMillis: Long): StudySessionState =
-        perform(StudyAction.QUICK_LEARN, nowMillis)
+    suspend fun performQuickLearn(
+        nowMillis: Long,
+        onAdvanced: ((StudySessionState) -> Unit)? = null,
+    ): StudySessionState = perform(StudyAction.QUICK_LEARN, nowMillis, onAdvanced)
 
     /**
      * 左滑撤回：回滚上一个单词的熟悉度、复习计划、当日重现安排，并返回上一张重新学习。
      * 只能撤回一个单词；撤回后需新的操作才能再次撤回。
+     *
+     * @param onAdvanced 同 [perform]：内存状态更新后、落库前回调。
      */
-    suspend fun undoLast(): StudySessionState {
+    suspend fun undoLast(
+        onAdvanced: ((StudySessionState) -> Unit)? = null,
+    ): StudySessionState {
         val record = undoRecord ?: return state
-        progress.restoreProgress(record.wordKey, record.progressBefore)
-        operations?.markLastOperationUndone(state.dateEpochDay, record.wordKey)
         undoRecord = null
         state = state.copy(
             cards = record.cardsBefore,
@@ -137,6 +158,12 @@ class StudySessionController(
             canUndo = false,
             goalJustCompleted = false,
         )
+        try {
+            onAdvanced?.invoke(state)
+        } finally {
+            progress.restoreProgress(record.wordKey, record.progressBefore)
+            operations?.markLastOperationUndone(state.dateEpochDay, record.wordKey)
+        }
         if (state.mode == StudyMode.GOAL) refreshGoalProgress()
         return state
     }
@@ -170,8 +197,12 @@ class StudySessionController(
     }
 
     /**
-     * 让某单词在 [fromIndex] 之后的重现卡数量等于 [remaining]：
-     * 不足则在队尾补足，超出（很熟悉 / 撤回外的减少）则从队尾移除多余重现卡。
+     * 让某单词在 [fromIndex] 之后的重现卡数量等于 [remaining]。
+     *
+     * 新增的重现卡按复习曲线分散插入后续队列，而不是连续堆在队尾：
+     * 第 k 次重现的目标间隔约为 base × 2^k（艾宾浩斯遗忘曲线：间隔随次数指数增长），
+     * 再乘以随机抖动，并保证同一单词的卡片之间至少隔 [MIN_REAPPEARANCE_GAP] 张其它卡。
+     * 超出（很熟悉等导致减少）时从最远的重现卡开始移除，保留最近的复习安排。
      */
     private fun syncReappearanceCards(
         cards: MutableList<StudyCard>,
@@ -184,12 +215,64 @@ class StudySessionController(
         val delta = remaining - pending.size
         if (delta > 0) {
             val display = cards.getOrNull(fromIndex)?.displayWord ?: wordKey
-            repeat(delta) {
-                cards.add(StudyCard(wordKey = wordKey, displayWord = display, reappearance = true))
+            repeat(delta) { step ->
+                insertReappearanceCard(
+                    cards = cards,
+                    fromIndex = fromIndex,
+                    wordKey = wordKey,
+                    displayWord = display,
+                    ordinal = pending.size + step,
+                )
             }
         } else if (delta < 0) {
             pending.takeLast(-delta).asReversed().forEach { cards.removeAt(it) }
         }
+    }
+
+    /**
+     * 按复习曲线选一个尽量靠后、又不与同词卡相邻的位置插入重现卡。
+     *
+     * @param ordinal 这是该单词的第几张待复习重现卡（0 起），决定指数间隔。
+     */
+    private fun insertReappearanceCard(
+        cards: MutableList<StudyCard>,
+        fromIndex: Int,
+        wordKey: String,
+        displayWord: String,
+        ordinal: Int,
+    ) {
+        // 以剩余队列长度为基准：短队列间隔小、长队列间隔大。
+        val available = (cards.size - fromIndex).coerceAtLeast(MIN_REAPPEARANCE_GAP + 1)
+        val base = (available / 6).coerceIn(3, 12)
+        // 复习曲线：间隔指数增长（封顶，避免长会话里越来越远）。
+        val curve = base * (1 shl ordinal.coerceAtMost(MAX_CURVE_DOUBLINGS))
+        // ±30% 抖动，避免多张重现卡落在同一位置。
+        val delay = (curve * (0.7 + random.nextDouble() * 0.6))
+            .toInt()
+            .coerceAtLeast(MIN_REAPPEARANCE_GAP)
+        val desired = (fromIndex + 1 + delay).coerceAtMost(cards.size)
+        // 从目标位置向后找第一个不与同词卡相邻的位置；队尾也找不到时只能追加。
+        var position = -1
+        for (candidate in desired..cards.size) {
+            if (!tooCloseToSameWord(cards, candidate, wordKey)) {
+                position = candidate
+                break
+            }
+        }
+        if (position < 0) position = cards.size
+        cards.add(position, StudyCard(wordKey = wordKey, displayWord = displayWord, reappearance = true))
+    }
+
+    /** 在 [position] 插入后，前/后 [MIN_REAPPEARANCE_GAP] 张内是否有同词卡。 */
+    private fun tooCloseToSameWord(
+        cards: List<StudyCard>,
+        position: Int,
+        wordKey: String,
+    ): Boolean {
+        val before = (position - 1) downTo (position - MIN_REAPPEARANCE_GAP).coerceAtLeast(0)
+        if (before.any { cards[it].wordKey == wordKey }) return true
+        val after = position until (position + MIN_REAPPEARANCE_GAP).coerceAtMost(cards.size)
+        return after.any { cards[it].wordKey == wordKey }
     }
 
     private data class UndoRecord(
@@ -199,6 +282,12 @@ class StudySessionController(
         val progressBefore: WordProgressSnapshot?,
     )
 }
+
+/** 同一单词的重现卡之间至少隔几张其它卡（避免连续出现同一张卡）。 */
+private const val MIN_REAPPEARANCE_GAP = 2
+
+/** 复习曲线指数增长的最大翻倍次数（间隔封顶）。 */
+private const val MAX_CURVE_DOUBLINGS = 4
 
 /** 一张学习卡（首次学习卡或当日重现卡）。 */
 data class StudyCard(

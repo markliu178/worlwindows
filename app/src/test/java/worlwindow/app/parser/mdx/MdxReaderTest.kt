@@ -5,6 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import worlwindow.app.parser.MdxKeyLocation
 import worlwindow.app.parser.fixture.MdictFixture
 import java.nio.charset.StandardCharsets
 
@@ -92,11 +93,95 @@ class MdxReaderTest {
     }
 
     @Test
-    fun `拒绝加密词典`() {
+    fun `保留 Encrypted 标记但数据可读的词典正常解析`() {
+        // 很多转换词典仍保留来源的 Encrypted="2"，实际词块/记录块可读（MDict、词悦可正常使用）。
         val bytes = MdictFixture.createMdx(listOf("word" to "释义"), encrypted = 2)
         MdictFixture.withChannel(bytes) { channel ->
-            assertThrows(MdxParseException::class.java) { reader.readHeader(channel) }
+            val structure = reader.readStructure(channel)
+            assertEquals(2, structure.encrypted)
+            assertEquals("word", reader.readEntries(channel).single().word)
         }
+    }
+
+    @Test
+    fun `Encrypted 含 0x02 时解密词块索引`() {
+        val bytes = MdictFixture.createMdx(
+            entries = listOf(
+                "alpha" to "<div class=\"definition\">阿尔法</div>",
+                "beta" to "<div class=\"definition\">贝塔</div>",
+                "gamma" to "<div class=\"definition\">伽马</div>",
+            ),
+            entriesPerKeyBlock = 1,
+            encrypted = 2,
+            encryptKeyInfo = true,
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            val structure = reader.readStructure(channel)
+            assertEquals(2, structure.encrypted)
+            // 解密成功：不需要走词块顺序扫描兜底。
+            assertTrue(!structure.keyIndexScanned)
+            assertEquals(
+                listOf("alpha", "beta", "gamma"),
+                reader.readKeyLocations(channel).map { it.word }.toList(),
+            )
+        }
+    }
+
+    @Test
+    fun `RIPEMD128 标准测试向量`() {
+        assertEquals(
+            "cdf26213a150dc3ecb610f18f6b38b46",
+            Ripemd128.hash(ByteArray(0)).toHex(),
+        )
+        assertEquals(
+            "c14a12199c66e4ba84636b0f69144c77",
+            Ripemd128.hash("abc".toByteArray()).toHex(),
+        )
+        assertEquals(
+            "3fa9b57f053c053fbe2735b2380db596",
+            Ripemd128.hash("The quick brown fox jumps over the lazy dog".toByteArray()).toHex(),
+        )
+    }
+
+    private fun ByteArray.toHex(): String =
+        joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    @Test
+    fun `词块索引损坏时按词块流边界扫描恢复`() {
+        val bytes = MdictFixture.createMdx(
+            entries = listOf(
+                "alpha" to "<div class=\"definition\">阿尔法</div>",
+                "beta" to "<div class=\"definition\">贝塔</div>",
+                "gamma" to "<div class=\"definition\">伽马</div>",
+            ),
+            entriesPerKeyBlock = 1,
+            corruptKeyInfo = true,
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            val structure = reader.readStructure(channel)
+            assertTrue(structure.keyIndexScanned)
+            assertEquals(
+                listOf("alpha", "beta", "gamma"),
+                reader.readKeyLocations(channel).map { it.word }.toList(),
+            )
+        }
+    }
+
+    @Test
+    fun `LDOCE6 风格词条提取中文释义`() {
+        val html = """
+            <span class="entry"><span class="hwd">symbolism</span>
+            <span class="pron"><span class="neutral">/</span>ˈsɪmbəlɪz<i>ə</i>m<span class="neutral">/</span></span>
+            <span class="pos">noun</span> <span class="gram">[uncountable]</span>
+            <span class="sense"><span class="def"><EN>the use of symbols to represent ideas or qualities</EN><TRAN>象征主义[手法]</TRAN></span>
+            <deft></deft><l6></l6><span class="neutral">:</span>
+            <span class="example"><EXAEN>religious symbolism</EXAEN><EXAMPLE>宗教象征主义</EXAMPLE></span>
+            <exat></exat><l6></l6></span></span>
+        """.trimIndent()
+        val entry = MdxArticleParser.parse("symbolism", html, articleOffset = 0L, articleLength = html.length)
+        assertTrue(entry.definitions.any { it.contains("象征主义") })
+        assertTrue(entry.definitions.none { it.contains("宗教象征主义") })
+        assertEquals("noun", entry.partOfSpeech)
     }
 
     @Test
@@ -138,10 +223,59 @@ class MdxReaderTest {
     }
 
     @Test
+    fun `按单词二分查找词条位置且正文长度与全文索引一致`() {
+        val entries = listOf(
+            "Apple" to "<div class=\"definition\">苹果</div>",
+            "banana" to "<div class=\"definition\">香蕉</div>",
+            "cherry" to "<div class=\"definition\">樱桃</div>",
+            "zebra" to "<div class=\"definition\">斑马</div>",
+        )
+        val bytes = MdictFixture.createMdx(
+            entries = entries,
+            entriesPerKeyBlock = 1,
+            recordChunkSize = 9,
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            val structure = reader.readStructure(channel)
+            val keys = reader.readKeyLocations(channel).toList()
+            entries.forEach { (word, html) ->
+                // 大小写不敏感：用大写查询也能命中。
+                val found = reader.findKeyLocations(channel, structure, word.uppercase())
+                assertEquals(1, found.size)
+                assertEquals(word, found.single().word)
+                assertEquals(
+                    html,
+                    reader.readArticle(channel, structure, found.single().offset, found.single().length),
+                )
+            }
+            assertEquals(emptyList<MdxKeyLocation>(), reader.findKeyLocations(channel, structure, "missing"))
+            assertEquals(
+                keys.map { Triple(it.word, it.offset, it.length) },
+                entries.map { (word, _) ->
+                    reader.findKeyLocations(channel, structure, word).single()
+                        .let { Triple(it.word, it.offset, it.length) }
+                },
+            )
+        }
+    }
+
+    @Test
     fun `释义只保留中文行，纯英文释义回退原样`() {
-        assertEquals(listOf("n. 苹果"), DefinitionFilter.chineseOnly(listOf("a round fruit", "n. 苹果")))
+        assertEquals(listOf("苹果"), DefinitionFilter.chineseOnly(listOf("a round fruit", "n. 苹果")))
         assertEquals(listOf("a round fruit"), DefinitionFilter.chineseOnly(listOf("a round fruit")))
         assertEquals(emptyList<String>(), DefinitionFilter.chineseOnly(emptyList()))
+        // 同一行里的词性、语法标签、口音标记与音标被清洗掉。
+        assertEquals(
+            listOf("缓慢流动"),
+            DefinitionFilter.chineseOnly(
+                listOf("verb [ I or T ] (FLOW SLOWLY)缓慢流动 uk us /'drɪb.l/"),
+            ),
+        )
+        // 括号类全角符号归一化为英文符号，中文逗号/分号保留。
+        assertEquals(
+            listOf("(使)高兴，愉快；[口]好"),
+            DefinitionFilter.chineseOnly(listOf("（使）高兴，愉快；【口】好")),
+        )
     }
 
     @Test
@@ -153,7 +287,7 @@ class MdxReaderTest {
     }
 
     @Test
-    fun `卡片释义不包含例句中的中文翻译`() {
+    fun `卡片释义与例句都不包含例句中文翻译`() {
         val html = """
             <div class="oaldpex">
             <div class="def">a round fruit</div>
@@ -167,6 +301,7 @@ class MdxReaderTest {
         val entry = MdxArticleParser.parse("apple", html, articleOffset = 0L, articleLength = html.length)
         assertEquals(listOf("苹果"), entry.definitions)
         assertTrue(entry.definitions.none { it.contains("我吃苹果") })
-        assertTrue(entry.examples.any { it.contains("我吃苹果") })
+        assertTrue(entry.examples.any { it.contains("I eat an apple") })
+        assertTrue(entry.examples.none { it.contains("我吃苹果") })
     }
 }

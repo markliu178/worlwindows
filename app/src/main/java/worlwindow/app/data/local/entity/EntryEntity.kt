@@ -18,8 +18,9 @@ import androidx.room.PrimaryKey
 @Entity(
     tableName = "entries",
     indices = [
-        Index("dictionaryId"),
-        Index("wordFolded"),
+        // 查词热路径：精确/前缀都要同时按词典与折叠单词定位。
+        // 复合索引覆盖 dictionaryId 单列查询，因此不再保留两个单列索引。
+        Index("dictionaryId", "wordFolded"),
     ],
     foreignKeys = [
         ForeignKey(
@@ -53,8 +54,10 @@ data class EntryEntity(
     /** 正文是否已按需解析并写回；false 表示各释义字段为空、需回读 MDX。 */
     val contentParsed: Boolean = false,
     /**
-     * MDict 重定向词条的目标词（正文形如 `@@@LINK=目标词`）。
-     * 非空表示本词条没有独立正文，查词时应跳到目标词条；null 表示普通词条。
+     * 跳转目标词：MDict 重定向（正文形如 `@@@LINK=目标词`），或只有关联引用
+     * （`Refer to X` / `参见 X` / `entry://X`）而没有独立释义的词条。
+     * 非空表示查词/学习时应跟随到目标词条；null 表示普通词条。
+     * 解析后的内存副本也用该字段携带最终目标词，供发音查询（不写回）。
      */
     val redirectTarget: String? = null,
 )

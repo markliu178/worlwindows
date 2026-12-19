@@ -32,6 +32,14 @@ import worlwindow.app.data.local.entity.SettingEntity
  *          用于从词典文件夹读取 MDX 引用的 CSS/JS/图片等散文件。
  * 词条重定向：version = 6，entries 增加 redirectTarget（@@@LINK= 目标词），
  *          旧词条标记为未解析，首次查词时按新规则重新识别。
+ * 词典重命名：version = 7，dictionaries 增加 sourceName（MDX 原始名，用于识别同一本词典），
+ *          name 变为可编辑的显示名；旧数据 sourceName = name。
+ * 查词性能：version = 8，entries 的 dictionaryId / wordFolded 单列索引合并为
+ *          (dictionaryId, wordFolded) 复合索引，精确与前缀查询都走同一棵 B 树。
+ * 解析规则更新：version = 9，表结构不变；旧词条标记为未解析，按新的音标结构提取与
+ *          软关联（Refer to X）规则重新解析；旧默认字距设置一并重置。
+ * 释义与引用再解析：version = 10，表结构不变；分行引用合并、释义清洗、@@@LINK= 跟随
+ *          规则更新，旧词条再次标记为未解析。
  */
 @Database(
     entities = [
@@ -41,7 +49,7 @@ import worlwindow.app.data.local.entity.SettingEntity
         DailySessionEntity::class,
         SettingEntity::class,
     ],
-    version = 6,
+    version = 10,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -115,8 +123,70 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATIONS: Array<Migration> =
-            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        /** 词典重命名：记录导入时的原始名，`name` 从此可由用户修改。 */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE dictionaries ADD COLUMN sourceName TEXT NOT NULL DEFAULT ''",
+                )
+                // 旧数据的显示名即原始名（用户此前无法改名），直接回填。
+                db.execSQL("UPDATE dictionaries SET sourceName = name")
+            }
+        }
+
+        /**
+         * 查词性能：两个单列索引合并为复合索引。
+         *
+         * 复合索引的最左列就是 dictionaryId，原单列索引的所有用途都被覆盖；
+         * 前缀查询 `wordFolded >= ? AND < ?` 也因此可以在目标区间内顺序扫描。
+         */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS index_entries_dictionaryId")
+                db.execSQL("DROP INDEX IF EXISTS index_entries_wordFolded")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_entries_dictionaryId_wordFolded " +
+                        "ON entries (dictionaryId, wordFolded)",
+                )
+            }
+        }
+
+        /**
+         * 音标与软关联解析规则更新：表结构不变，旧词条标记为未解析，
+         * 首次查词/学习时按新规则回读 MDX（英式音标结构提取、Refer to X 跟随）。
+         * 单词字距若仍是旧默认值 0.12em，则删除设置恢复为新默认；手动调过的值保留。
+         */
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE entries SET contentParsed = 0")
+                db.execSQL(
+                    "DELETE FROM settings " +
+                        "WHERE key = 'appearance.word_letter_spacing_em' AND value = '0.12'",
+                )
+            }
+        }
+
+        /**
+         * 释义与引用解析规则更新：表结构不变。
+         * 旧词条重新按需解析（分行引用合并、释义清洗、@@@LINK= 跟随）。
+         */
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE entries SET contentParsed = 0")
+            }
+        }
+
+        private val MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+        )
 
         @Volatile
         private var instance: AppDatabase? = null

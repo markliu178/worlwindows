@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.util.AppLog
 import java.io.InputStream
 import java.util.Locale
 
@@ -56,6 +57,12 @@ class FolderResourceProvider(
     override suspend fun openExact(name: String): InputStream? {
         val key = normalizeName(name) ?: return null
         val entry = requireIndex()[key] ?: return null
+        return openEntry(entry)
+    }
+
+    override suspend fun openApproximate(name: String): InputStream? {
+        val key = normalizeName(name) ?: return null
+        val entry = findSimilar(key, requireIndex()) ?: return null
         return openEntry(entry)
     }
 
@@ -115,11 +122,18 @@ class FolderResourceProvider(
     }
 
     private fun buildIndex(): Map<String, Entry> {
+        val startedAt = System.currentTimeMillis()
         val root = runCatching { DocumentFile.fromTreeUri(appContext, treeUri) }.getOrNull()
             ?: return emptyMap()
         if (!root.isDirectory) return emptyMap()
         val result = LinkedHashMap<String, Entry>()
         collect(root, prefix = "", depth = 0, result = result)
+        // 每个文件夹每个进程只建一次：记录耗时，判断首次查词慢是否来自 SAF 遍历。
+        AppLog.d(
+            "FOLDER",
+            "索引 ${treeUri.lastPathSegment}: ${result.size} 个文件, " +
+                "${System.currentTimeMillis() - startedAt}ms",
+        )
         return result
     }
 

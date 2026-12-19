@@ -1,5 +1,6 @@
 package worlwindow.app.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -11,7 +12,14 @@ import androidx.room.PrimaryKey
 @Entity(tableName = "dictionaries")
 data class DictionaryEntity(
     @PrimaryKey val id: String,
+    /** 显示名称：用户可重命名，学习/查词/详情页统一使用。 */
     val name: String,
+    /**
+     * 导入时的 MDX 原始基名（不可被用户修改）。
+     * 重新扫描文件夹、覆盖导入时用它识别“同一本词典”，避免改名后被当成新词典重复导入。
+     */
+    @ColumnInfo(defaultValue = "")
+    val sourceName: String = "",
     val mdxUri: String,
     /** MDD URI 列表，换行分隔；多个 MDD 按顺序合并。 */
     val mddUris: String = "",

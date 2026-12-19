@@ -36,15 +36,28 @@ enum class SwipeDirection {
  */
 object CardGestureClassifier {
 
-    /** 判定一次拖拽的方向；无效拖拽返回 null。 */
+    /**
+     * 判定一次拖拽的方向；无效拖拽返回 null。
+     *
+     * 位移不足 [minDistancePx] 时，若松手速度达到 [minVelocityPxPerSec]，
+     * 按速度方向判定——短促快滑（flick）也应立即生效，而不是回弹后再滑一次。
+     */
     fun classify(
         totalDrag: Offset,
         angleDegrees: Int,
         minDistancePx: Float,
+        velocity: Offset = Offset.Zero,
+        minVelocityPxPerSec: Float = 0f,
     ): SwipeDirection? {
-        if (distance(totalDrag) < minDistancePx) return null
+        val dragDistance = distance(totalDrag)
+        val speed = distance(velocity)
+        val vector = when {
+            dragDistance >= minDistancePx -> totalDrag
+            speed >= minVelocityPxPerSec && speed > 0f -> velocity
+            else -> return null
+        }
         val theta = normalize(
-            Math.toDegrees(atan2(-totalDrag.y.toDouble(), totalDrag.x.toDouble())),
+            Math.toDegrees(atan2(-vector.y.toDouble(), vector.x.toDouble())),
         )
         val angle = angleDegrees.toDouble().coerceIn(
             MIN_ANGLE_DEGREES.toDouble(),

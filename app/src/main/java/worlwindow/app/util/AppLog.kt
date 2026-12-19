@@ -30,6 +30,12 @@ object AppLog {
 
     private const val MAX_MEMORY_LINES = 1200
     private const val MAX_FILE_BYTES = 512 * 1024L
+
+    /** 单条日志的最大长度：词典脚本常打印整段 HTML，截断后再入日志。 */
+    private const val MAX_MESSAGE_CHARS = 600
+
+    /** 崩溃日志中的内存数值换算。 */
+    private const val MEGABYTE = 1024L * 1024L
     private const val LOG_DIR = "logs"
     private const val LOG_FILE = "app.log"
     private const val LOG_FILE_OLD = "app.log.1"
@@ -127,17 +133,22 @@ object AppLog {
     // ------------------------------------------------------------------ 内部
 
     private fun log(level: String, tag: String, message: String, error: Throwable?) {
+        val shortMessage = if (message.length > MAX_MESSAGE_CHARS) {
+            message.take(MAX_MESSAGE_CHARS) + "…(共 ${message.length} 字符)"
+        } else {
+            message
+        }
         val line = synchronized(lock) {
-            val formatted = "${timeFormat.format(Date())} $level/$tag: $message"
+            val formatted = "${timeFormat.format(Date())} $level/$tag: $shortMessage"
             lines.addLast(formatted)
             while (lines.size > MAX_MEMORY_LINES) lines.removeFirst()
             formatted
         }
 
         val logcatMessage = if (error != null) {
-            "$tag: $message\n" + Log.getStackTraceString(error)
+            "$tag: $shortMessage\n" + Log.getStackTraceString(error)
         } else {
-            "$tag: $message"
+            "$tag: $shortMessage"
         }
         Log.println(priorityOf(level), TAG, logcatMessage)
 
@@ -156,8 +167,14 @@ object AppLog {
             while (lines.size > MAX_MEMORY_LINES) lines.removeFirst()
             formatted
         }
+        val runtime = Runtime.getRuntime()
         val text = buildString {
             appendLine(line)
+            appendLine(
+                "内存: max=${runtime.maxMemory() / MEGABYTE}MB " +
+                    "total=${runtime.totalMemory() / MEGABYTE}MB " +
+                    "free=${runtime.freeMemory() / MEGABYTE}MB",
+            )
             appendLine(Log.getStackTraceString(throwable))
         }
         // 进程马上就要退出：同步写文件，不能交给后台线程。

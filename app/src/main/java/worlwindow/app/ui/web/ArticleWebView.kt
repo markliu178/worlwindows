@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -56,18 +58,33 @@ fun ArticleWebView(
     /** 点击词条内 entry:// / bword:// 链接时的回调（目标单词）；null 表示不跳转。 */
     onOpenWord: ((String) -> Unit)? = null,
 ) {
-    val document = remember(html, backgroundColor, textColor, linkColor) {
-        injectSoundBridge(buildArticleDocument(html, backgroundColor, textColor, linkColor))
+    // 深色模式与全局主题读取同一个结果（由主题背景亮度判断，自定义底色也正确）。
+    val darkMode = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val document = remember(html, backgroundColor, textColor, linkColor, darkMode) {
+        // 先修复转换器生成的 <audio>/<video> 标记，再单遍替换发音图标，
+        // 最后包成完整文档：不依赖图片加载结果，也没有二次正则扫描。
+        var document = prepareSpeakerIcons(rewriteMediaTags(html))
+        document = buildArticleDocument(document, backgroundColor, textColor, linkColor, darkMode)
+        document = injectBaseStyle(document, backgroundColor, textColor, darkMode)
+        document = injectSoundBridge(document)
+        if (darkMode) document = injectDarkModeFix(document, backgroundColor)
+        document
     }
-    val interceptor = remember(provider) { LocalResourceInterceptor(provider) }
-    val soundBridge = remember(onPlaySound) { ArticleBridge(onPlaySound) }
+    val interceptor = remember { LocalResourceInterceptor(provider) }
+    val soundBridge = remember { ArticleBridge() }
+    // 拦截器与桥接在 WebView 生命周期内保持不变，依赖原地更新：
+    // 切换词典只重载文档，不再重建 WebView（重建会触发 WebView 绘制层异常）。
+    SideEffect {
+        interceptor.provider = provider
+        soundBridge.onPlaySound = onPlaySound
+    }
     // 回调不进 key：WebView 不因导航 lambda 重建，但始终调用最新的外部回调。
     val currentOnOpenWord = rememberUpdatedState(onOpenWord)
 
     // 渲染进程崩溃后的重试：换一个新的 WebView，而不是让系统杀应用。
-    var retryKey by remember(provider, onPlaySound) { mutableIntStateOf(0) }
-    var rendererGone by remember(provider, onPlaySound) { mutableStateOf(false) }
-    val handle = remember(provider, onPlaySound, retryKey) { WebViewHandle() }
+    var retryKey by remember { mutableIntStateOf(0) }
+    var rendererGone by remember { mutableStateOf(false) }
+    val handle = remember(retryKey) { WebViewHandle() }
 
     if (rendererGone) {
         Box(modifier = modifier.padding(16.dp), contentAlignment = Alignment.Center) {
@@ -83,8 +100,7 @@ fun ArticleWebView(
             }
         }
     } else {
-        // provider / 发音回调变化（切换词典）时重建 WebView，保证资源拦截器与桥接同步更新。
-        key(provider, onPlaySound, retryKey) {
+        key(retryKey) {
             AndroidView(
                 modifier = modifier,
                 factory = { context ->
@@ -95,15 +111,20 @@ fun ArticleWebView(
                         handle = handle,
                         onRendererGone = { rendererGone = true },
                         onOpenWord = { word -> currentOnOpenWord.value?.invoke(word) },
-                    ).also { it.loadDocument(document) }
+                    ).also { webView ->
+                        AppLog.d(TAG, "创建 WebView（HTML ${html.length} 字，retry=$retryKey）")
+                        webView.loadDocument(document)
+                    }
                 },
                 update = { webView ->
                     // 渲染进程崩溃后 WebView 已销毁，重组合期间不得再访问它。
                     if (!handle.isDestroyed && webView.tag != document) {
+                        AppLog.d(TAG, "重载文档（HTML ${document.length} 字）")
                         webView.loadDocument(document)
                     }
                 },
                 onRelease = { webView ->
+                    AppLog.d(TAG, "释放 WebView")
                     // WebView 生命周期管理（需求 14.5）：离开组合即停止加载并销毁，避免泄漏。
                     handle.destroyOnce(webView)
                 },
@@ -117,6 +138,9 @@ fun ArticleWebView(
  * 随后组合离场时 onRelease 还会再调一次；这里保证只销毁一次，避免重复 destroy 崩溃。
  */
 private class WebViewHandle {
+    /** 创建时刻，用于记录页面加载总耗时。 */
+    val createdAt: Long = android.os.SystemClock.uptimeMillis()
+
     private var destroyed = false
 
     val isDestroyed: Boolean get() = destroyed
@@ -169,12 +193,20 @@ private fun createWebView(
         onRendererGone = onRendererGone,
         onOpenWord = onOpenWord,
     )
-    // 词典脚本的 console 输出与未捕获异常统一进诊断日志。
+    // 词典脚本的 console 输出统一进诊断日志，但只保留警告/错误：
+    // 普通 LOG 一行就是几百字符，会把真正有用的信息淹没。
     webChromeClient = object : android.webkit.WebChromeClient() {
         override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+            val level = message.messageLevel()
+            if (level != android.webkit.ConsoleMessage.MessageLevel.WARNING &&
+                level != android.webkit.ConsoleMessage.MessageLevel.ERROR
+            ) {
+                return true
+            }
             DictionaryDiagnostics.log(
                 "console",
-                "${message.messageLevel()} ${message.message()} @${message.sourceId()}:${message.lineNumber()}",
+                "$level ${message.message().take(MAX_CONSOLE_LOG_CHARS)} " +
+                    "@${message.sourceId()}:${message.lineNumber()}",
             )
             return true
         }
@@ -343,9 +375,284 @@ private fun injectSoundBridge(document: String): String {
     return insertBeforeBodyEnd(document, script)
 }
 
+/**
+ * 基础样式：所有词条文档（含自带 `<html>` 的完整文档）都注入。
+ *
+ * - `html/body` 使用主题背景色，避免 WebView 透明背景透出应用的半透明白色遮罩；
+ * - 浅色模式给出主题前景色；深色模式不预设文字色，由 [injectDarkModeFix] 反转原配色；
+ * - 喇叭类图片加载失败时替换为内置喇叭字符，不再显示破图。
+ */
+private fun injectBaseStyle(
+    document: String,
+    background: Color,
+    foreground: Color,
+    darkMode: Boolean,
+): String {
+    val colorRule = if (darkMode) "" else "color: ${foreground.toCssHex()};"
+    val style = """
+        <style id="ww-base-style">
+        html, body { background: ${background.toCssHex()}; $colorRule }
+        .ww-speaker-fallback {
+          display: inline-block; margin: 0 .1em;
+          color: #0072cf; vertical-align: -0.1em;
+        }
+        /* 我们已经插入图标：关掉词典 CSS 自带的伪元素喇叭，避免一链接两个图标。 */
+        a.ww-speaker-filled::before,
+        a.ww-speaker-filled::after { content: none !important; }
+        </style>
+    """.trimIndent()
+    val script = """
+        <script>
+        (function () {
+          if (window.__wwSpeakerFallbackInstalled) return;
+          window.__wwSpeakerFallbackInstalled = true;
+          try { if (window.WWBridge && WWBridge.diag) WWBridge.diag('speaker fallback installed'); } catch (e) {}
+          var SPEAKER_SVG = '$SPEAKER_ICON_SVG';
+          function speakerContext(img) {
+            var node = img;
+            for (var depth = 0; node && node.nodeType === 1 && depth < 4; depth++, node = node.parentNode) {
+              var attrs = ['href', 'xlink:href', 'data-src', 'data-href', 'data-url',
+                'onclick', 'onmousedown'];
+              for (var i = 0; i < attrs.length; i++) {
+                var value = node.getAttribute(attrs[i]);
+                if (value && /(sound:|\.mp3|\.wav|\.ogg|\.m4a|play\s*\(|pron|speaker|spkr)/i.test(value)) {
+                  return true;
+                }
+              }
+              var className = node.className ? String(node.className) : '';
+              if (/(spkr|speaker|pron|sound|audio)/i.test(className)) return true;
+            }
+            return false;
+          }
+          function namedSpeaker(img) {
+            var src = (img.getAttribute('src') || '').toLowerCase();
+            return /(spkr|speaker|sound|pron|audio)/.test(src);
+          }
+          function replaceBrokenSpeaker(img, reason) {
+            if (!img || img.tagName !== 'IMG') return;
+            if (!namedSpeaker(img) && !speakerContext(img)) return;
+            try {
+              if (window.WWBridge && WWBridge.diag) {
+                WWBridge.diag('speaker fallback' + (reason ? '(' + reason + ')' : '') +
+                  ': ' + (img.getAttribute('src') || '(no src)'));
+              }
+            } catch (e) {}
+            img.style.display = 'none';
+            var parent = img.parentNode;
+            if (parent && !parent.querySelector('.ww-speaker-fallback')) {
+              var span = document.createElement('span');
+              span.className = 'ww-speaker-fallback';
+              span.innerHTML = SPEAKER_SVG;
+              parent.insertBefore(span, img);
+            }
+          }
+          document.addEventListener('error', function (event) {
+            replaceBrokenSpeaker(event.target, 'error');
+          }, true);
+          // 供内联 onerror 调用（属性里只放这个短函数调用，不放任何标记）。
+          window.__wwSpeakerError = replaceBrokenSpeaker;
+          // 兜底扫描：处理监听器安装前就已失败的图片、没有 src 的图片，
+          // 以及请求一直 pending（既无 load 也无 error）的图片。
+          function sweep(includePending) {
+            var images = document.querySelectorAll('img');
+            for (var i = 0; i < images.length; i++) {
+              var img = images[i];
+              var src = img.getAttribute('src');
+              var failed = !src || (img.complete ?
+                img.naturalWidth === 0 : includePending);
+              if (failed) replaceBrokenSpeaker(img, includePending ? 'timeout' : 'sweep');
+            }
+          }
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function () { sweep(false); });
+          } else {
+            sweep(false);
+          }
+          // 资源请求可能因 SAF/MDD 解析而长时间 pending：超时后直接换成 SVG 喇叭，
+          // 保证图标可见、可点击，同时日志会记录 speaker fallback(timeout)。
+          setTimeout(function () { sweep(true); }, 1500);
+        })();
+        </script>
+    """.trimIndent()
+    return insertIntoHead(document, style + "\n" + script)
+}
+
+/**
+ * 深色模式：模仿欧路的做法，对词典原始配色做逐通道反转。
+ *
+ * 依据：`ldoce6ec.css` 没有任何暗色规则，而欧路夜间截图里的颜色正好是原色取反
+ * （#0000aa 蓝 → 黄、#004090 深蓝 → 橙、green 词性 → 品红、purple 语域 → 绿）。
+ *
+ * 1. 先一次性采集全部元素的原始颜色，再统一应用：避免父元素改色后子元素被二次反转；
+ * 2. 文字色取反；浅色背景（白底 tab 等）取反为深色；
+ * 3. 反转后仍低对比度的文字再做可读性兜底；
+ * 4. 每个元素只处理一次；词典脚本后加的元素只做可读性修正，不重复反转。
+ */
+private fun injectDarkModeFix(document: String, background: Color): String {
+    val backgroundR = (background.red * 255).toInt()
+    val backgroundG = (background.green * 255).toInt()
+    val backgroundB = (background.blue * 255).toInt()
+    val style = """
+        <style id="ww-dark-mode">
+        :root { color-scheme: dark; }
+        html, body { background: ${background.toCssHex()} !important; }
+        </style>
+    """.trimIndent()
+    val script = """
+        <script>
+        (function () {
+          if (window.__wwDarkFixInstalled) return;
+          window.__wwDarkFixInstalled = true;
+          var FALLBACK_BG = { r: $backgroundR, g: $backgroundG, b: $backgroundB, a: 1 };
+          var MAX_ELEMENTS = 8000;
+          function parseColor(value) {
+            if (!value) return null;
+            var m = value.match(/rgba?\(([^)]+)\)/);
+            if (!m) return null;
+            var parts = m[1].split(',').map(function (v) { return parseFloat(v); });
+            if (parts.length < 3) return null;
+            return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+          }
+          function channel(c) {
+            c = c / 255;
+            return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+          }
+          function luminance(c) {
+            return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
+          }
+          function contrast(a, b) {
+            var la = luminance(a), lb = luminance(b);
+            var hi = Math.max(la, lb), lo = Math.min(la, lb);
+            return (hi + 0.05) / (lo + 0.05);
+          }
+          function effectiveBackground(el) {
+            var node = el;
+            while (node && node.nodeType === 1) {
+              var c = parseColor(getComputedStyle(node).backgroundColor);
+              if (c && c.a > 0.5) return c;
+              node = node.parentElement;
+            }
+            return FALLBACK_BG;
+          }
+          function hasOwnText(el) {
+            for (var i = 0; i < el.childNodes.length; i++) {
+              var n = el.childNodes[i];
+              if (n.nodeType === 3 && n.nodeValue && n.nodeValue.trim()) return true;
+            }
+            return false;
+          }
+          function readable(fg, bg) {
+            // 深底向白色提亮，浅底向黑色压暗。
+            var target = luminance(bg) > 0.5 ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 };
+            var best = fg;
+            for (var step = 0; step <= 8; step++) {
+              best = {
+                r: fg.r + (target.r - fg.r) * step / 8,
+                g: fg.g + (target.g - fg.g) * step / 8,
+                b: fg.b + (target.b - fg.b) * step / 8,
+                a: 1
+              };
+              if (contrast(best, bg) >= 4.5) break;
+            }
+            return css(best);
+          }
+          function invert(c) { return { r: 255 - c.r, g: 255 - c.g, b: 255 - c.b, a: c.a }; }
+          function css(c) {
+            return 'rgb(' + Math.round(c.r) + ',' + Math.round(c.g) + ',' + Math.round(c.b) + ')';
+          }
+          function apply(entry, invertColors) {
+            var el = entry.el;
+            var fg = entry.fg;
+            var bg = entry.bg;
+            var changed = false;
+            if (invertColors && fg && fg.a > 0 && entry.text) {
+              fg = invert(fg);
+              el.style.setProperty('color', css(fg), 'important');
+              changed = true;
+            }
+            if (bg && bg.a > 0.5 && luminance(bg) > 0.5) {
+              bg = invert(bg);
+              el.style.setProperty('background-color', css(bg), 'important');
+              changed = true;
+            }
+            if (entry.text && fg) {
+              var effectiveBg = (bg && bg.a > 0.5) ? bg : effectiveBackground(el);
+              if (contrast(fg, effectiveBg) < 3) {
+                el.style.setProperty('color', readable(fg, effectiveBg), 'important');
+              }
+            }
+            if (changed && el.dataset) el.dataset.wwDark = '1';
+          }
+          function snapshot() {
+            if (!document.body) return [];
+            var elements = document.body.querySelectorAll('*');
+            var limit = Math.min(elements.length, MAX_ELEMENTS);
+            var result = [];
+            for (var i = 0; i < limit; i++) {
+              var el = elements[i];
+              if (el.dataset && el.dataset.wwDark) continue;
+              var style = getComputedStyle(el);
+              if (style.visibility === 'hidden' || style.display === 'none') continue;
+              result.push({
+                el: el,
+                text: hasOwnText(el),
+                fg: parseColor(style.color),
+                bg: parseColor(style.backgroundColor)
+              });
+            }
+            return result;
+          }
+          // 先采集后应用：父元素改色不会影响子元素拿到的原始颜色。
+          function run() {
+            try {
+              var entries = snapshot();
+              for (var i = 0; i < entries.length; i++) apply(entries[i], true);
+            } catch (err) {}
+          }
+          // 词典脚本后加的元素：只修正可读性/浅色背景，不重复反转。
+          function runLate() {
+            try {
+              var entries = snapshot();
+              for (var i = 0; i < entries.length; i++) apply(entries[i], false);
+            } catch (err) {}
+          }
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', run);
+          } else {
+            run();
+          }
+          setTimeout(runLate, 900);
+        })();
+        </script>
+    """.trimIndent()
+    return insertIntoHead(document, style + "\n" + script)
+}
+
+/** 把内容插到 <head> 开头；没有 head 时插到 <body> 开头，再没有就放在文档最前。 */
+private fun insertIntoHead(document: String, content: String): String {
+    val headOpen = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE).find(document)
+    if (headOpen != null) {
+        val insertAt = headOpen.range.last + 1
+        return document.substring(0, insertAt) + "\n" + content + "\n" + document.substring(insertAt)
+    }
+    val bodyOpen = Regex("<body\\b[^>]*>", RegexOption.IGNORE_CASE).find(document)
+    if (bodyOpen != null) {
+        val insertAt = bodyOpen.range.last + 1
+        return document.substring(0, insertAt) + "\n" + content + "\n" + document.substring(insertAt)
+    }
+    return content + "\n" + document
+}
+
 /** WebView 中点击 sound:// 链接的桥接对象，同时转发页面诊断日志到原生。 */
 @SuppressLint("JavascriptInterface")
-private class ArticleBridge(private val onPlaySound: ((String) -> Unit)?) {
+private class ArticleBridge {
+    /**
+     * 外部发音回调；切换词典时原地更新而不是重建桥接对象。
+     * 由 WebView 的 JS 线程读取，因此用 @Volatile。
+     */
+    @Volatile
+    var onPlaySound: ((String) -> Unit)? = null
+
     @JavascriptInterface
     fun playSound(url: String) {
         onPlaySound?.invoke(url)
@@ -380,6 +687,11 @@ private class LocalOnlyWebViewClient(
 
     override fun onPageFinished(view: WebView, url: String) {
         super.onPageFinished(view, url)
+        // 记录“创建 WebView → 页面脚本执行完”的总耗时，区分 WebView 冷启动与资源读取。
+        AppLog.d(
+            "WEBVIEW",
+            "页面完成 ${android.os.SystemClock.uptimeMillis() - handle.createdAt}ms ${url.take(80)}",
+        )
         // 页面脚本已执行完毕，探测词典运行环境并写入诊断日志。
         view.evaluateJavascript(PROBE_SCRIPT, null)
     }
@@ -448,6 +760,12 @@ private val ENTRY_LINK = Regex("^(?:entry|bword)://(.+)$", RegexOption.IGNORE_CA
 /** JS 桥接对象名（注入脚本与原生注册共用）。 */
 private const val BRIDGE_NAME = "WWBridge"
 
+/** 日志标签。 */
+private const val TAG = "WEBVIEW"
+
+/** 单条 console 日志的最大长度：词典脚本常打印整段 HTML/对象。 */
+private const val MAX_CONSOLE_LOG_CHARS = 400
+
 private val SOUND_URL_REGEX =
     Regex("^(sound://|mdict://sound://|gdau://|sound:)", RegexOption.IGNORE_CASE)
 
@@ -468,6 +786,16 @@ private val PROBE_SCRIPT = """
       var nodes = document.querySelectorAll('script[src]');
       for (var i = 0; i < nodes.length; i++) scripts.push(nodes[i].getAttribute('src'));
     } catch (e) {}
+    var spkr = [];
+    try {
+      var imgs = document.querySelectorAll(
+        'img[src*="spkr"], img[src*="speaker"], a[href^="sound:"] img, a[href^="mdict://sound"] img');
+      for (var j = 0; j < imgs.length && j < 10; j++) {
+        var img = imgs[j];
+        spkr.push((img.getAttribute('src') || '(none)') + ':' +
+          (img.complete ? (img.naturalWidth || 'err') : 'pending'));
+      }
+    } catch (e) {}
     var info = 'ready=' + t('__oaldpexReady') +
       ' jQuery=' + t('jQuery') + ' dollar=' + t('${'$'}') +
       ' rWord=' + t('oaldpeResourceWord') +
@@ -476,6 +804,8 @@ private val PROBE_SCRIPT = """
       ' rTTS=' + t('oaldpeResourceTTS') +
       ' sound=' + c('a.sound') + ' soundApp=' + c('a.sound.app') +
       ' examples=' + c('ul.examples') + ' exampleLi=' + c('ul.examples > li') +
+      ' fallback=' + (window.__wwSpeakerFallbackInstalled ? 'on' : 'off') +
+      ' spkrImgs=[' + spkr.join(' | ') + ']' +
       ' scripts=[' + scripts.join(' | ') + ']';
     WWBridge.diag(info);
   } catch (e) {
@@ -484,13 +814,29 @@ private val PROBE_SCRIPT = """
 })();
 """.trimIndent()
 
-/** MDX 片段补全为完整文档并注入基础可读性样式（配色跟随主题）；已是完整文档则原样渲染。 */
-private fun buildArticleDocument(rawHtml: String, background: Color, foreground: Color, link: Color): String {
+/**
+ * MDX 片段补全为完整文档并注入基础可读性样式（配色跟随主题）；已是完整文档则原样返回。
+ *
+ * 深色模式不预设文字/链接颜色：词典原始配色由 [injectDarkModeFix] 统一反转，
+ * 若这里先染成深色主题的浅色，反转后反而会变暗。
+ */
+private fun buildArticleDocument(
+    rawHtml: String,
+    background: Color,
+    foreground: Color,
+    link: Color,
+    darkMode: Boolean,
+): String {
     val head = rawHtml.trimStart().take(64).lowercase(Locale.ROOT)
     if (head.startsWith("<!doctype") || "<html" in rawHtml.lowercase(Locale.ROOT)) {
         return rawHtml
     }
 
+    val colorRules = if (darkMode) {
+        ""
+    } else {
+        "html, body { color: ${foreground.toCssHex()}; }\n a { color: ${link.toCssHex()}; }"
+    }
     return """
         <!DOCTYPE html>
         <html lang="zh-CN">
@@ -498,7 +844,8 @@ private fun buildArticleDocument(rawHtml: String, background: Color, foreground:
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3">
         <style>
-        html, body { background: ${background.toCssHex()}; color: ${foreground.toCssHex()}; }
+        html, body { background: ${background.toCssHex()}; }
+        $colorRules
         body {
             margin: 0; padding: 12px 14px 24px;
             font-size: 16px; line-height: 1.65;
@@ -508,7 +855,6 @@ private fun buildArticleDocument(rawHtml: String, background: Color, foreground:
         img, video, audio { max-width: 100%; height: auto; }
         table { max-width: 100%; border-collapse: collapse; }
         td, th { border: 1px solid rgba(128, 128, 128, 0.35); padding: 4px 6px; }
-        a { color: ${link.toCssHex()}; }
         </style>
         </head>
         <body>$rawHtml</body>

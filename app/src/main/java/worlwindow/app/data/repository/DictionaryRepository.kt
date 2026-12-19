@@ -2,11 +2,16 @@ package worlwindow.app.data.repository
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import worlwindow.app.data.local.AppDatabase
+import worlwindow.app.data.local.dao.EntryKeyRow
 import worlwindow.app.data.local.dao.EntryWordRow
 import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.local.entity.EntryEntity
@@ -78,6 +83,17 @@ class DictionaryRepository(
     suspend fun findById(id: String): DictionaryEntity? = dictionaryDao.findById(id)
 
     suspend fun findByName(name: String): DictionaryEntity? = dictionaryDao.findByName(name)
+
+    /** 按 MDX 原始名查找：显示名可被重命名，扫描/覆盖导入必须用原始名识别。 */
+    suspend fun findBySourceName(name: String): DictionaryEntity? =
+        dictionaryDao.findBySourceName(name)
+
+    /** 重命名词典显示名；只改 name，学习/查词/详情等所有页面随数据流自动更新。 */
+    suspend fun rename(id: String, name: String, updatedAt: Long = System.currentTimeMillis()) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        dictionaryDao.updateName(id, trimmed, updatedAt)
+    }
 
     suspend fun upsert(dictionary: DictionaryEntity) = dictionaryDao.upsert(dictionary)
 
@@ -157,6 +173,58 @@ class DictionaryRepository(
         return withContent(entryDao.findLike(dictionaryId, pattern, limit))
     }
 
+    /**
+     * 前缀范围查询，返回结果含正文派生字段。
+     *
+     * [start] 为折叠后的前缀，[end] 为其字典序上界（见 SearchUseCase 的
+     * prefixUpperBound）；SQL 侧由 (dictionaryId, wordFolded) 覆盖索引完成区间扫描。
+     */
+    suspend fun findPrefixEntriesWithContent(
+        dictionaryId: String,
+        start: String,
+        end: String,
+        limit: Int,
+    ): List<EntryEntity> {
+        val ids = entryDao.findPrefixIds(dictionaryId, start, end, limit)
+        if (ids.isEmpty()) return emptyList()
+        val byId = withContent(entryDao.getByIds(ids)).associateBy { it.id }
+        return ids.mapNotNull { byId[it] }
+    }
+
+    /** 按键集逐页读取词头（只有主键与折叠单词，可由复合索引覆盖）。 */
+    suspend fun getWordPageAfter(
+        dictionaryId: String,
+        lastWord: String,
+        lastId: Long,
+        limit: Int,
+    ): List<EntryKeyRow> = entryDao.getWordPageAfter(dictionaryId, lastWord, lastId, limit)
+
+    suspend fun countEntries(dictionaryId: String): Long = entryDao.countByDictionary(dictionaryId)
+
+    /**
+     * 按 `wordFolded, id` 升序逐行遍历一本词典的词头，供构建内存索引。
+     *
+     * 使用游标而不是 List 实体：几十万行时不会同时驻留几十万个对象；
+     * 每 [CANCELLATION_CHECK_MASK] + 1 行检查一次协程取消。
+     */
+    suspend fun forEachHeadwordOrdered(
+        dictionaryId: String,
+        action: (id: Long, folded: String) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        database.query(
+            "SELECT id, wordFolded FROM entries WHERE dictionaryId = ? ORDER BY wordFolded, id",
+            arrayOf<Any?>(dictionaryId),
+        ).use { cursor ->
+            var position = 0
+            while (cursor.moveToNext()) {
+                if (position++ and CANCELLATION_CHECK_MASK == 0) {
+                    currentCoroutineContext().ensureActive()
+                }
+                action(cursor.getLong(0), cursor.getString(1))
+            }
+        }
+    }
+
     suspend fun findPrefixEntries(
         dictionaryId: String,
         foldedPrefix: String,
@@ -219,46 +287,92 @@ class DictionaryRepository(
     }
 
     /**
-     * 重定向词条（`@@@LINK=目标词`）没有独立正文：沿目标链找到真正词条，
-     * 返回“别名词头 + 目标内容”的条目（不写回数据库，重定向记录保留）。
-     * 目标不存在、解析失败或成环时原样返回别名条目。
+     * 重定向词条（`@@@LINK=目标词`，或仅有 `Refer to X` 一类关联引用）没有独立正文：
+     * 沿目标链找到真正词条，返回“别名词头 + 目标内容”的条目（不写回数据库，
+     * 重定向记录保留）。返回条目的 [EntryEntity.redirectTarget] 为最终目标词，
+     * 供发音查询；学习进度仍按别名词头记录。目标不存在、解析失败或成环时原样返回别名条目。
+     *
+     * 每条链最多 [MAX_REDIRECT_DEPTH] 跳；同一轮的所有目标词按词典批量查询、
+     * 批量解析，避免 20 个同义别名打开 20 次 MDX。
      */
     private suspend fun resolveRedirects(entries: List<EntryEntity>): List<EntryEntity> {
         if (entries.none { !it.redirectTarget.isNullOrBlank() }) return entries
-        return entries.map { entry -> resolveRedirect(entry) ?: entry }
+
+        val resolved = arrayOfNulls<EntryEntity>(entries.size)
+        val pending = mutableListOf<RedirectChain>()
+        entries.forEachIndexed { index, entry ->
+            if (entry.redirectTarget.isNullOrBlank()) {
+                resolved[index] = entry
+            } else {
+                pending += RedirectChain(index, entry, entry)
+            }
+        }
+
+        var depth = 0
+        while (pending.isNotEmpty() && depth < MAX_REDIRECT_DEPTH) {
+            depth++
+            val targetByWord = HashMap<Pair<String, String>, EntryEntity>()
+            pending.groupBy { it.current.dictionaryId }.forEach { (dictionaryId, chains) ->
+                val words = chains
+                    .mapNotNull { it.current.redirectTarget?.trim()?.takeIf(String::isNotEmpty) }
+                    .map(WordKey::of)
+                    .distinct()
+                if (words.isEmpty()) return@forEach
+                entryDao.findExactByWords(dictionaryId, words).forEach { entry ->
+                    targetByWord[dictionaryId to entry.wordFolded] = entry
+                }
+            }
+            val parsedTargets = parsePendingContent(targetByWord.values.toList())
+                .associateBy { it.id }
+
+            val next = mutableListOf<RedirectChain>()
+            for (chain in pending) {
+                val targetWord = chain.current.redirectTarget?.trim()?.takeIf { it.isNotEmpty() }
+                if (targetWord == null) {
+                    resolved[chain.index] = chain.current
+                    continue
+                }
+                if (!chain.visited.add(chain.current.wordFolded)) {
+                    AppLog.w("REDIRECT", "${chain.original.word} 的重定向成环：$targetWord")
+                    resolved[chain.index] = chain.original
+                    continue
+                }
+                val target = targetByWord[chain.current.dictionaryId to WordKey.of(targetWord)]
+                if (target == null) {
+                    AppLog.w("REDIRECT", "${chain.original.word} 的目标词条不存在：$targetWord")
+                    resolved[chain.index] = chain.original
+                    continue
+                }
+                AppLog.d("REDIRECT", "${chain.current.word} → ${target.word}")
+                val content = parsedTargets[target.id] ?: target
+                if (content.redirectTarget.isNullOrBlank()) {
+                    // 保留别名的主键与词头，内容替换为目标词条（详情页因此读取目标原文）。
+                    // redirectTarget 保留最终目标词：卡片发音按目标词查音频，进度仍按别名。
+                    resolved[chain.index] = content.copy(
+                        id = chain.original.id,
+                        word = chain.original.word,
+                        wordFolded = chain.original.wordFolded,
+                        redirectTarget = content.word,
+                    )
+                } else {
+                    chain.current = content
+                    next += chain
+                }
+            }
+            pending.clear()
+            pending += next
+        }
+        pending.forEach { chain -> resolved[chain.index] = chain.original }
+        return entries.mapIndexed { index, entry -> resolved[index] ?: entry }
     }
 
-    private suspend fun resolveRedirect(entry: EntryEntity): EntryEntity? {
-        var current = entry
-        val visited = HashSet<String>()
-        repeat(MAX_REDIRECT_DEPTH) {
-            val targetWord = current.redirectTarget?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return null
-            if (!visited.add(current.wordFolded)) {
-                AppLog.w("REDIRECT", "${entry.word} 的重定向成环：$targetWord")
-                return null
-            }
-            val target = entryDao.findExact(entry.dictionaryId, WordKey.of(targetWord), 1)
-                .firstOrNull()
-            if (target == null) {
-                AppLog.w("REDIRECT", "${entry.word} 的目标词条不存在：$targetWord")
-                return null
-            }
-            AppLog.d("REDIRECT", "${current.word} → ${target.word}")
-            val parsed = parsePendingContent(listOf(target)).firstOrNull() ?: target
-            if (parsed.redirectTarget.isNullOrBlank()) {
-                // 保留别名的主键与词头，内容替换为目标词条（详情页因此读取目标原文）。
-                return parsed.copy(
-                    id = entry.id,
-                    word = entry.word,
-                    wordFolded = entry.wordFolded,
-                    redirectTarget = null,
-                )
-            }
-            current = parsed
-        }
-        return null
-    }
+    /** 一条待解析的重定向链：保留原始别名词条，[current] 指向当前跳转目标。 */
+    private class RedirectChain(
+        val index: Int,
+        val original: EntryEntity,
+        var current: EntryEntity,
+        val visited: MutableSet<String> = HashSet(),
+    )
 
     /** 取消异常照常向上传播；其余失败按“解析失败”处理，不阻断调用方。 */
     private suspend fun EntryContentLoader.loadSafely(
@@ -298,5 +412,8 @@ class DictionaryRepository(
     private companion object {
         /** @@@LINK 链最大跟随深度（防止异常数据导致无限跳转）。 */
         const val MAX_REDIRECT_DEPTH = 5
+
+        /** 游标遍历时每 1024 行检查一次协程取消。 */
+        const val CANCELLATION_CHECK_MASK = 1023
     }
 }

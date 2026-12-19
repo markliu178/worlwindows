@@ -72,8 +72,8 @@ class StudyQueueEngineTest {
         val progress = progressOf(
             "ab1" to WordProgressSnapshot("ab1", nextReviewEpochDay = 90),
         )
-        val strictFilter = filter.copy(excludeArabicDigits = true)
-        val plan = engine.buildDayPlan(dict, progress, setOf("ab1"), 5, strictFilter, StudyOrder.DICTIONARY_ORDER, random)
+        // 默认筛选器数字上限为 0：含数字的新词被剔除。
+        val plan = engine.buildDayPlan(dict, progress, setOf("ab1"), 5, filter, StudyOrder.DICTIONARY_ORDER, random)
         // 复习不筛选：ab1 仍然进入复习队列
         assertEquals(listOf("ab1"), plan.reviewWords)
         // 新学剔除含数字词
@@ -82,7 +82,8 @@ class StudyQueueEngineTest {
 
     @Test
     fun `学习顺序随机与词典原顺序`() {
-        val dict = (1..20).map { "word$it" }
+        // 纯字母单词：默认筛选器数字上限为 0。
+        val dict = (0 until 20).map { "word${'a' + it}" }
         val dictionaryOrderPlan = engine.buildDayPlan(dict, emptyMap(), emptySet(), 5, filter, StudyOrder.DICTIONARY_ORDER, random)
         assertEquals(dict.take(5), dictionaryOrderPlan.newWords)
 
@@ -112,11 +113,11 @@ class StudyQueueEngineTest {
         val progress = progressOf(
             "apple" to WordProgressSnapshot("apple", familiarity = 20, everMarkedVeryFamiliar = true),
             "banana" to WordProgressSnapshot("banana", familiarity = 5),
-            "cherry" to WordProgressSnapshot("cherry", familiarity = 14), // 超出默认上限 13
+            "cherry" to WordProgressSnapshot("cherry", familiarity = 20), // 超出默认上限 19
         )
         val stats = engine.evaluateStats(dict, progress, filter)
         assertEquals(4, stats.totalWords)
-        // y：apple(20 熟悉度超区间) 剔除、banana(5) 保留、cherry(14) 剔除、date(未学按 0) 保留
+        // y：apple(20 熟悉度超区间) 剔除、banana(5) 保留、cherry(20) 剔除、date(未学按 0) 保留
         assertEquals(2, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
     }
@@ -128,7 +129,7 @@ class StudyQueueEngineTest {
             "apple" to WordProgressSnapshot("apple", familiarity = 5, everMarkedVeryFamiliar = true),
         )
         val after = progressOf(
-            "apple" to WordProgressSnapshot("apple", familiarity = 14, everMarkedVeryFamiliar = true),
+            "apple" to WordProgressSnapshot("apple", familiarity = 20, everMarkedVeryFamiliar = true),
         )
         assertEquals(2, engine.evaluateStats(dict, before, filter).remainingWords)
         // 熟悉度升高超过筛选上限后，y 减小

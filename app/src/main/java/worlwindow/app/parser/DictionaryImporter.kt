@@ -14,6 +14,7 @@ import worlwindow.app.data.saf.StorageAccess
 import worlwindow.app.parser.mdd.MddPairing
 import worlwindow.app.parser.mdd.MddResourceProviderImpl
 import worlwindow.app.parser.mdx.MdxParseException
+import worlwindow.app.util.AppLog
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
@@ -51,12 +52,16 @@ class DictionaryImporter(
         withContext(Dispatchers.IO) {
             var dictionaryId: String? = null
             var replacedDictionary: DictionaryEntity? = null
+            // 导入会覆盖 MDD/MDX，先清掉按 URI 缓存的索引与资源内容。
+            runCatching { MddResourceProviderImpl.clearCaches() }
             try {
                 val mdxName = displayName(mdxUri)
                 val baseName = MddPairing.mdxBaseName(mdxName) ?: throw MdxParseException()
                 val namedMdds = mddUris.map { NamedUri(it, displayName(it)) }
                 val pairedMdds = MddPairing.pair(mdxName, namedMdds, NamedUri::name)
-                val existing = dictionaryRepository.findByName(baseName)
+                // 优先按 MDX 原始名识别同一本词典：显示名可能已被用户重命名。
+                val existing = dictionaryRepository.findBySourceName(baseName)
+                    ?: dictionaryRepository.findByName(baseName)
                 replacedDictionary = existing
                 val id = existing?.id ?: UUID.randomUUID().toString()
                 dictionaryId = id
@@ -66,6 +71,7 @@ class DictionaryImporter(
                 val pending = DictionaryEntity(
                     id = id,
                     name = existing?.name ?: baseName,
+                    sourceName = existing?.sourceName?.takeIf { it.isNotBlank() } ?: baseName,
                     mdxUri = mdxUri.toString(),
                     mddUris = pairedMdds.joinToString("\n") { it.uri.toString() },
                     resourceFolderUri = resourceFolderUri?.takeIf { it.isNotBlank() }
@@ -87,10 +93,17 @@ class DictionaryImporter(
                 )
                 onProgress(ImportProgress(id, 0, header.entryCount.toLong()))
 
-                // 导入时校验全部 MDD 的文件头与块索引（不读取全部文件名），
-                // 损坏的分卷只使当前词典失败。
+                // 导入时校验全部 MDD 的文件头与块索引（不读取全部文件名）。
+                // 损坏的发音/图片分卷只记录警告，不让整本词典（词条索引）导入失败：
+                // 与 MDict / 词悦一致，MDD 缺失时词典仍可查词，只是没有图片/发音。
                 pairedMdds.forEach { mdd ->
-                    MddResourceProviderImpl(context, mdd.uri).validate()
+                    try {
+                        MddResourceProviderImpl(context, mdd.uri).validate()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        AppLog.w("IMPORT", "MDD 校验失败（继续导入 MDX）: ${mdd.uri}", error)
+                    }
                 }
 
                 // 与欧路 / MDict 等阅读器一致：只读取词条索引（单词 → 记录位置），
@@ -114,6 +127,7 @@ class DictionaryImporter(
                 onProgress(ImportProgress(id, imported, maxOf(imported, header.entryCount.toLong())))
                 dictionaryRepository.markReady(id, imported, System.currentTimeMillis())
                 releaseReplacedPermissions(replacedDictionary)
+                AppLog.i("IMPORT", "导入完成 $mdxName: $imported 条词条")
                 ImportResult.Success(id, imported)
             } catch (error: CancellationException) {
                 dictionaryId?.let { id ->
@@ -126,26 +140,35 @@ class DictionaryImporter(
                 }
                 throw error
             } catch (error: Exception) {
+                // 记录真实原因（日志 + 返回给界面），不再只显示笼统的“解析失败”。
+                AppLog.e("IMPORT", "导入失败: $mdxUri", error)
                 dictionaryId?.let { id ->
                     runCatching {
                         dictionaryRepository.markFailed(id, System.currentTimeMillis())
                         releaseReplacedPermissions(replacedDictionary)
                     }
                 }
-                ImportResult.Failure("解析失败", dictionaryId)
+                ImportResult.Failure(error.message ?: "解析失败", dictionaryId)
             }
         }
     }
 
+    /** 释放被替换词典不再被引用的 SAF 权限；失败只记日志，不影响导入结果。 */
     private suspend fun releaseReplacedPermissions(previous: DictionaryEntity?) {
         if (previous == null) return
-        val retainedUris = dictionaryRepository.getAll().flatMap { dictionary ->
-            listOf(dictionary.mdxUri) + dictionary.mddUris.lines().filter { it.isNotBlank() }
-        }.toSet()
-        val previousUris = listOf(previous.mdxUri) +
-            previous.mddUris.lines().filter { it.isNotBlank() }
-        previousUris.filterNot { it in retainedUris }
-            .forEach { uri -> storageAccess.releasePersistedPermission(Uri.parse(uri)) }
+        try {
+            val retainedUris = dictionaryRepository.getAll().flatMap { dictionary ->
+                listOf(dictionary.mdxUri) + dictionary.mddUris.lines().filter { it.isNotBlank() }
+            }.toSet()
+            val previousUris = listOf(previous.mdxUri) +
+                previous.mddUris.lines().filter { it.isNotBlank() }
+            previousUris.filterNot { it in retainedUris }
+                .forEach { uri -> storageAccess.releasePersistedPermission(Uri.parse(uri)) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            AppLog.w("IMPORT", "释放旧词典权限失败（忽略）", error)
+        }
     }
 
     private fun displayName(uri: Uri): String {

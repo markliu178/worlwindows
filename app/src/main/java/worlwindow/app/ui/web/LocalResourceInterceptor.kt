@@ -17,7 +17,14 @@ import java.util.Locale
  * 文件夹资源用于 MDX 引用的 CSS / JS / PNG / 字体等散文件（如 OALDPEX），
  * 由 FolderResourceProvider 按相对路径查找，找不到时继续查 MDD。
  */
-class LocalResourceInterceptor(private val provider: MddResourceProvider?) {
+class LocalResourceInterceptor(provider: MddResourceProvider?) {
+
+    /**
+     * 当前词典的资源提供者。切换词典时原地更新（不重建 WebView 与拦截器），
+     * 由 [shouldInterceptRequest] 的工作线程并发读取，因此用 @Volatile。
+     */
+    @Volatile
+    var provider: MddResourceProvider? = provider
 
     fun intercept(rawUrl: String): WebResourceResponse? {
         val url = rawUrl.trim()
@@ -28,17 +35,35 @@ class LocalResourceInterceptor(private val provider: MddResourceProvider?) {
             return null
         }
 
+        val startedAt = System.currentTimeMillis()
         val name = resolveResourceName(url)
         if (name == null) {
             DictionaryDiagnostics.log("res", "DENY（外链/不可映射） $url")
             return denied()
+        }
+        // 请求开始就记一行：若只有 REQ 没有 HIT/MISS，说明卡在资源解析而不是资源不存在。
+        if (isImageResource(name)) {
+            DictionaryDiagnostics.log("res", "REQ $url -> $name")
         }
         val stream = openResource(name)
         if (stream == null) {
             DictionaryDiagnostics.log("res", "MISS $url -> $name")
             return notFound()
         }
-        // 命中不写日志：一本词典加载会命中成百上千个资源，只记录失败便于定位。
+        // 命中不逐条写日志：一本词典加载会命中成百上千个资源。
+        // 图片是喇叭问题的关键证据，单独记录 MIME、字节数与来源。
+        if (isImageResource(name)) {
+            val size = runCatching { stream.available() }.getOrDefault(-1)
+            DictionaryDiagnostics.log(
+                "res",
+                "HIT ${mimeTypeOf(name)} ${if (size >= 0) "$size bytes " else ""}$url -> $name",
+            )
+        }
+        // 只记录明显慢的资源，用于定位“JS 初始化要等好几秒”到底卡在哪个文件。
+        val elapsed = System.currentTimeMillis() - startedAt
+        if (elapsed >= SLOW_RESOURCE_MS) {
+            DictionaryDiagnostics.log("res", "SLOW ${elapsed}ms $url -> $name")
+        }
         return WebResourceResponse(mimeTypeOf(name), encodingOf(name), stream)
     }
 
@@ -47,7 +72,15 @@ class LocalResourceInterceptor(private val provider: MddResourceProvider?) {
 
     /** shouldInterceptRequest 在 WebView 工作线程调用，这里同步等待 IO 完成。 */
     private fun openResource(name: String): InputStream? = provider?.let { current ->
-        runBlocking { runCatching { current.open(name) }.getOrNull() }
+        runCatching { runBlocking { current.open(name) } }
+            .onFailure { error ->
+                // 以前异常被静默吞掉，裂图只能看到 MISS；保留真实原因便于定位。
+                DictionaryDiagnostics.log(
+                    "res",
+                    "ERROR $name: ${error.message ?: error.javaClass.simpleName}",
+                )
+            }
+            .getOrNull()
     }
 
     private fun mimeTypeOf(name: String): String =
@@ -137,3 +170,11 @@ fun resolveDictionaryResourceName(url: String): String? {
 }
 
 private val SCHEME_PREFIX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "svg", "bmp")
+
+private fun isImageResource(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
+
+/** 超过该耗时的资源读取才写日志。 */
+private const val SLOW_RESOURCE_MS = 80L

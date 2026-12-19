@@ -21,9 +21,11 @@ import worlwindow.app.WorlWindowApplication
 import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.parser.MdxKeyLocation
 import worlwindow.app.ui.web.DictionaryDiagnostics
 import worlwindow.app.util.AppLog
 import worlwindow.app.ui.web.enhanceDictionaryArticle
+import worlwindow.app.ui.web.prefetchDictionaryResources
 import worlwindow.app.ui.web.resolveDictionaryResourceName
 import worlwindow.app.ui.web.selectDictionaryScriptsToInject
 import worlwindow.app.util.WordKey
@@ -120,11 +122,13 @@ class DetailViewModel(
                     val dictionaryStartedAt = System.currentTimeMillis()
                     try {
                         val section = buildSection(dictionary, folded)
-                        AppLog.d(
-                            TAG,
-                            "词典“${dictionary.name}” ${System.currentTimeMillis() - dictionaryStartedAt}ms " +
-                                "命中=${section != null}",
-                        )
+                        // 未命中的词典不逐条记录（一次查词十几本，日志太长）；只记命中与失败。
+                        if (section != null) {
+                            AppLog.d(
+                                TAG,
+                                "词典“${dictionary.name}” ${System.currentTimeMillis() - dictionaryStartedAt}ms 命中",
+                            )
+                        }
                         section to false
                     } catch (error: CancellationException) {
                         throw error
@@ -165,14 +169,24 @@ class DetailViewModel(
         val entries = repository.findExactEntriesWithContent(dictionary.id, foldedWord, SECTION_ENTRY_LIMIT)
         if (entries.isEmpty()) return null
 
+        // 一次打开文件、批量按记录位置读取原文：同一条记录块只解压一次，
+        // 不再为每个词条单独 open/close SAF 句柄。
+        val pending = entries.filter { it.rawHtml.isBlank() }
+        val articlesById: Map<Long, String> = if (pending.isEmpty()) {
+            emptyMap()
+        } else {
+            val articles = mdxParser.readArticles(
+                Uri.parse(dictionary.mdxUri),
+                pending.map { MdxKeyLocation(it.word, it.articleOffset, it.articleLength) },
+            )
+            pending.mapIndexed { index, entry -> entry.id to articles.getOrNull(index).orEmpty() }
+                .toMap()
+        }
+
         val parts = mutableListOf<String>()
         for (entry in entries) {
             val article = if (entry.rawHtml.isBlank()) {
-                mdxParser.readArticle(
-                    Uri.parse(dictionary.mdxUri),
-                    entry.articleOffset,
-                    entry.articleLength,
-                )
+                articlesById[entry.id].orEmpty()
             } else {
                 entry.rawHtml
             }
@@ -183,10 +197,11 @@ class DetailViewModel(
         if (rawHtml.isEmpty()) return null
 
         val resourceFolderUri = container.resolveResourceFolderUri(dictionary)
-        providers[dictionary.id] = container.createDictionaryResourceProvider(
+        val provider = container.createDictionaryResourceProvider(
             mddUris = dictionary.mddUris,
             resourceFolderUri = resourceFolderUri,
         )
+        providers[dictionary.id] = provider
         // 预置 oaldpex.js 运行环境，并读取词典文件夹自带的 JS 注入词条 HTML 执行其交互功能。
         val folderFiles = container.dictionaryFolderFiles(resourceFolderUri)
         val injectable = selectDictionaryScriptsToInject(folderFiles, dictionary.name, rawHtml)
@@ -207,6 +222,10 @@ class DetailViewModel(
             mddUris = dictionary.mddUris,
             folderFiles = folderFiles,
         )
+        // 后台预取脚本/样式：WebView 随后请求时直接命中缓存，不阻塞详情展示。
+        viewModelScope.launch(Dispatchers.IO) {
+            prefetchDictionaryResources(html, provider)
+        }
         return DetailSection(dictionary.id, dictionary.name, html)
     }
 

@@ -1,6 +1,9 @@
 package worlwindow.app.ui.screens.study
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +31,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,14 +45,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -60,10 +68,12 @@ import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
+import worlwindow.app.data.settings.SmartFilterSettings
 import worlwindow.app.data.settings.StudyOrder
 import worlwindow.app.ui.components.AppearanceSettingsPanel
 import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.ui.components.BookStat
+import worlwindow.app.ui.components.ColorPickerDialog
 import worlwindow.app.ui.components.DictionaryBookHeader
 import worlwindow.app.util.AppConstants
 import java.util.Locale
@@ -83,6 +93,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showDictionaryPicker by remember { mutableStateOf(false) }
+    var showFilterDialog by remember { mutableStateOf(false) }
 
     // 回到学习 Tab（含首次进入与从卡片页返回）：结算检查 + 补充学习退出提示
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -118,6 +129,16 @@ fun StudyScreen(onStartStudy: () -> Unit) {
         )
     }
 
+    if (showFilterDialog) {
+        SmartFilterDialog(
+            filter = settings.smartFilter,
+            stats = state.filterStats,
+            onUpdate = viewModel::setSmartFilter,
+            onRefreshStats = viewModel::refreshFilterStats,
+            onDismiss = { showFilterDialog = false },
+        )
+    }
+
     // 达成每日目标的固定文案弹窗（仅一次）
     if (state.showCompletionDialog) {
         AlertDialog(
@@ -140,6 +161,8 @@ fun StudyScreen(onStartStudy: () -> Unit) {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         // 背景由 AppBackground 统一绘制（底色/图片/遮罩），容器透明。
         containerColor = Color.Transparent,
+        // 透明容器推导不出内容色：暗色模式下不显式指定会退回黑色文字。
+        contentColor = MaterialTheme.colorScheme.onBackground,
     ) { padding ->
         Column(
             modifier = Modifier
@@ -187,101 +210,18 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     display = { order -> if (order == StudyOrder.RANDOM) "随机" else "词典原顺序" },
                     onSelect = viewModel::setStudyOrder,
                 )
-                Text(
-                    text = "智能筛选器（多项 AND 叠加）",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                SwitchRow(
-                    label = "剔除包含阿拉伯数字的单词",
-                    checked = settings.smartFilter.excludeNumbers,
-                    onChange = { enabled ->
-                        viewModel.setSmartFilter(settings.smartFilter.copy(excludeNumbers = enabled))
-                    },
-                )
-                SwitchRow(
-                    label = "只保留纯英文单词",
-                    checked = settings.smartFilter.pureEnglishOnly,
-                    onChange = { enabled ->
-                        viewModel.setSmartFilter(settings.smartFilter.copy(pureEnglishOnly = enabled))
-                    },
-                )
-                Text(
-                    text = "开启后剔除含数字、中文或 @ = 等符号的词条；空格、连字符、撇号" +
-                        "（如 ice cream、well-known、don't）保留。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                TokenExclusionRow(
-                    label = "剔除后缀（逗号分隔，大小写不敏感）",
-                    hint = "例如：ing, ed, ly",
-                    initial = settings.smartFilter.excludedSuffixes.joinToString(", "),
-                    onCommit = { text ->
-                        viewModel.setSmartFilter(
-                            settings.smartFilter.copy(
-                                excludedSuffixes = text.split(',')
-                                    .map { it.trim() }
-                                    .filter { it.isNotEmpty() },
-                            ),
-                        )
-                    },
-                )
-                StepperRow(
-                    label = "单词长度下限（0 = 不限）",
-                    value = settings.smartFilter.minLength ?: 0,
-                    min = 0,
-                    max = 30,
-                    display = { value -> if (value == 0) "不限" else "$value" },
-                    onChange = { value ->
-                        viewModel.setSmartFilter(settings.smartFilter.copy(minLength = value.takeIf { it > 0 }))
-                    },
-                )
-                StepperRow(
-                    label = "单词长度上限（0 = 不限）",
-                    value = settings.smartFilter.maxLength ?: 0,
-                    min = 0,
-                    max = 30,
-                    display = { value -> if (value == 0) "不限" else "$value" },
-                    onChange = { value ->
-                        viewModel.setSmartFilter(settings.smartFilter.copy(maxLength = value.takeIf { it > 0 }))
-                    },
-                )
-                StepperRow(
-                    label = "熟悉度下限",
-                    value = settings.smartFilter.minFamiliarity,
-                    min = -3,
-                    max = 100,
-                    onChange = { value ->
-                        viewModel.setSmartFilter(settings.smartFilter.copy(minFamiliarity = value))
-                    },
-                )
-                StepperRow(
-                    label = "熟悉度上限",
-                    value = settings.smartFilter.maxFamiliarity,
-                    min = -3,
-                    max = 100,
-                    onChange = { value ->
-                        viewModel.setSmartFilter(settings.smartFilter.copy(maxFamiliarity = value))
-                    },
-                )
-                TokenExclusionRow(
-                    label = "剔除前缀（逗号分隔，大小写不敏感）",
-                    hint = "例如：a, un, re",
-                    initial = settings.smartFilter.excludedPrefixes,
-                    onCommit = { prefixes ->
-                        viewModel.setSmartFilter(settings.smartFilter.copy(excludedPrefixes = prefixes))
-                    },
-                )
-                // 每次设置筛选后，显示每本词典“剩余 X / 共 Y”（需求 五.5）
-                Text(
-                    text = "筛选结果（剩余为应用筛选后的单词数）",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                state.filterStats.forEach { stat ->
-                    Text(
-                        text = "${stat.name}：剩余 ${stat.remaining} / 共 ${stat.total}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 筛选器收成一行入口，点开后在弹窗里逐项调整。
+                TextButton(
+                    onClick = { showFilterDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        AppIcons.Filter,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
                     )
+                    Spacer(Modifier.width(8.dp))
+                    Text("筛选器（字符 / 长度 / 开头结尾 / 熟悉度）")
                 }
             }
 
@@ -385,10 +325,10 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     onCommit = { viewModel.setGestureAngleDegrees(it.toInt()) },
                 )
                 SliderRow(
-                    label = "摇一摇灵敏度",
+                    label = "摇一摇灵敏度（0 = 关闭）",
                     initial = settings.shakeSensitivity,
                     valueRange = 0f..1f,
-                    display = { String.format(US, "%.0f%%", it * 100) },
+                    display = { if (it <= 0.01f) "关闭" else String.format(US, "%.0f%%", it * 100) },
                     onCommit = { viewModel.setShakeSensitivity(it) },
                 )
                 SegmentedRow(
@@ -439,6 +379,10 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                         AppSettings.MAX_WORD_LETTER_SPACING_EM,
                     display = { String.format(US, "%.2f em", it) },
                     onCommit = { viewModel.setWordLetterSpacingEm(it) },
+                )
+                WordColorRow(
+                    argb = settings.wordColorArgb,
+                    onPick = viewModel::setWordColorArgb,
                 )
                 // 底色、图片背景、遮罩强度与词典 Tab 的“外观设置”指向同一份设置（需求 三 词典 Tab 7）。
                 val imagePicker = worlwindow.app.ui.common.rememberDocumentPicker(
@@ -813,6 +757,51 @@ private fun SliderRow(
     }
 }
 
+/** 单词颜色行：色块 + 当前 ARGB，点击打开 HSV 颜色编辑器。 */
+@Composable
+private fun WordColorRow(
+    argb: Int?,
+    onPick: (Int?) -> Unit,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { showPicker = true }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "单词颜色",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(argb?.let(::Color) ?: MaterialTheme.colorScheme.surfaceVariant),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = argb?.let { String.format(Locale.ROOT, "#%08X", it) } ?: "默认",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (showPicker) {
+        ColorPickerDialog(
+            title = "单词颜色",
+            initialArgb = argb,
+            onDismiss = { showPicker = false },
+            onConfirm = {
+                onPick(it)
+                showPicker = false
+            },
+        )
+    }
+}
+
 /** 逗号分隔列表输入行（前缀/后缀剔除共用，大小写不敏感）。 */
 @Composable
 private fun TokenExclusionRow(
@@ -839,5 +828,166 @@ private fun TokenExclusionRow(
                 TextButton(onClick = { onCommit(text) }) { Text("保存") }
             },
         )
+    }
+}
+
+/**
+ * 筛选器设置弹窗：把全部筛选条件集合在一处逐项调整。
+ *
+ * 顺序：空格、连字符、单引号、其他字符、数字、单词长度、屏蔽开头/结尾，熟悉度放最后。
+ * 数值项点 ± 立即生效；文本框点“保存”生效。
+ */
+@Composable
+private fun SmartFilterDialog(
+    filter: SmartFilterSettings,
+    stats: List<DictionaryFilterStat>,
+    onUpdate: (SmartFilterSettings) -> Unit,
+    onRefreshStats: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val maxCount = SmartFilterSettings.MAX_COUNT_LIMIT
+    val maxLength = SmartFilterSettings.MAX_WORD_LENGTH
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            shape = RoundedCornerShape(16.dp),
+            tonalElevation = 4.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "筛选器",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onDismiss) { Text("完成") }
+                }
+                HorizontalDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("各类字符最多出现次数", style = MaterialTheme.typography.titleSmall)
+                    StepperRow(
+                        label = "空格最多出现",
+                        value = filter.maxSpaces,
+                        min = 0,
+                        max = maxCount,
+                        display = { "$it 次" },
+                        onChange = { onUpdate(filter.copy(maxSpaces = it)) },
+                    )
+                    StepperRow(
+                        label = "连字符最多出现",
+                        value = filter.maxHyphens,
+                        min = 0,
+                        max = maxCount,
+                        display = { "$it 次" },
+                        onChange = { onUpdate(filter.copy(maxHyphens = it)) },
+                    )
+                    StepperRow(
+                        label = "单引号最多出现",
+                        value = filter.maxApostrophes,
+                        min = 0,
+                        max = maxCount,
+                        display = { "$it 次" },
+                        onChange = { onUpdate(filter.copy(maxApostrophes = it)) },
+                    )
+                    StepperRow(
+                        label = "其他字符最多出现",
+                        value = filter.maxOtherChars,
+                        min = 0,
+                        max = maxCount,
+                        display = { "$it 次" },
+                        onChange = { onUpdate(filter.copy(maxOtherChars = it)) },
+                    )
+                    StepperRow(
+                        label = "数字最多出现",
+                        value = filter.maxDigits,
+                        min = 0,
+                        max = maxCount,
+                        display = { "$it 次" },
+                        onChange = { onUpdate(filter.copy(maxDigits = it)) },
+                    )
+
+                    Text("单词长度（不含空格、连字符、单引号）", style = MaterialTheme.typography.titleSmall)
+                    StepperRow(
+                        label = "长度下限",
+                        value = filter.minLength,
+                        min = 1,
+                        max = maxLength,
+                        onChange = { onUpdate(filter.copy(minLength = it)) },
+                    )
+                    StepperRow(
+                        label = "长度上限",
+                        value = filter.maxLength,
+                        min = 1,
+                        max = maxLength,
+                        onChange = { onUpdate(filter.copy(maxLength = it)) },
+                    )
+
+                    TokenExclusionRow(
+                        label = "屏蔽开头（英文单引号分隔，大小写不敏感）",
+                        hint = "例如：a'un're",
+                        initial = filter.excludedPrefixes,
+                        onCommit = { onUpdate(filter.copy(excludedPrefixes = it)) },
+                    )
+                    TokenExclusionRow(
+                        label = "屏蔽结尾（英文单引号分隔，大小写不敏感）",
+                        hint = "例如：ing'ed'ly",
+                        initial = filter.excludedSuffixes,
+                        onCommit = { onUpdate(filter.copy(excludedSuffixes = it)) },
+                    )
+
+                    Text("熟悉度区间", style = MaterialTheme.typography.titleSmall)
+                    StepperRow(
+                        label = "熟悉度下限",
+                        value = filter.minFamiliarity,
+                        min = -3,
+                        max = 100,
+                        onChange = { onUpdate(filter.copy(minFamiliarity = it)) },
+                    )
+                    StepperRow(
+                        label = "熟悉度上限",
+                        value = filter.maxFamiliarity,
+                        min = -3,
+                        max = 100,
+                        onChange = { onUpdate(filter.copy(maxFamiliarity = it)) },
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "筛选结果（剩余为应用筛选后的单词数）",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRefreshStats) { Text("重新统计") }
+                    }
+                    stats.forEach { stat ->
+                        Text(
+                            text = "${stat.name}：剩余 ${stat.remaining} / 共 ${stat.total}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
     }
 }

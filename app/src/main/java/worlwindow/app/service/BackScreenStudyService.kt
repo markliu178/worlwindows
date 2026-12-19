@@ -34,7 +34,12 @@ import worlwindow.app.system.VolumeKeyHandler
 class BackScreenStudyService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
-    private val volumeKeys = VolumeKeyHandler(this)
+
+    /**
+     * 在 onCreate 中创建：Service 对象先被构造、后 attach 上下文，
+     * 字段初始化阶段用 `this` 访问 applicationContext 会空指针（历史崩溃）。
+     */
+    private var volumeKeys: VolumeKeyHandler? = null
     private var unlockReceiver: BroadcastReceiver? = null
 
     private val controller
@@ -44,7 +49,9 @@ class BackScreenStudyService : Service() {
         super.onCreate()
         startInForeground()
         acquireWakeLock()
-        volumeKeys.start { controller.onVolumeKeyDown() }
+        val keys = VolumeKeyHandler(this)
+        keys.start { controller.onVolumeKeyDown() }
+        volumeKeys = keys
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -72,7 +79,8 @@ class BackScreenStudyService : Service() {
     override fun onDestroy() {
         unlockReceiver?.let { runCatching { unregisterReceiver(it) } }
         unlockReceiver = null
-        volumeKeys.stop()
+        volumeKeys?.stop()
+        volumeKeys = null
         releaseWakeLock()
         // 系统回收或 stopService：同步退出背屏模式。
         controller.onServiceStopped()

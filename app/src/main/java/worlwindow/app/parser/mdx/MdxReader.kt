@@ -20,8 +20,16 @@ import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 import kotlin.math.min
 
-/** 可识别的 MDict 解析失败，导入层统一显示“解析失败”。 */
-class MdxParseException(cause: Throwable? = null) : IOException("解析失败", cause)
+/**
+ * 可识别的 MDict 解析失败。
+ *
+ * [reason] 为具体的失败原因（如“词块头校验和不匹配”），供日志与界面提示；
+ * 缺省时保持原有“解析失败”文案。
+ */
+class MdxParseException(
+    val reason: String? = null,
+    cause: Throwable? = null,
+) : IOException(reason ?: "解析失败", cause)
 
 internal data class MdxStyleSheet(val prefix: String, val suffix: String)
 
@@ -29,6 +37,9 @@ internal data class KeyBlockInfo(
     val compressedOffset: Long,
     val compressedSize: Int,
     val decompressedSize: Int,
+    /** 本块首/末词条（来自词块索引），用于按名字二分定位；索引损坏兜底扫描时为空。 */
+    val firstKey: String = "",
+    val lastKey: String = "",
 )
 
 internal data class RecordBlockInfo(
@@ -46,6 +57,10 @@ internal data class MdxStructure(
     val recordBlocks: List<RecordBlockInfo>,
     val totalRecordsSize: Long,
     val styleSheets: Map<Int, MdxStyleSheet>,
+    /** 文件头 Encrypted 标记；0 未加密。仅作诊断，不参与拒绝判定。 */
+    val encrypted: Int = 0,
+    /** 词块索引不可读，已按词块流边界顺序扫描重建。 */
+    val keyIndexScanned: Boolean = false,
 )
 
 internal data class MdxKeyRecord(val word: String, val offset: Long)
@@ -127,13 +142,38 @@ class MdxReader {
         return decodeArticle(bytes, structure)
     }
 
-    /** 批量正文读取：只解析一次文件头，每条只解压其所在的记录块。 */
+    /** 批量正文读取：只解析一次文件头，并按记录位置升序共享已解压的记录块。 */
     internal fun readArticles(
         channel: SeekableByteChannel,
         structure: MdxStructure,
         locations: List<MdxKeyLocation>,
-    ): List<String> = locations.map { location ->
-        readArticle(channel, structure, location.offset, location.length)
+    ): List<String> {
+        if (locations.isEmpty()) return emptyList()
+        val results = arrayOfNulls<String>(locations.size)
+        // 按文件位置升序读取，记录块只解压一次；结果仍按调用方传入的顺序返回。
+        val order = locations.indices.sortedBy { locations[it].offset }
+        openRecord(channel, structure, 0, structure.totalRecordsSize).use { records ->
+            var position = 0L
+            var lastOffset = -1L
+            var lastLength = -1
+            var lastArticle: String? = null
+            for (index in order) {
+                val location = locations[index]
+                if (location.offset == lastOffset && location.length == lastLength) {
+                    results[index] = lastArticle
+                    continue
+                }
+                if (location.offset < position) throw MdxParseException()
+                skipFully(records, location.offset - position)
+                val article = decodeArticle(readFully(records, location.length), structure)
+                position = location.offset + location.length
+                lastOffset = location.offset
+                lastLength = location.length
+                lastArticle = article
+                results[index] = article
+            }
+        }
+        return results.map { it ?: throw MdxParseException() }
     }
 
     /**
@@ -210,9 +250,12 @@ class MdxReader {
             )
             val version = attributes["GeneratedByEngineVersion"]?.toDoubleOrNull()
                 ?: attributes["RequiredEngineVersion"]?.toDoubleOrNull()
-                ?: throw MdxParseException()
-            if (version <= 0.0) throw MdxParseException()
-            if ((attributes["Encrypted"]?.toIntOrNull() ?: 0) != 0) throw MdxParseException()
+                ?: throw MdxParseException("文件头缺少引擎版本")
+            if (version <= 0.0) throw MdxParseException("引擎版本无效: $version")
+            // Encrypted 标记只说明来源词典的加密状态：很多转换后的词典仍保留该标记，
+            // 但词条索引/正文实际可读（MDict、词悦、GoldenDict 都不据此拒绝）。
+            // 这里只记录，真正的加密由后续块的校验和/解压失败来判定。
+            val encrypted = attributes["Encrypted"]?.toIntOrNull() ?: 0
 
             val encoding = normalizeEncoding(attributes["Encoding"])
             val numberWidth = if (version >= 2.0) 8 else 4
@@ -229,52 +272,87 @@ class MdxReader {
             val keyInfoSize = checkedInt(readNumber(keyHeaderBuffer, numberWidth), MAX_BLOCK_SIZE)
             val keyBlocksSize = readNumber(keyHeaderBuffer, numberWidth)
             if (version >= 2.0) {
-                checkAdler32(keyHeader, readUnsignedInt(channel, ByteOrder.BIG_ENDIAN))
+                checkAdler32(
+                    keyHeader,
+                    readUnsignedInt(channel, ByteOrder.BIG_ENDIAN),
+                    "词块头校验和不匹配",
+                )
             }
             if (entryCount < 0 || entryCount > Int.MAX_VALUE || keyBlocksSize < 0) {
-                throw MdxParseException()
+                throw MdxParseException("词块头数值无效: entryCount=$entryCount keyBlocksSize=$keyBlocksSize")
             }
 
             val keyInfoOffset = channel.position()
             val compressedKeyInfo = readFully(channel, keyInfoSize)
-            val keyInfo = if (version >= 2.0) {
-                decompressBlock(compressedKeyInfo, keyInfoDecompressedSize)
-            } else {
-                compressedKeyInfo
-            }
             val keyBlocksOffset = keyInfoOffset + keyInfoSize
-            val keyBlocks = parseKeyBlockInfo(
-                bytes = keyInfo,
-                count = keyBlockCount,
-                numberWidth = numberWidth,
-                encoding = encoding,
-                version = version,
-                blocksOffset = keyBlocksOffset,
-            )
+            var keyIndexScanned = false
+            val keyBlocks = try {
+                val keyInfo = if (version >= 2.0) {
+                    // Encrypted 含 0x02：词块索引块被加密（MDict 的固定算法，无需口令），
+                    // 先解密再解压；校验和仍是明文 key info 的 Adler32，由 decompressBlock 验证。
+                    val prepared = if (encrypted and ENCRYPT_KEY_INFO_MASK != 0) {
+                        decryptKeyBlockInfo(compressedKeyInfo)
+                    } else {
+                        compressedKeyInfo
+                    }
+                    decompressBlock(prepared, keyInfoDecompressedSize)
+                } else {
+                    compressedKeyInfo
+                }
+                parseKeyBlockInfo(
+                    bytes = keyInfo,
+                    count = keyBlockCount,
+                    numberWidth = numberWidth,
+                    encoding = encoding,
+                    version = version,
+                    blocksOffset = keyBlocksOffset,
+                )
+            } catch (error: MdxParseException) {
+                // 少数词典（典型是转换后仍保留 Encrypted 标记的）词块索引被加密或损坏，
+                // 但词块本身仍是标准压缩流（MDict、词悦可直接使用）。按 zlib 流边界
+                // 顺序扫描词块，重建块信息，效果与主流阅读器一致。
+                keyIndexScanned = true
+                scanKeyBlockInfo(channel, keyBlocksOffset, keyBlockCount)
+            }
             if (keyBlocks.sumOf { it.compressedSize.toLong() } != keyBlocksSize) {
-                throw MdxParseException()
+                throw MdxParseException(
+                    "词块大小不一致: 索引=${keyBlocks.sumOf { it.compressedSize.toLong() }} 头部=$keyBlocksSize",
+                )
             }
 
             val recordHeaderOffset = keyBlocksOffset + keyBlocksSize
             ensureRange(channel, recordHeaderOffset, numberWidth * 4L)
             channel.position(recordHeaderOffset)
-            val recordBlockCount = checkedCount(readNumber(channel, numberWidth))
-            readNumber(channel, numberWidth) // 词条总数，与词条块头重复。
-            val recordInfoSize = readNumber(channel, numberWidth)
-            val recordBlocksSize = readNumber(channel, numberWidth)
+            // 整段读入后再解析：记录块可达数万个，逐个数调用 channel.read 会在
+            // SAF/FUSE 上放大成几十万次小 IO（实测结构解析要数百毫秒到数秒）。
+            val recordHeaderBuffer = ByteBuffer.wrap(readFully(channel, numberWidth * 4))
+                .order(ByteOrder.BIG_ENDIAN)
+            val recordBlockCount = checkedCount(readNumber(recordHeaderBuffer, numberWidth))
+            readNumber(recordHeaderBuffer, numberWidth) // 词条总数，与词条块头重复。
+            val recordInfoSize = readNumber(recordHeaderBuffer, numberWidth)
+            val recordBlocksSize = readNumber(recordHeaderBuffer, numberWidth)
             if (recordInfoSize != recordBlockCount.toLong() * numberWidth * 2L || recordBlocksSize < 0) {
-                throw MdxParseException()
+                throw MdxParseException(
+                    "记录块表头无效: count=$recordBlockCount infoSize=$recordInfoSize blocksSize=$recordBlocksSize",
+                )
             }
             val recordsOffset = recordHeaderOffset + numberWidth * 4L + recordInfoSize
             ensureRange(channel, recordsOffset, recordBlocksSize)
 
+            val recordInfoBuffer = ByteBuffer
+                .wrap(readFully(channel, checkedInt(recordInfoSize, MAX_BLOCK_SIZE)))
+                .order(ByteOrder.BIG_ENDIAN)
             val recordBlocks = ArrayList<RecordBlockInfo>(recordBlockCount)
             var compressedOffset = recordsOffset
             var decompressedOffset = 0L
             repeat(recordBlockCount) {
-                val compressedSize = checkedInt(readNumber(channel, numberWidth), MAX_BLOCK_SIZE)
-                val decompressedSize = checkedInt(readNumber(channel, numberWidth), MAX_BLOCK_SIZE)
-                if (compressedSize <= 8 || decompressedSize < 0) throw MdxParseException()
+                val compressedSize = checkedInt(readNumber(recordInfoBuffer, numberWidth), MAX_BLOCK_SIZE)
+                val decompressedSize = checkedInt(readNumber(recordInfoBuffer, numberWidth), MAX_BLOCK_SIZE)
+                if (compressedSize <= 8 || decompressedSize < 0) {
+                    throw MdxParseException(
+                        "记录块 $it 大小无效: compressed=$compressedSize decompressed=$decompressedSize",
+                    )
+                }
                 recordBlocks += RecordBlockInfo(
                     compressedOffset = compressedOffset,
                     compressedSize = compressedSize,
@@ -284,7 +362,11 @@ class MdxReader {
                 compressedOffset += compressedSize
                 decompressedOffset += decompressedSize
             }
-            if (compressedOffset - recordsOffset != recordBlocksSize) throw MdxParseException()
+            if (compressedOffset - recordsOffset != recordBlocksSize) {
+                throw MdxParseException(
+                    "记录块总大小不一致: 计算=${compressedOffset - recordsOffset} 头部=$recordBlocksSize",
+                )
+            }
 
             val title = attributes["Title"]
                 ?.takeUnless { it.isBlank() || it == "Title (No HTML code allowed)" }
@@ -303,12 +385,39 @@ class MdxReader {
                 recordBlocks = recordBlocks,
                 totalRecordsSize = decompressedOffset,
                 styleSheets = parseStyleSheets(attributes["StyleSheet"]),
+                encrypted = encrypted,
+                keyIndexScanned = keyIndexScanned,
             )
         } catch (error: MdxParseException) {
             throw error
         } catch (error: Exception) {
-            throw MdxParseException(error)
+            throw MdxParseException(cause = error)
         }
+    }
+
+    /**
+     * 解密词块索引块（Encrypted 含 0x02）。
+     *
+     * 与 mdict-analysis `_mdx_decrypt`、词悦 dict_reader `fastDecrypt` 完全一致：
+     * key = RIPEMD128(block[4..8] + 95 36 00 00)，块头 8 字节保留，只变换负载。
+     */
+    private fun decryptKeyBlockInfo(block: ByteArray): ByteArray {
+        if (block.size < 8) throw MdxParseException("词块索引过短")
+        val key = Ripemd128.hash(
+            block.copyOfRange(4, 8) + byteArrayOf(0x95.toByte(), 0x36, 0x00, 0x00),
+        )
+        val result = block.copyOf()
+        var previous = 0x36
+        for (index in 0 until result.size - 8) {
+            val position = index + 8
+            val byte = result[position].toInt() and 0xff
+            var decoded = ((byte shr 4) or (byte shl 4)) and 0xff
+            decoded = decoded xor previous xor (index and 0xff) xor
+                (key[index % key.size].toInt() and 0xff)
+            previous = byte
+            result[position] = decoded.toByte()
+        }
+        return result
     }
 
     private fun parseKeyBlockInfo(
@@ -327,11 +436,13 @@ class MdxReader {
         while (cursor.hasRemaining()) {
             if (blocks.size >= count) throw MdxParseException()
             cursor.skip(numberWidth) // 当前块词条数，仅用于块索引，实际解析时逐条校验。
+            val boundaryKeys = ArrayList<String>(2)
             repeat(2) {
                 val textSize = if (isVersion2) cursor.readUnsignedShort() else cursor.readUnsignedByte()
                 val terminatorSize = if (isVersion2) 1 else 0
-                val byteSize = if (isUtf16) (textSize + terminatorSize) * 2 else textSize + terminatorSize
-                cursor.skip(byteSize)
+                val textBytes = if (isUtf16) textSize * 2 else textSize
+                boundaryKeys += String(bytes, cursor.position, textBytes, encoding)
+                cursor.skip(textBytes + if (isUtf16) terminatorSize * 2 else terminatorSize)
             }
             val compressedSize = checkedInt(cursor.readNumber(numberWidth), MAX_BLOCK_SIZE)
             val decompressedSize = checkedInt(cursor.readNumber(numberWidth), MAX_BLOCK_SIZE)
@@ -340,6 +451,8 @@ class MdxReader {
                 compressedOffset = compressedOffset,
                 compressedSize = compressedSize,
                 decompressedSize = decompressedSize,
+                firstKey = boundaryKeys[0],
+                lastKey = boundaryKeys[1],
             )
             compressedOffset += compressedSize
         }
@@ -347,7 +460,78 @@ class MdxReader {
         return blocks
     }
 
-    private fun parseKeyBlock(bytes: ByteArray, structure: MdxStructure): List<MdxKeyRecord> {
+    /**
+     * 词块索引不可读时的兜底：从 [blocksOffset] 起按 zlib 流边界顺序扫描 [count] 个词块，
+     * 重建每个块的压缩偏移、压缩大小与解压后大小。
+     *
+     * 每个词块的 8 字节块头仍是明文（类型 + 明文校验和），只有块索引被加密/损坏；
+     * 因此可以逐块解压到流结束来确定边界。仅支持 zlib 压缩块（最常见的 2.0 格式）。
+     */
+    private fun scanKeyBlockInfo(
+        channel: SeekableByteChannel,
+        blocksOffset: Long,
+        count: Int,
+    ): List<KeyBlockInfo> {
+        val blocks = ArrayList<KeyBlockInfo>(count)
+        var position = blocksOffset
+        repeat(count) { index ->
+            channel.position(position)
+            val header = ByteBuffer.wrap(readFully(channel, 8)).order(ByteOrder.BIG_ENDIAN)
+            val type = header.int
+            if (type != BLOCK_TYPE_ZLIB) {
+                throw MdxParseException(
+                    "词块索引不可读，且第 $index 个词块类型不支持顺序扫描: 0x%08x".format(type),
+                )
+            }
+            val (payloadSize, decompressedSize) = scanZlibBlock(channel)
+            blocks += KeyBlockInfo(
+                compressedOffset = position,
+                compressedSize = payloadSize + 8,
+                decompressedSize = decompressedSize,
+            )
+            position += payloadSize + 8L
+        }
+        return blocks
+    }
+
+    /** 从当前位置（块头之后）读一个 zlib 流到结束，返回压缩负载长度与解压后长度。 */
+    private fun scanZlibBlock(channel: SeekableByteChannel): Pair<Int, Int> {
+        val inflater = Inflater()
+        val input = ByteArray(SCAN_CHUNK_SIZE)
+        val output = ByteArray(SCAN_CHUNK_SIZE)
+        try {
+            while (!inflater.finished()) {
+                if (inflater.needsInput()) {
+                    val read = channel.read(ByteBuffer.wrap(input))
+                    if (read <= 0) throw MdxParseException("词块顺序扫描意外结束")
+                    inflater.setInput(input, 0, read)
+                }
+                val produced = inflater.inflate(output)
+                if (produced == 0 && !inflater.finished() && !inflater.needsInput()) {
+                    throw MdxParseException("词块顺序扫描解压失败")
+                }
+            }
+            if (inflater.bytesRead > Int.MAX_VALUE || inflater.bytesWritten > Int.MAX_VALUE) {
+                throw MdxParseException("词块顺序扫描结果过大")
+            }
+            return inflater.bytesRead.toInt() to inflater.bytesWritten.toInt()
+        } catch (error: DataFormatException) {
+            throw MdxParseException("词块顺序扫描解压失败", error)
+        } finally {
+            inflater.end()
+        }
+    }
+
+    /** 读取并解压一个词块（按名字二分查找时只解压命中的块）。 */
+    internal fun readKeyBlock(channel: SeekableByteChannel, block: KeyBlockInfo): ByteArray =
+        readCompressedBlock(
+            channel = channel,
+            offset = block.compressedOffset,
+            compressedSize = block.compressedSize,
+            decompressedSize = block.decompressedSize,
+        )
+
+    internal fun parseKeyBlock(bytes: ByteArray, structure: MdxStructure): List<MdxKeyRecord> {
         val cursor = ByteCursor(bytes)
         val result = mutableListOf<MdxKeyRecord>()
         val utf16 = isUtf16(structure.encoding)
@@ -372,6 +556,88 @@ class MdxReader {
         }
         return result
     }
+
+    /**
+     * 按词条名（折叠比较：忽略大小写与首尾空白）在词块索引上二分定位记录。
+     *
+     * 与 MddIndex 的资源查找相同：只解压命中的 1–2 个词块，不建立全量索引。
+     * 同名词条（多义项 / 共用正文）全部返回；词块缺少首尾词
+     * （索引损坏后的兜底扫描）时无法二分，返回空列表。
+     */
+    internal fun findKeyLocations(
+        channel: SeekableByteChannel,
+        structure: MdxStructure,
+        word: String,
+    ): List<MdxKeyLocation> {
+        val target = foldKey(word)
+        if (target.isEmpty()) return emptyList()
+        val blocks = structure.keyBlocks
+        if (blocks.isEmpty()) return emptyList()
+        if (blocks.any { it.firstKey.isEmpty() || it.lastKey.isEmpty() }) return emptyList()
+        if (target < foldKey(blocks.first().firstKey) ||
+            target > foldKey(blocks.last().lastKey)
+        ) {
+            return emptyList()
+        }
+
+        // 第一个“末词 ≥ target”的词块；排序规则若有细微差异，目标也可能落在相邻块。
+        var low = 0
+        var high = blocks.lastIndex
+        var position = blocks.size
+        while (low <= high) {
+            val middle = (low + high).ushr(1)
+            if (foldKey(blocks[middle].lastKey) < target) {
+                low = middle + 1
+            } else {
+                position = middle
+                high = middle - 1
+            }
+        }
+        if (position > blocks.lastIndex) return emptyList()
+
+        // 前后各多查一块：词条大小写排序与折叠比较不一致时，目标可能落在相邻块。
+        val first = maxOf(0, position - 1)
+        val last = minOf(position + 1, blocks.lastIndex)
+        for (candidate in first..last) {
+            val records = parseKeyBlock(readKeyBlock(channel, blocks[candidate]), structure)
+            val matches = records.withIndex().filter { foldKey(it.value.word) == target }
+            if (matches.isEmpty()) continue
+            return matches.map { (index, record) ->
+                val end = nextDifferentOffset(channel, structure, records, index, candidate + 1)
+                if (end < record.offset) throw MdxParseException()
+                MdxKeyLocation(
+                    word = record.word,
+                    offset = record.offset,
+                    length = checkedLength(end - record.offset),
+                )
+            }
+        }
+        return emptyList()
+    }
+
+    /** 记录之后第一个不同的偏移（同一条正文可能被多个名字共享）；跨词块时继续向后找。 */
+    private fun nextDifferentOffset(
+        channel: SeekableByteChannel,
+        structure: MdxStructure,
+        records: List<MdxKeyRecord>,
+        index: Int,
+        nextBlock: Int,
+    ): Long {
+        val offset = records[index].offset
+        records.drop(index + 1).firstOrNull { it.offset != offset }?.let { return it.offset }
+        var block = nextBlock
+        while (block < structure.keyBlocks.size) {
+            val blockRecords =
+                parseKeyBlock(readKeyBlock(channel, structure.keyBlocks[block]), structure)
+            blockRecords.firstOrNull { it.offset != offset }?.let { return it.offset }
+            if (blockRecords.isEmpty()) break
+            block++
+        }
+        return structure.totalRecordsSize
+    }
+
+    private fun foldKey(value: String): String = value.trim().lowercase(Locale.ROOT)
+
 
     private fun decodeArticle(bytes: ByteArray, structure: MdxStructure): String {
         val article = String(bytes, structure.encoding)
@@ -437,7 +703,7 @@ class MdxReader {
             if (position != expectedSize || !inflater.finished()) throw MdxParseException()
             return output
         } catch (error: DataFormatException) {
-            throw MdxParseException(error)
+            throw MdxParseException("zlib 解压失败", error)
         } finally {
             inflater.end()
         }
@@ -490,7 +756,7 @@ class MdxReader {
         return try {
             Charset.forName(normalized)
         } catch (error: Exception) {
-            throw MdxParseException(error)
+            throw MdxParseException("不支持的编码: $normalized", error)
         }
     }
 
@@ -519,10 +785,12 @@ class MdxReader {
             .replace("&amp;", "&")
     }
 
-    private fun checkAdler32(bytes: ByteArray, expected: Long) {
+    private fun checkAdler32(bytes: ByteArray, expected: Long, reason: String = "校验和不匹配") {
         val adler = Adler32()
         adler.update(bytes)
-        if (adler.value != expected) throw MdxParseException()
+        if (adler.value != expected) {
+            throw MdxParseException("$reason: 计算=${adler.value} 文件=$expected")
+        }
     }
 
     private fun ensureRange(channel: SeekableByteChannel, offset: Long, size: Long) {
@@ -611,8 +879,7 @@ class MdxReader {
             val skipped = min(count, remaining)
             globalPosition += skipped
             remaining -= skipped
-            blockIndex = -1
-            block = null
+            // 保留当前已解压块：下一段正文常在同一记录块内，跳过不应让它重新解压。
             return skipped
         }
 
@@ -642,6 +909,15 @@ class MdxReader {
     private companion object {
         const val MAX_HEADER_SIZE = 1024 * 1024
         const val MAX_BLOCK_SIZE = 64 * 1024 * 1024
+
+        /** 块类型：zlib 压缩（MDict 2.x 最常见）。 */
+        const val BLOCK_TYPE_ZLIB = 0x02000000
+
+        /** 顺序扫描词块时每次读取的字节数。 */
+        const val SCAN_CHUNK_SIZE = 64 * 1024
+
+        /** Encrypted 标记：词块索引块被加密。 */
+        const val ENCRYPT_KEY_INFO_MASK = 0x02
         val STYLE_REFERENCE = Regex("`(\\d+)`")
         val STYLE_LINE_BREAK = Regex("\\r\\n|\\r|\\n")
         val XML_NUMERIC_ENTITY = Regex("&#([xX][0-9a-fA-F]+|[0-9]+);")

@@ -383,9 +383,9 @@ Kotlin 源码：
 实现要点：
 1) 顶部搜索框显示 a/b；点击变空白进入搜索；搜索期间暂停快速学习；退出恢复。
 2) 标题居中、熟悉度小字；>13 显示绿色“已掌握”。
-3) 音标左英右美；仅音标文字本体可点击发音。
-4) 释义每行一条，最多 6 行；超出显示“下滑查看详情”；卡片内不滚动。
-5) 例句最多 2 行，超出省略；完整内容在详情页。
+3) 音标左英右美（一个书写音标对应两套发音时两侧同值）；音标使用独立紧凑字距，不读取单词标题字距；仅音标文字本体可点击发音。
+4) 释义最多 6 条，过长自动换行；左对齐、首行缩进一个字符；超出显示“下滑查看详情”；卡片内不滚动。
+5) 英文例句自动换行、不设行数上限；不显示例句中文翻译；左对齐、首行缩进一个字符；例句使用紧凑字距（不跟随单词标题字距）。
 6) 可点击区域仅：音标文字、顶部搜索框、底部快捷按钮。
 7) 底部四按钮默认：交换、发音、快速学习、不认识；仅图标，长按显示名称。
 8) 手势：右滑认识、左滑撤回、上滑很熟悉、下滑详情；角度可配置；
@@ -803,8 +803,9 @@ Kotlin 源码：
   （结果层复用第 4 层查词用例），退出恢复 a/b；中部可滑动卡片；底部四按钮。
 - 新增 ui/components/WordCard.kt：标题居中 + 熟悉度小字（>13 绿色“已掌握”）、
   左英右美音标（仅文字本体可点击，发音回调占位属第 9 层）、释义每条一行最多 6 行
-  超出提示“下滑查看详情”、例句最多 2 行省略、卡片内不滚动、可点击区域仅
-  音标文字；标题/主体顺序按设置切换（“交换”按钮持久化）。
+  超出提示“下滑查看详情”、例句最多 2 行省略（2026-12-19 已改为最多 3 行自动换行，
+  见第 7 节变更记录）、卡片内不滚动、可点击区域仅音标文字；
+  标题/主体顺序按设置切换（“交换”按钮持久化）。
 - 新增 ui/components/FamiliarityBadge.kt：熟悉度小字与绿色“已掌握”。
 - 新增 ui/components/SwipeAnimation.kt（SwipeableStudyCard）：拖拽跟手、阈值与
   角度判定、提交后旧卡沿手势方向飞出 + 新卡对侧滑入（切换/右滑动画，
@@ -992,6 +993,94 @@ Kotlin 源码：
 - 验证：由用户本机执行 .\gradlew :app:assembleDebug / :app:assembleRelease /
   :app:testDebugUnitTest，并按 docs/验收记录.md 做真机回归。
 
+2026-12-19  卡片排版与词条解析增强（用户截图指示，不新增分层）：
+- 卡片排版（第 7 层 UI，ui/components/WordCard.kt）：内容上下配重 0.35/0.55 → 0.25/0.65，
+  单词、音标与释义整体上移；标题与主体间距 48dp → 24dp；释义与例句之间留一行正文间隔。
+  例句改为自动换行、最多 3 行（超出省略），并使用独立紧凑字距，不跟随单词标题的可调字距。
+- 字距默认值（data/settings/AppSettings.kt）：单词标题 0.12em → 0.02em，设置范围 0–0.6em
+  不变；data-only 迁移删除仍为旧默认 0.12 的持久化值，手动调过的值保留。
+- 音标解析（第 3 层 parser/mdx/MdxArticleParser.kt）：在文字标签匹配之外增加结构提取：
+  class 含 phon/pron/ipa 的元素、uk/bre/gb 与 us/ame/nam 口音 class、元素前文的同类 class
+  或英/美标签；完全无标签的双音标按“先英后美”配对，只补缺失一侧，不覆盖已识别值。
+  新增 MdxArticleParserTest（13 项，含单音标不强行归类）。
+- 跳转关联（问题 5，第 3/4/7 层协作）：MdxArticleParser 新增 referenceTarget，识别
+  Refer to X / See X / 参见 X / → X / entry://X 等仅有引用的词条；MdxEntryContentLoader
+  将其写入既有 redirectTarget，DictionaryRepository 沿目标链返回目标内容（翻译、音标、
+  例句、sound:// 引用），CardViewModel 新增 pronounceWord 按最终目标词发音；
+  学习进度仍按原单词记录，跟随范围仍限于当前学习词典。
+- 数据库（data/local/AppDatabase.kt）：version 8 → 9，新增 MIGRATION_8_9（表结构不变）：
+  entries.contentParsed = 0 触发按需重解析；同步生成 schemas/.../9.json。
+- 文档：需求文档 四.9、七.2、七.5、十六.11；验收记录第 11 条与已知风险。
+- 验证：.\gradlew :app:testDebugUnitTest 通过（新增 13 项）；.\gradlew :app:assembleDebug 成功。
+- 边界：英式音标结构提取与软关联句式均为启发式，未用真实词典验证，需真机确认。
+
+2026-12-19  卡片排版细化（用户截图反馈）：
+- WordCard：内容区内边距改为上 19dp / 下 37dp（总内边距不变），内容整体再上移 9dp；
+  音标行使用独立字距 -0.02em、英/美间距 28dp → 16dp，单词标题的字距设置不再影响音标；
+  释义去掉单行限制，超宽自动换行；例句保持自动换行、最多 3 行。
+- MdxArticleParser：EXAMPLE_CLASS 增加 examp/eg；extractByClass 改为逐个开标签扫描、
+  同名标签配对，避免外层 container 吞掉嵌套的例句/释义区块；音标候选改为口音集合，
+  一个共享书写音标可同时归入英式与美式，并支持 .ipa 裸音标。
+- MdxArticleParserTest 新增 Collins 风格 damaging 词条用例（共享音标、examp 例句剥离、
+  释义不含例句翻译），现共 14 项。
+- 文档：需求文档 七.3、七.4、十六.11；验收记录第 11 条。
+- 验证：.\gradlew :app:testDebugUnitTest 通过；.\gradlew :app:assembleDebug 成功。
+
+2026-12-19  卡片排版与例句解析二次修正（用户截图反馈）：
+- WordCard：释义与例句改为左对齐、首行缩进 2em；释义与例句间隔 24dp → 32dp。
+- MdxArticleParser 音标：音标元素 class 范围扩展到 uk/us/ame/bre；只有一个书写音标时按整条
+  词条的口音标记判定，英/美共享同一音标时两侧同值；新增 uk/us 分离、远距离共享音标测试。
+- MdxArticleParser 例句：优先取窄 class（eg/example/sentence），去掉中文翻译并丢弃纯中文例句；
+  “英文整句 + 中文翻译”混合行从释义移入例句；MdxReaderTest 同步为例句不保留中文翻译。
+- 文档：需求文档 七.4、七.5、十六.11；验收记录第 11 条。
+- 验证：.\gradlew :app:testDebugUnitTest 通过（165 项）；.\gradlew :app:assembleDebug 成功。
+
+2026-12-19  引用跟随与释义清洗修正（用户截图反馈）：
+- MdxArticleParser 引用：引用关键字单独成行时与下一行合并（Refer to + ironic），
+  并先过滤头词与词性行；@@@LINK= 仍走同一 redirectTarget 跟随链，新增单元测试。
+- DefinitionFilter：新增 clean（去音标、纯英文括号标签、独立词性/口音标记），
+  chineseOnly 先清洗再过滤；解析层最终释义也统一清洗。
+- WordCard：释义/例句首行缩进 2em → 1em。
+- 数据库：version 9 → 10，新增 MIGRATION_9_10（表结构不变，旧词条重新按需解析），
+  生成 schemas/.../10.json。
+- 文档：需求文档 四.9、七.4、七.5、十六.11；验收记录第 11 条。
+- 验证：.\gradlew :app:testDebugUnitTest 通过（168 项）。
+
+2026-12-19  卡片布局与全局发音修正（用户截图反馈）：
+- 全局发音（第 9 层）：底部喇叭不再只用跟随后的目标词，按“头词 → 目标词”顺序尝试
+  （AudioAccent.globalWordCandidates），并逐个记录未找到音频/资源打不开的日志；
+  GlobalAudioLibrary 增加引用数量与打开失败日志，便于定位 MDD 资源问题。
+- WordCard 布局：用 BoxWithConstraints + 固定顶部锚点（内容区高度 20%）替代顶部 weight，
+  单词/主体位置不再随内容多少上下移动；标题与主体间距 24dp → 36dp；
+  例句取消 3 行上限；释义与例句首行缩进 2em → 1em。
+- 单词颜色设置：新增 appearance.word_color_argb（AppSettings / SettingsKeys /
+  SettingsRepository / StudyViewModel），学习 Tab 外观分组的“单词字母间隔”下增加
+  “单词颜色”行与 HSV 颜色编辑器（ColorPickerDialog：SV 方块、色相条、透明度条、
+  #AARRGGBB 输入、确定/取消）；CardUiState 增加 wordColorArgb，WordCard 只给单词标题上色。
+- 测试：AudioAccentTest 新增全局发音候选顺序；MdxArticleParserTest 新增
+  @@@LINK 重定向、分行 Refer to 合并、释义清洗用例。
+- 文档：需求文档 七.2、七.5、十四.3、十六.11；验收记录第 11、20 条。
+- 验证：.\gradlew :app:testDebugUnitTest 通过；.\gradlew :app:assembleDebug 成功。
+
+2026-12-19  卡片细节三项：
+- WordCard 固定锚点再上抬半行（12dp）。
+- ColorPickerDialog 增加色相/透明度滑块指示线、SV 指示描边、透明度棋盘格与当前颜色预览。
+- DefinitionFilter 将括号类全角符号归一化为英文符号（（）→()、［］→[]、【】→[]、｛｝→{}），
+  中文逗号/分号/句号保留；新增对应单元测试。
+- 文档：需求文档 七.4；验收记录第 11 条。
+- 验证：.\gradlew :app:testDebugUnitTest 通过；.\gradlew :app:assembleDebug 成功。
+
+2026-12-19  卡片内容区边距：左/右 9dp、上 19dp、下 7dp；超出底边距的内容由
+  clipToBounds 裁掉；固定锚点比例 0.19。验收记录第 11 条同步。
+
+2026-12-19  卡片溢出与分层释义：
+- WordCard：新增 FittingColumn 自定义纵向布局，逐个测量子项，只放置能完整放进高度的子项；
+  释义与例句拆成独立子项，超出底边距时整块隐藏，不再露出半行。
+- MdxArticleParser：按外层 sense 容器分组提取翻译元素，组内首条中文翻译为主释义、
+  后续并入 `[次级解释]`；组内无翻译时退回行级文本。新增分层释义样例测试。
+- 文档：需求文档 七.4；验收记录第 11 条。
+- 验证：.\gradlew :app:testDebugUnitTest 通过；.\gradlew :app:assembleDebug 成功。
+
 ================================================
 8. 待确认问题
 ================================================
@@ -1034,3 +1123,7 @@ Kotlin 源码：
     如需背屏时关闭振动/音效，可在设置中关闭对应开关（未新增背屏专属开关）。
 8.14 Android 14 前台服务类型：背屏服务使用 specialUse 并声明 PROPERTY_SPECIAL_USE_FGS_SUBTYPE；
     若未来系统收紧 specialUse 审核，可能需改为 mediaPlayback 类型，开源分发场景暂不受影响。
+8.15 软关联复用 entries.redirectTarget：@@@LINK= 与“只有引用、没有独立释义”的词条统一走同一条
+    跟随链（最多 5 跳、防成环）。解析后的内存副本保留最终目标词用于发音查询，不写回数据库；
+    学习进度仍按别名词头记录。真实词典的关联写法（Refer to / 参见 / entry://）差异较大，
+    目前为启发式识别，需真机用实际词典确认。

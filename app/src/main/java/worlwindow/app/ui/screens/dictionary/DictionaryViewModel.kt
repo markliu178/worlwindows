@@ -21,6 +21,7 @@ import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.parser.ImportResult
 import worlwindow.app.parser.mdd.MddPairing
+import worlwindow.app.util.AppLog
 import worlwindow.app.util.TimeUtils
 
 class DictionaryViewModel(application: Application) : AndroidViewModel(application) {
@@ -221,7 +222,9 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 // 记录（或更新）每本词典**自己所在**的文件夹，供详情页读取其自带
                 // CSS/JS/图片散文件；不同文件夹的词典互不借用资源，也不变成全局文件。
-                val beforeUpdate = repository.getAll().associateBy { it.name }
+                // 按 MDX 原始名索引（显示名可能已被重命名）。
+                val beforeUpdate = repository.getAll()
+                    .associateBy { it.sourceName.ifBlank { it.name } }
                 val now = System.currentTimeMillis()
                 var folderUpdated = false
                 scanned.forEach { scannedDict ->
@@ -239,7 +242,7 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
                 val existing = if (folderUpdated) {
-                    repository.getAll().associateBy { it.name }
+                    repository.getAll().associateBy { it.sourceName.ifBlank { it.name } }
                 } else {
                     beforeUpdate
                 }
@@ -257,6 +260,7 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 var totalEntries = 0L
                 var failedCount = 0
+                var firstFailureReason: String? = null
                 pending.forEach { scannedDict ->
                     when (
                         val result = container.dictionaryImporter.import(
@@ -276,6 +280,7 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
 
                         is ImportResult.Failure -> {
                             failedCount += 1
+                            if (firstFailureReason.isNullOrBlank()) firstFailureReason = result.message
                             result.dictionaryId?.let(::clearEntryPreview)
                         }
                     }
@@ -284,10 +289,15 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
                     failedCount == 0 ->
                         "导入完成 ${pending.size} 本，共 $totalEntries 条词条"
 
-                    else ->
+                    firstFailureReason.isNullOrBlank() ->
                         "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败"
+
+                    else ->
+                        "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败：$firstFailureReason"
                 }
             } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                AppLog.e("DICT", "文件夹扫描/导入失败", error)
                 _message.value = "文件夹扫描失败，请重新选择词典文件夹"
             } finally {
                 _importing.value = false
@@ -320,6 +330,16 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
                 _importing.value = false
                 _progress.value = emptyMap()
             }
+        }
+    }
+
+    /** 修改词典显示名：只改 name，学习/查词/详情等页面都读同一份数据。 */
+    fun rename(id: String, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            repository.rename(id, trimmed)
+            _message.value = "已重命名为“$trimmed”"
         }
     }
 

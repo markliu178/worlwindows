@@ -47,21 +47,20 @@ class SettingsRepository(
 
     suspend fun setStudyOrder(order: StudyOrder) = put(SettingsKeys.STUDY_ORDER, order.name)
 
-    /** 智能筛选器整体保存；长度与熟悉度区间会被校正为合法顺序。 */
+    /** 智能筛选器整体保存；各项范围会被校正，长度与熟悉度区间保证下限 ≤ 上限。 */
     suspend fun setSmartFilter(filter: SmartFilterSettings) {
         val normalized = normalizeFilter(filter)
-        put(SettingsKeys.FILTER_EXCLUDE_NUMBERS, normalized.excludeNumbers.toString())
-        putOrDelete(SettingsKeys.FILTER_MIN_LENGTH, normalized.minLength?.toString())
-        putOrDelete(SettingsKeys.FILTER_MAX_LENGTH, normalized.maxLength?.toString())
+        put(SettingsKeys.FILTER_MAX_SPACES, normalized.maxSpaces.toString())
+        put(SettingsKeys.FILTER_MAX_HYPHENS, normalized.maxHyphens.toString())
+        put(SettingsKeys.FILTER_MAX_APOSTROPHES, normalized.maxApostrophes.toString())
+        put(SettingsKeys.FILTER_MAX_OTHER_CHARS, normalized.maxOtherChars.toString())
+        put(SettingsKeys.FILTER_MAX_DIGITS, normalized.maxDigits.toString())
+        put(SettingsKeys.FILTER_MIN_LENGTH, normalized.minLength.toString())
+        put(SettingsKeys.FILTER_MAX_LENGTH, normalized.maxLength.toString())
         put(SettingsKeys.FILTER_MIN_FAMILIARITY, normalized.minFamiliarity.toString())
         put(SettingsKeys.FILTER_MAX_FAMILIARITY, normalized.maxFamiliarity.toString())
         put(SettingsKeys.FILTER_EXCLUDED_PREFIXES, normalized.excludedPrefixes)
-        put(SettingsKeys.FILTER_PURE_ENGLISH_ONLY, normalized.pureEnglishOnly.toString())
-        // 每个后缀一行存储（空行被忽略）。
-        put(
-            SettingsKeys.FILTER_EXCLUDED_SUFFIXES,
-            normalized.excludedSuffixes.joinToString("\n"),
-        )
+        put(SettingsKeys.FILTER_EXCLUDED_SUFFIXES, normalized.excludedSuffixes)
     }
 
     // ------------------------------------------------------------ 快速学习
@@ -164,6 +163,10 @@ class SettingsRepository(
         ).toString(),
     )
 
+    /** 夜间模式：跟随系统 / 浅色 / 深色。 */
+    suspend fun setDarkMode(mode: worlwindow.app.data.settings.DarkMode) =
+        put(SettingsKeys.APPEARANCE_DARK_MODE, mode.name)
+
     /** 学习卡片单词字母间隔（em）。 */
     suspend fun setWordLetterSpacingEm(em: Float) = put(
         SettingsKeys.WORD_LETTER_SPACING_EM,
@@ -172,6 +175,10 @@ class SettingsRepository(
             AppSettings.MAX_WORD_LETTER_SPACING_EM,
         ).toString(),
     )
+
+    /** 学习卡片单词颜色（ARGB）；传 null 跟随主题。 */
+    suspend fun setWordColorArgb(argb: Int?) =
+        putOrDelete(SettingsKeys.WORD_COLOR_ARGB, argb?.toString())
 
     // ------------------------------------------------------------ 全局发音库
 
@@ -202,9 +209,11 @@ class SettingsRepository(
     }
 
     private fun normalizeFilter(filter: SmartFilterSettings): SmartFilterSettings {
-        var minLength = filter.minLength?.coerceAtLeast(0)
-        var maxLength = filter.maxLength?.coerceAtLeast(0)
-        if (minLength != null && maxLength != null && minLength > maxLength) {
+        var minLength = filter.minLength
+            .coerceIn(0, SmartFilterSettings.MAX_WORD_LENGTH)
+        var maxLength = filter.maxLength
+            .coerceIn(0, SmartFilterSettings.MAX_WORD_LENGTH)
+        if (minLength > maxLength) {
             val swap = minLength
             minLength = maxLength
             maxLength = swap
@@ -216,23 +225,22 @@ class SettingsRepository(
             minFamiliarity = maxFamiliarity
             maxFamiliarity = swap
         }
-        val prefixes = filter.excludedPrefixes
-            .split(',')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString(",")
-        // 后缀去空白、去重；不允许换行（存储时以换行分隔）。
-        val suffixes = filter.excludedSuffixes
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.contains('\n') && !it.contains('\r') }
-            .distinct()
+        fun count(value: Int): Int = value.coerceIn(0, SmartFilterSettings.MAX_COUNT_LIMIT)
+        // 统一存成英文单引号分隔的规范文本（去空白、去重）。
+        fun tokens(text: String): String =
+            SmartFilterSettings.splitTokens(text).joinToString("'")
         return filter.copy(
+            maxSpaces = count(filter.maxSpaces),
+            maxHyphens = count(filter.maxHyphens),
+            maxApostrophes = count(filter.maxApostrophes),
+            maxOtherChars = count(filter.maxOtherChars),
+            maxDigits = count(filter.maxDigits),
             minLength = minLength,
             maxLength = maxLength,
             minFamiliarity = minFamiliarity,
             maxFamiliarity = maxFamiliarity,
-            excludedPrefixes = prefixes,
-            excludedSuffixes = suffixes,
+            excludedPrefixes = tokens(filter.excludedPrefixes),
+            excludedSuffixes = tokens(filter.excludedSuffixes),
         )
     }
 
@@ -240,13 +248,26 @@ class SettingsRepository(
     private fun decode(values: Map<String, String>): AppSettings {
         val defaults = AppSettings()
         val defaultFilter = defaults.smartFilter
+        val limit = SmartFilterSettings.MAX_COUNT_LIMIT
         val smartFilter = SmartFilterSettings(
-            excludeNumbers = values.boolean(
-                SettingsKeys.FILTER_EXCLUDE_NUMBERS,
-                defaultFilter.excludeNumbers,
-            ),
-            minLength = values[SettingsKeys.FILTER_MIN_LENGTH]?.toIntOrNull()?.coerceAtLeast(0),
-            maxLength = values[SettingsKeys.FILTER_MAX_LENGTH]?.toIntOrNull()?.coerceAtLeast(0),
+            maxSpaces = values.int(SettingsKeys.FILTER_MAX_SPACES, defaultFilter.maxSpaces)
+                .coerceIn(0, limit),
+            maxHyphens = values.int(SettingsKeys.FILTER_MAX_HYPHENS, defaultFilter.maxHyphens)
+                .coerceIn(0, limit),
+            maxApostrophes = values.int(
+                SettingsKeys.FILTER_MAX_APOSTROPHES,
+                defaultFilter.maxApostrophes,
+            ).coerceIn(0, limit),
+            // 旧版本只有“剔除数字”开关：关闭时迁移为不限制。
+            maxDigits = values[SettingsKeys.FILTER_MAX_DIGITS]?.toIntOrNull()?.coerceIn(0, limit)
+                ?: if (values[SettingsKeys.FILTER_EXCLUDE_NUMBERS] == "false") limit else 0,
+            // 旧版本只有“纯英文”开关：关闭时迁移为不限制。
+            maxOtherChars = values[SettingsKeys.FILTER_MAX_OTHER_CHARS]
+                ?.toIntOrNull()
+                ?.coerceIn(0, limit)
+                ?: if (values[SettingsKeys.FILTER_PURE_ENGLISH_ONLY] == "false") limit else 0,
+            minLength = values.int(SettingsKeys.FILTER_MIN_LENGTH, defaultFilter.minLength),
+            maxLength = values.int(SettingsKeys.FILTER_MAX_LENGTH, defaultFilter.maxLength),
             minFamiliarity = values.int(
                 SettingsKeys.FILTER_MIN_FAMILIARITY,
                 defaultFilter.minFamiliarity,
@@ -257,14 +278,12 @@ class SettingsRepository(
             ),
             excludedPrefixes = values[SettingsKeys.FILTER_EXCLUDED_PREFIXES]
                 ?: defaultFilter.excludedPrefixes,
-            pureEnglishOnly = values.boolean(
-                SettingsKeys.FILTER_PURE_ENGLISH_ONLY,
-                defaultFilter.pureEnglishOnly,
-            ),
+            // 旧格式每个后缀一行：转成单引号分隔的文本。
             excludedSuffixes = values[SettingsKeys.FILTER_EXCLUDED_SUFFIXES]
                 ?.split('\n')
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() && it != "\r" }
+                ?.joinToString("'")
                 ?: defaultFilter.excludedSuffixes,
         )
 
@@ -357,6 +376,9 @@ class SettingsRepository(
                     worlwindow.app.data.settings.AppearanceSettings.MIN_MASK_OPACITY_PERCENT,
                     worlwindow.app.data.settings.AppearanceSettings.MAX_MASK_OPACITY_PERCENT,
                 ),
+                darkMode = worlwindow.app.data.settings.DarkMode.fromStorage(
+                    values[SettingsKeys.APPEARANCE_DARK_MODE],
+                ),
             ),
             globalBritishAudioLibraryUri = values[SettingsKeys.GLOBAL_BRITISH_AUDIO_URI]
                 ?.takeIf { it.isNotBlank() },
@@ -374,6 +396,7 @@ class SettingsRepository(
                 AppSettings.MIN_WORD_LETTER_SPACING_EM,
                 AppSettings.MAX_WORD_LETTER_SPACING_EM,
             ),
+            wordColorArgb = values[SettingsKeys.WORD_COLOR_ARGB]?.toIntOrNull(),
         )
     }
 }

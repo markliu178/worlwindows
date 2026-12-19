@@ -9,11 +9,13 @@ import org.junit.Test
 class SmartFilterEvaluatorTest {
 
     private val filter = SmartFilter(
-        excludeArabicDigits = true,
+        maxSpaces = 2,
+        maxHyphens = 1,
+        maxApostrophes = 1,
+        maxOtherChars = 0,
+        maxDigits = 0,
         minLength = 3,
         maxLength = 8,
-        familiarityMin = 0,
-        familiarityMax = 13,
         excludedPrefixes = listOf("un", "re"),
     )
 
@@ -23,29 +25,75 @@ class SmartFilterEvaluatorTest {
     }
 
     @Test
-    fun `剔除包含阿拉伯数字的单词`() {
+    fun `数字出现次数不超过上限`() {
         assertFalse(SmartFilterEvaluator.matches("abc3", null, filter))
-        assertTrue(SmartFilterEvaluator.matches("abc3", null, filter.copy(excludeArabicDigits = false)))
+        assertTrue(SmartFilterEvaluator.matches("abc3", null, filter.copy(maxDigits = 1)))
+        assertFalse(SmartFilterEvaluator.matches("abc33", null, filter.copy(maxDigits = 1)))
+        // 非 ASCII 数字同样计数。
+        assertFalse(SmartFilterEvaluator.matches("abc３", null, filter))
     }
 
     @Test
-    fun `长度区间筛选`() {
+    fun `空格出现次数不超过上限`() {
+        assertTrue(SmartFilterEvaluator.matches("ice cream", null, filter))
+        assertTrue(SmartFilterEvaluator.matches("a b c", null, filter))
+        assertFalse(SmartFilterEvaluator.matches("a b c d", null, filter))
+        assertTrue(SmartFilterEvaluator.matches("a b c d", null, filter.copy(maxSpaces = 3)))
+    }
+
+    @Test
+    fun `连字符出现次数不超过上限`() {
+        val wide = filter.copy(maxLength = 12)
+        assertTrue(SmartFilterEvaluator.matches("well-known", null, wide))
+        assertFalse(SmartFilterEvaluator.matches("a-b-c", null, wide))
+        assertTrue(SmartFilterEvaluator.matches("a-b-c", null, wide.copy(maxHyphens = 2)))
+    }
+
+    @Test
+    fun `单引号出现次数不超过上限`() {
+        assertTrue(SmartFilterEvaluator.matches("don't", null, filter))
+        assertFalse(SmartFilterEvaluator.matches("ab''cd", null, filter))
+        // 弯引号与直引号同等对待。
+        assertTrue(SmartFilterEvaluator.matches("don’t", null, filter))
+        assertFalse(SmartFilterEvaluator.matches("don’t'x", null, filter))
+    }
+
+    @Test
+    fun `其他字符出现次数不超过上限`() {
+        assertFalse(SmartFilterEvaluator.matches("abc@def", null, filter))
+        assertFalse(SmartFilterEvaluator.matches("苹果香蕉", null, filter))
+        assertTrue(SmartFilterEvaluator.matches("abc@def", null, filter.copy(maxOtherChars = 1)))
+        val stats = SmartFilterEvaluator.analyze("a@中1 b-c'")
+        assertEquals(1, stats.spaces)
+        assertEquals(1, stats.hyphens)
+        assertEquals(1, stats.apostrophes)
+        assertEquals(1, stats.digits)
+        assertEquals(2, stats.others)
+    }
+
+    @Test
+    fun `长度区间按有效长度计算`() {
         assertFalse(SmartFilterEvaluator.matches("at", null, filter)) // 2 < 3
         assertFalse(SmartFilterEvaluator.matches("beginning", null, filter)) // 9 > 8
         assertTrue(SmartFilterEvaluator.matches("begin", null, filter))
-        // null 表示不限制
-        val unlimited = filter.copy(minLength = null, maxLength = null)
-        assertTrue(SmartFilterEvaluator.matches("at", null, unlimited))
-        assertTrue(SmartFilterEvaluator.matches("beginning", null, unlimited))
+        // 空格、连字符、单引号不计入长度。
+        assertEquals(4, SmartFilterEvaluator.effectiveLength("don't"))
+        assertEquals(9, SmartFilterEvaluator.effectiveLength("well-known"))
+        assertEquals(8, SmartFilterEvaluator.effectiveLength("ice cream"))
+        val wide = filter.copy(minLength = 0, maxLength = 30)
+        assertTrue(SmartFilterEvaluator.matches("at", null, wide))
+        assertTrue(SmartFilterEvaluator.matches("beginning", null, wide))
     }
 
     @Test
     fun `熟悉度区间筛选且未学按 0 处理`() {
         // 未学（null）按初始 0 处理，默认区间内
         assertTrue(SmartFilterEvaluator.matches("apple", null, filter))
-        assertTrue(SmartFilterEvaluator.matches("apple", 13, filter))
-        assertFalse(SmartFilterEvaluator.matches("apple", 14, filter)) // 已掌握被剔除
-        assertFalse(SmartFilterEvaluator.matches("apple", -3, filter)) // 不认识被剔除
+        assertTrue(SmartFilterEvaluator.matches("apple", 19, filter))
+        assertFalse(SmartFilterEvaluator.matches("apple", 20, filter)) // 超出上限被剔除
+        // 下限默认 -3：不排除“不认识”的词。
+        assertTrue(SmartFilterEvaluator.matches("apple", -3, filter))
+        assertFalse(SmartFilterEvaluator.matches("apple", -3, filter.copy(familiarityMin = 0)))
         // 熟悉度区间可自定义上下限（默认 0–13）
         val wide = filter.copy(familiarityMin = -3, familiarityMax = 100)
         assertTrue(SmartFilterEvaluator.matches("apple", -3, wide))
@@ -78,29 +126,11 @@ class SmartFilterEvaluatorTest {
     }
 
     @Test
-    fun `纯英文筛选保留常见词内符号`() {
-        val englishOnly = SmartFilter(
-            familiarityMin = 0,
-            familiarityMax = 13,
-            pureEnglishOnly = true,
-        )
-        assertTrue(SmartFilterEvaluator.matches("apple", null, englishOnly))
-        assertTrue(SmartFilterEvaluator.matches("ice cream", null, englishOnly))
-        assertTrue(SmartFilterEvaluator.matches("well-known", null, englishOnly))
-        assertTrue(SmartFilterEvaluator.matches("don't", null, englishOnly))
-        assertFalse(SmartFilterEvaluator.matches("a@b", null, englishOnly))
-        assertFalse(SmartFilterEvaluator.matches("苹果", null, englishOnly))
-        assertFalse(SmartFilterEvaluator.matches("abc3", null, englishOnly))
-        // 关闭时不限制
-        assertTrue(SmartFilterEvaluator.matches("a@b", null, filter))
-    }
-
-    @Test
     fun `多项条件 AND 叠加缺一不可`() {
         val word = "abc12" // 含数字且长度 5
-        val onlyLength = filter.copy(excludeArabicDigits = false, excludedPrefixes = emptyList())
+        val onlyLength = filter.copy(maxDigits = 5, excludedPrefixes = emptyList())
         assertTrue(SmartFilterEvaluator.matches(word, null, onlyLength))
-        // 打开数字剔除后，即使长度满足也被剔除
-        assertFalse(SmartFilterEvaluator.matches(word, null, onlyLength.copy(excludeArabicDigits = true)))
+        // 收紧数字上限后，即使长度满足也被剔除
+        assertFalse(SmartFilterEvaluator.matches(word, null, onlyLength.copy(maxDigits = 0)))
     }
 }

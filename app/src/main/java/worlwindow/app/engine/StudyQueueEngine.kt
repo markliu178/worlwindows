@@ -9,21 +9,33 @@ enum class StudyOrder {
 }
 
 /**
- * 智能筛选器（需求 五.5，多项 AND 叠加）。
+ * 智能筛选器（需求 五.5）。
  *
- * 长度上下限为 null 表示不限制；熟悉度区间默认 0–13。
+ * 全部条件 AND 叠加：
+ * - 空格 / 连字符 / 单引号 / 其它字符 / 数字的出现次数不得超过各自上限；
+ * - 有效长度（不含空格、连字符、单引号）在 [minLength]..[maxLength]；
+ * - 不以 [excludedPrefixes] 开头、不以 [excludedSuffixes] 结尾（大小写不敏感）；
+ * - 熟悉度在 [familiarityMin]..[familiarityMax] 内（最后判定）。
  */
 data class SmartFilter(
-    val excludeArabicDigits: Boolean = false,
-    val minLength: Int? = null,
-    val maxLength: Int? = null,
-    val familiarityMin: Int = 0,
-    val familiarityMax: Int = 13,
+    /** 空格最多出现次数。 */
+    val maxSpaces: Int = 2,
+    /** 连字符 `-` 最多出现次数。 */
+    val maxHyphens: Int = 1,
+    /** 单引号 `'` / `’` 最多出现次数。 */
+    val maxApostrophes: Int = 1,
+    /** 其它字符（非字母、空格、连字符、单引号、数字）最多出现次数。 */
+    val maxOtherChars: Int = 0,
+    /** 数字最多出现次数。 */
+    val maxDigits: Int = 0,
+    val minLength: Int = 1,
+    val maxLength: Int = 15,
     val excludedPrefixes: List<String> = emptyList(),
-    /** 只保留纯英文单词（字母，可含词内空格/连字符/撇号；剔除数字、中文、符号等）。 */
-    val pureEnglishOnly: Boolean = false,
     /** 以这些后缀结尾的单词剔除（大小写不敏感）。 */
     val excludedSuffixes: Set<String> = emptySet(),
+    /** 熟悉度下限默认 -3（熟悉度最低值），不排除“不认识”的词。 */
+    val familiarityMin: Int = -3,
+    val familiarityMax: Int = 19,
 )
 
 /** 词典学习统计（需求 三.5、五.5）。 */

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.os.Build
+import android.os.SystemClock
 import worlwindow.app.R
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.QuickButton
@@ -255,8 +256,8 @@ private fun CardScreenPortrait(
                         SwipeableStudyCard(
                             card = card,
                             gestureAngleDegrees = ui.gestureAngleDegrees,
-                            exitDirection = SwipeDirection.RIGHT,
                             onSwipe = viewModel::onSwipe,
+                            peekCard = viewModel::peekCard,
                             modifier = Modifier.fillMaxSize(),
                         ) { content ->
                             WordCard(
@@ -265,6 +266,7 @@ private fun CardScreenPortrait(
                                 onPronounceUk = { viewModel.onPhoneticPronounce(Accent.BRITISH) },
                                 onPronounceUs = { viewModel.onPhoneticPronounce(Accent.AMERICAN) },
                                 letterSpacingEm = ui.wordLetterSpacingEm,
+                                wordColor = ui.wordColorArgb?.let { Color(it) },
                             )
                         }
                     }
@@ -472,27 +474,44 @@ internal fun Modifier.holdToPauseQuickLearn(
     }
 }
 
-/** 摇一摇监听：加速度传感器，灵敏度来自设置（需求 五.12、八.7）。 */
+/**
+ * 摇一摇监听：加速度传感器，灵敏度来自设置（需求 五.12、八.7）。
+ *
+ * - 灵敏度 0 = 关闭（不注册传感器）；1 = 非常灵敏；
+ * - 阈值随灵敏度线性降低（30 → 6 m/s²），整段范围都能明显改变触发难度；
+ * - 要求在 [SHAKE_WINDOW_MS] 内出现 [SHAKE_MIN_SPIKES] 次超阈值冲击才判定为摇一摇，
+ *   走路、轻放手机等单次抖动不会误触发撤回。
+ */
 @Composable
 internal fun ShakeEffect(
     sensitivity: Float,
     onShake: () -> Unit,
 ) {
     val context = LocalContext.current
-    DisposableEffect(context, sensitivity) {
+    val shake = sensitivity.coerceIn(0f, 1f)
+    DisposableEffect(context, shake) {
+        if (shake <= 0.01f) return@DisposableEffect onDispose {}
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            ?: return@DisposableEffect onDispose {}
         var lastShakeAt = 0L
-        val threshold = 14f - 12f * sensitivity.coerceIn(0f, 1f)
+        var lastSpikeAt = 0L
+        var spikes = 0
+        val threshold = SHAKE_MAX_THRESHOLD - (SHAKE_MAX_THRESHOLD - SHAKE_MIN_THRESHOLD) * shake
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                val now = System.currentTimeMillis()
+                val now = SystemClock.elapsedRealtime()
                 if (now - lastShakeAt < SHAKE_COOLDOWN_MS) return
                 val x = event.values.getOrNull(0) ?: return
                 val y = event.values.getOrNull(1) ?: return
                 val z = event.values.getOrNull(2) ?: return
                 val delta = abs(x) + abs(y) + abs(z) - SensorManager.GRAVITY_EARTH
-                if (delta > threshold) {
+                if (delta <= threshold) return
+                if (now - lastSpikeAt > SHAKE_WINDOW_MS) spikes = 0
+                lastSpikeAt = now
+                spikes++
+                if (spikes >= SHAKE_MIN_SPIKES) {
+                    spikes = 0
                     lastShakeAt = now
                     onShake()
                 }
@@ -506,6 +525,18 @@ internal fun ShakeEffect(
 }
 
 internal const val SHAKE_COOLDOWN_MS = 900L
+
+/** 灵敏度 0 时的触发阈值（m/s²，L1 加速度减重力）：只有猛烈甩动才触发。 */
+private const val SHAKE_MAX_THRESHOLD = 30f
+
+/** 灵敏度 1 时的触发阈值：很灵敏但不至于走路也触发。 */
+private const val SHAKE_MIN_THRESHOLD = 6f
+
+/** 多次冲击的统计窗口：真摇一摇是来回摆动，窗口内会多次超阈值。 */
+private const val SHAKE_WINDOW_MS = 350L
+
+/** 判定为摇一摇所需的最少冲击次数。 */
+private const val SHAKE_MIN_SPIKES = 2
 
 /** 通知权限每次进程只请求一次，避免反复弹出系统对话框。 */
 private var notificationPermissionAsked = false

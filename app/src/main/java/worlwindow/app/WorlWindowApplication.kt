@@ -1,7 +1,9 @@
 package worlwindow.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import worlwindow.app.data.AppContainer
+import worlwindow.app.parser.mdd.MddResourceProviderImpl
 import worlwindow.app.util.AppLog
 
 /**
@@ -20,5 +22,19 @@ class WorlWindowApplication : Application() {
         // 先装崩溃记录与日志，再初始化依赖：初始化过程中的异常也能留下现场。
         AppLog.installCrashHandler(this)
         container = AppContainer.get(this)
+    }
+
+    /**
+     * 系统内存压力回调：优先释放可重建的词典/发音缓存，
+     * 把堆让给 WebView 与 Compose，避免分配失败直接 OOM。
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+        if (!::container.isInitialized) return
+        MddResourceProviderImpl.clearCaches()
+        container.mdxParser.clearCaches()
+        container.audioRepository.clearCaches()
+        AppLog.i("APP", "内存紧张（level=$level），已释放词典缓存")
     }
 }

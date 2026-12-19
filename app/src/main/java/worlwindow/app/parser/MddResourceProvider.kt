@@ -23,4 +23,25 @@ interface MddResourceProvider {
      * 挡住另一个来源里真实存在的同名资源。
      */
     suspend fun openExact(name: String): InputStream? = open(name)
+
+    /**
+     * 只做近似名兜底（仅文件夹来源需要）；默认不支持。
+     *
+     * 合并来源时精确查找全部落空后才调用它，避免为了近似名再去打开/扫描一遍
+     * 每个 MDD（MDD 查找本身是精确匹配，第二轮没有意义）。
+     */
+    suspend fun openApproximate(name: String): InputStream? = null
+
+    /**
+     * 依次尝试多个候选名，返回第一个命中的名字与流；全部落空返回 null。
+     *
+     * 发音查找用它：只在词块索引上逐个二分，不建立 MDD 全量索引。
+     * 默认实现逐个 [openExact]；MDD 实现会复用同一个已打开的文件。
+     */
+    suspend fun openFirst(names: List<String>): Pair<String, InputStream>? {
+        for (name in names) {
+            openExact(name)?.let { return name to it }
+        }
+        return null
+    }
 }

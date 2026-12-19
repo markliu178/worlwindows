@@ -3,6 +3,7 @@ package worlwindow.app.parser.fixture
 import org.anarres.lzo.LzoAlgorithm
 import org.anarres.lzo.LzoLibrary
 import org.anarres.lzo.lzo_uintp
+import worlwindow.app.parser.mdx.Ripemd128
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -26,6 +27,8 @@ object MdictFixture {
         recordChunkSize: Int = Int.MAX_VALUE,
         encrypted: Int = 0,
         styleSheet: String? = null,
+        corruptKeyInfo: Boolean = false,
+        encryptKeyInfo: Boolean = false,
     ): ByteArray = create(
         keys = entries.map { it.first },
         records = entries.map { (_, article) -> article.toByteArray(charset) + terminator(charset) },
@@ -36,6 +39,8 @@ object MdictFixture {
         recordChunkSize = recordChunkSize,
         encrypted = encrypted,
         styleSheet = styleSheet,
+        corruptKeyInfo = corruptKeyInfo,
+        encryptKeyInfo = encryptKeyInfo,
         title = "GoldenDict layout fixture",
     )
 
@@ -56,6 +61,8 @@ object MdictFixture {
         recordChunkSize = recordChunkSize,
         encrypted = 0,
         styleSheet = null,
+        corruptKeyInfo = false,
+        encryptKeyInfo = false,
         title = "MDD fixture",
     )
 
@@ -79,6 +86,8 @@ object MdictFixture {
         recordChunkSize: Int,
         encrypted: Int,
         styleSheet: String?,
+        corruptKeyInfo: Boolean,
+        encryptKeyInfo: Boolean,
         title: String,
     ): ByteArray {
         require(keys.size == records.size)
@@ -117,7 +126,21 @@ object MdictFixture {
                 writeNumber(uncompressedSize, numberWidth)
             }
         }
-        val encodedKeyInfo = if (version >= 2.0) compressBlock(keyInfo, compression) else keyInfo
+        val encodedKeyInfoPlain = if (version >= 2.0) compressBlock(keyInfo, compression) else keyInfo
+        // 模拟 Encrypted 含 0x02 的词典：词块索引负载按 MDict 固定算法加密，块头（类型/校验和）不变。
+        val encodedKeyInfoEncrypted = if (encryptKeyInfo) {
+            encryptKeyBlockInfoPayload(encodedKeyInfoPlain)
+        } else {
+            encodedKeyInfoPlain
+        }
+        // 模拟“词块索引被加密/损坏、词块本身可读”的词典：破坏 zlib 负载，块头保持完整。
+        val encodedKeyInfo = if (corruptKeyInfo) {
+            encodedKeyInfoEncrypted.copyOf().also { bytes ->
+                if (bytes.size > 9) bytes[9] = (bytes[9].toInt() xor 0x5a).toByte()
+            }
+        } else {
+            encodedKeyInfoEncrypted
+        }
 
         val recordChunks = if (recordBytes.isEmpty()) {
             emptyList()
@@ -210,6 +233,23 @@ object MdictFixture {
             writeInt(adler(data))
             write(payload)
         }
+    }
+
+    /** 与 MdxReader 的解密互逆：按 MDict 固定算法加密词块索引负载，保留 8 字节块头。 */
+    private fun encryptKeyBlockInfoPayload(block: ByteArray): ByteArray {
+        val key = Ripemd128.hash(block.copyOfRange(4, 8) + byteArrayOf(0x95.toByte(), 0x36, 0, 0))
+        val result = block.copyOf()
+        var previousCipher = 0x36
+        for (index in 0 until result.size - 8) {
+            val position = index + 8
+            val plain = result[position].toInt() and 0xff
+            var cipher = plain xor previousCipher xor (index and 0xff) xor
+                (key[index % key.size].toInt() and 0xff)
+            cipher = ((cipher shr 4) or (cipher shl 4)) and 0xff
+            previousCipher = cipher
+            result[position] = cipher.toByte()
+        }
+        return result
     }
 
     private fun terminator(charset: Charset): ByteArray =
