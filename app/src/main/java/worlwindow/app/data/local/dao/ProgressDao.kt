@@ -38,6 +38,10 @@ interface ProgressDao {
     @Query("DELETE FROM word_progress WHERE wordKey = :wordKey")
     suspend fun delete(wordKey: String)
 
+    /** 清除学习进度：删除全部单词进度（词典与设置保留）。 */
+    @Query("DELETE FROM word_progress")
+    suspend fun clearAll()
+
     /**
      * 第 5 层：把复习日期提前到 [epochDay]
      * （仅当当前未安排或比 [epochDay] 更晚时生效）。

@@ -18,8 +18,9 @@ fun WorlWindowTheme(
     appearance: AppearanceSettings = AppearanceSettings(),
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = remember(appearance.baseColorArgb, darkTheme) {
-        deriveColorScheme(appearance.baseColorArgb, darkTheme)
+    val baseColor = appearance.baseColorFor(darkTheme)
+    val colorScheme = remember(baseColor, darkTheme) {
+        deriveColorScheme(baseColor, darkTheme)
     }
     MaterialTheme(
         colorScheme = colorScheme,

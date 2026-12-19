@@ -1,6 +1,7 @@
 package worlwindow.app.ui.screens.dictionary
 
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +24,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -42,7 +45,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import worlwindow.app.R
@@ -72,15 +77,16 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val message by viewModel.message.collectAsStateWithLifecycle()
     val expandedEntries by viewModel.expandedEntries.collectAsStateWithLifecycle()
     val entries by viewModel.entries.collectAsStateWithLifecycle()
-    val folderUri by viewModel.folderUri.collectAsStateWithLifecycle()
     val globalBritishUri by viewModel.globalBritishUri.collectAsStateWithLifecycle()
     val globalAmericanUri by viewModel.globalAmericanUri.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<DictionarySummary?>(null) }
     var pendingRename by remember { mutableStateOf<DictionarySummary?>(null) }
-    var pendingMdx by remember { mutableStateOf<Uri?>(null) }
-    var showSingleFileImport by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
+    var showAudioLibrary by remember { mutableStateOf(false) }
+    var showAllDictionaries by remember { mutableStateOf(false) }
+    var showClearStep1 by remember { mutableStateOf(false) }
+    var showClearStep2 by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -91,27 +97,12 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val folderPicker = rememberFolderPicker { treeUri ->
         if (treeUri != null) viewModel.setFolder(treeUri)
     }
-    val mddPicker = rememberMultipleDocumentsPicker { mddUris ->
-        pendingMdx?.let { mdxUri -> viewModel.import(mdxUri, mddUris) }
-        pendingMdx = null
-    }
-    val mdxPicker = rememberDocumentPicker { mdxUri ->
-        if (mdxUri != null) {
-            pendingMdx = mdxUri
-            mddPicker()
-        }
-    }
     val requestStoragePermission = rememberStoragePermissionRequest { granted ->
         if (!granted) {
             viewModel.showStoragePermissionError()
             return@rememberStoragePermissionRequest
         }
-        if (showSingleFileImport) {
-            showSingleFileImport = false
-            mdxPicker()
-        } else {
-            folderPicker()
-        }
+        folderPicker()
     }
 
     // 全局发音库（需求 十.5）：选择词典文件夹，自动读取其中全部 MDD；
@@ -225,42 +216,6 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     Text(if (importing) "正在扫描导入…" else "选择词典文件夹")
                 }
             }
-            item {
-                Text(
-                    text = folderUri?.let { "词典文件夹：${folderDisplayName(it)}" }
-                        ?: "选择一个文件夹，其中的全部 MDX/MDD 会自动识别为词典",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            item {
-                Text(
-                    text = "多 MDD 词典：与 MDX 同名的 base.mdd、base.1.mdd… 会按卷号自动合并，" +
-                        "详情页的图片、发音等资源依次在各分卷中查找；" +
-                        "不同名的 MDD 不会被当作该词典的分卷。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (folderUri != null) {
-                item {
-                    TextButton(
-                        onClick = { viewModel.rescanFolder() },
-                        enabled = !importing,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("重新扫描文件夹") }
-                }
-            }
-            item {
-                TextButton(
-                    onClick = {
-                        showSingleFileImport = true
-                        requestStoragePermission()
-                    },
-                    enabled = !importing,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("导入单个词典文件（MDX + MDD）") }
-            }
 
             // ------------------------------------------- 外观设置（需求 三 词典 Tab 7）
             item {
@@ -286,119 +241,192 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                 }
             }
 
-            // ------------------------------------------- 全局发音库（需求 十.5）
+            // ------------------------------------------- 全局发音库（需求 十.5，可折叠）
             item {
                 SectionHeader(
                     icon = AppIcons.AudioLibrary,
                     title = stringResource(R.string.global_audio_library_title),
-                    expanded = true,
-                    onToggle = null,
-                )
-            }
-            item {
-                TextButton(
-                    onClick = britishLibraryPicker,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        globalBritishUri?.let { "英式全局发音库文件夹：${audioLibraryName(it)}" }
-                            ?: "选择英式全局发音库文件夹（自动读取全部 MDX/MDD）",
-                    )
-                }
-            }
-            item {
-                TextButton(
-                    onClick = americanLibraryPicker,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        globalAmericanUri?.let { "美式全局发音库文件夹：${audioLibraryName(it)}" }
-                            ?: "选择美式全局发音库文件夹（自动读取全部 MDX/MDD）",
-                    )
-                }
-            }
-            item {
-                Text(
-                    text = "全局发音库选择的是词典文件夹：软件自动读取其中全部 MDX/MDD 词典。" +
-                        "点卡片发音按钮时，用单词在词典自己的词条中查出发音引用，再按同名 MDD 取音频，" +
-                        "不依赖不同词典的命名规则。MDD 文件名含 uk / br / bre / rp / gb 的归英式，" +
-                        "含 us / ame / ga 的归美式，无口音标记的作为两种口音通用。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (globalBritishUri != null || globalAmericanUri != null) {
-                item {
-                    TextButton(
-                        onClick = {
-                            viewModel.setGlobalBritishLibrary(null)
-                            viewModel.setGlobalAmericanLibrary(null)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("清除全局发音库") }
-                }
-            }
-
-            // ------------------------------------------- 诊断日志（排查故障用）
-            item {
-                SectionHeader(
-                    icon = AppIcons.Search,
-                    title = "诊断与日志",
-                    expanded = true,
-                    onToggle = null,
-                )
-            }
-            item {
-                TextButton(
-                    onClick = { showLogs = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("查看运行日志 / 上次崩溃记录") }
-            }
-
-            if (dictionaries.isEmpty()) {
-                item {
-                    Text(
-                        text = "尚未导入词典",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
-                }
-            }
-            items(dictionaries, key = { it.id }) { dictionary ->
-                DictionaryCard(
-                    dictionary = dictionary,
-                    index = dictionaries.indexOfFirst { it.id == dictionary.id },
-                    lastIndex = dictionaries.lastIndex,
-                    importing = importing,
-                    progress = progress[dictionary.id],
-                    expanded = dictionary.id in expandedEntries,
-                    entries = entries[dictionary.id],
-                    onMoveUp = { viewModel.move(dictionary.id, moveUp = true) },
-                    onMoveDown = { viewModel.move(dictionary.id, moveUp = false) },
-                    onRename = { pendingRename = dictionary },
-                    onDelete = { pendingDelete = dictionary },
-                    onToggleEntries = { viewModel.toggleEntries(dictionary.id, dictionary.status) },
-                    onBackup = {
-                        createBackupFile(viewModel.prepareExport(dictionary.id))
+                    expanded = showAudioLibrary,
+                    onToggle = { showAudioLibrary = !showAudioLibrary },
+                    // 清除入口靠右放在标题栏里，只保留一个安静的图标。
+                    action = if (globalBritishUri != null || globalAmericanUri != null) {
+                        {
+                            IconButton(
+                                onClick = {
+                                    viewModel.setGlobalBritishLibrary(null)
+                                    viewModel.setGlobalAmericanLibrary(null)
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.ClearAudioLibrary,
+                                    contentDescription = "清除全局发音库",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
                     },
                 )
             }
+            if (showAudioLibrary) {
+                item {
+                    TextButton(
+                        onClick = britishLibraryPicker,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            globalBritishUri?.let { "英式全局发音库：${audioLibraryName(it)}" }
+                                ?: "英式全局发音库",
+                        )
+                    }
+                }
+                item {
+                    TextButton(
+                        onClick = americanLibraryPicker,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            globalAmericanUri?.let { "美式全局发音库：${audioLibraryName(it)}" }
+                                ?: "美式全局发音库",
+                        )
+                    }
+                }
+            }
+
+            // ------------------------------------------- 诊断与日志（单行入口，点击打开弹窗）
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { showLogs = true }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "诊断与日志",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // ------------------------------------------- 百家词典（全部词典折叠为一栏）
+            item {
+                SectionHeader(
+                    icon = AppIcons.TabDictionary,
+                    title = "百家词典",
+                    expanded = showAllDictionaries,
+                    onToggle = { showAllDictionaries = !showAllDictionaries },
+                    // 上边距是其他分组的两倍：刻意留出更大的间隔。
+                    topPadding = 16.dp,
+                    action = {
+                        // 清除进度：两步确认（见下方弹窗），入口固定在栏目右侧。
+                        IconButton(onClick = { showClearStep1 = true }) {
+                            Icon(AppIcons.Sparkle, contentDescription = "清除进度")
+                        }
+                    },
+                )
+            }
+            if (showAllDictionaries) {
+                if (dictionaries.isEmpty()) {
+                    item {
+                        Text(
+                            text = "尚未导入词典",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                }
+                items(dictionaries, key = { it.id }) { dictionary ->
+                    DictionaryCard(
+                        dictionary = dictionary,
+                        index = dictionaries.indexOfFirst { it.id == dictionary.id },
+                        lastIndex = dictionaries.lastIndex,
+                        importing = importing,
+                        progress = progress[dictionary.id],
+                        expanded = dictionary.id in expandedEntries,
+                        entries = entries[dictionary.id],
+                        onMoveUp = { viewModel.move(dictionary.id, moveUp = true) },
+                        onMoveDown = { viewModel.move(dictionary.id, moveUp = false) },
+                        onRename = { pendingRename = dictionary },
+                        onDelete = { pendingDelete = dictionary },
+                        onToggleEntries = { viewModel.toggleEntries(dictionary.id, dictionary.status) },
+                        onBackup = {
+                            createBackupFile(viewModel.prepareExport(dictionary.id))
+                        },
+                    )
+                }
+            }
         }
+    }
+
+    // 清除学习进度：第一步说明影响，第二步再次确认（避免误触）。
+    if (showClearStep1) {
+        AlertDialog(
+            onDismissRequest = { showClearStep1 = false },
+            title = { Text("清除学习进度") },
+            text = {
+                Text(
+                    "将删除所有单词的学习进度、熟悉度、复习计划与每日学习记录，" +
+                        "并清空当前学习会话。词典与学习设置不受影响。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearStep1 = false
+                    showClearStep2 = true
+                }) { Text("继续") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearStep1 = false }) { Text("取消") }
+            },
+        )
+    }
+    if (showClearStep2) {
+        AlertDialog(
+            onDismissRequest = { showClearStep2 = false },
+            title = { Text("再次确认") },
+            text = { Text("清除后无法撤销（可用备份导入找回）。确定清除全部学习进度吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearStep2 = false
+                    viewModel.clearStudyProgress()
+                }) { Text("确定清除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearStep2 = false }) { Text("取消") }
+            },
+        )
     }
 }
 
-/** 分组标题（图标 + 文字，可展开/收起）。 */
+/** 分组标题（图标 + 文字，可展开/收起；右侧可带一个独立操作按钮）。 */
 @Composable
 private fun SectionHeader(
     icon: ImageVector,
     title: String,
     expanded: Boolean,
     onToggle: (() -> Unit)?,
+    action: (@Composable () -> Unit)? = null,
+    topPadding: Dp = 8.dp,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp),
+            // 统一整行可点区域（水波纹范围）：全宽、至少 48dp 高。
+            .heightIn(min = 48.dp)
+            .clickable(enabled = onToggle != null) { onToggle?.invoke() }
+            .padding(top = topPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -413,15 +441,14 @@ private fun SectionHeader(
             style = MaterialTheme.typography.titleSmall,
             modifier = Modifier.weight(1f),
         )
+        action?.invoke()
         if (onToggle != null) {
-            TextButton(onClick = onToggle, contentPadding = PaddingValues(4.dp)) {
-                Icon(
-                    imageVector = if (expanded) AppIcons.MoveUp else AppIcons.MoveDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            Icon(
+                imageVector = if (expanded) AppIcons.MoveUp else AppIcons.MoveDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
@@ -443,12 +470,11 @@ private fun DictionaryCard(
     onBackup: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        // 外框比书籍头部只多一点呼吸空间，避免红框显得比黄框大很多。
+        Column(modifier = Modifier.padding(start = 7.dp, top = 12.dp, end = 7.dp, bottom = 0.dp)) {
             // 与学习 Tab 相同的书籍卡样式（参考图二），资源仅属于本词典。
             DictionaryBookHeader(
                 title = dictionary.name,
-                coverText = dictionary.name,
-                day = null,
                 progress = when {
                     dictionary.status == ParseStatus.READY -> 1f
                     else -> (progress ?: 0) / 100f
@@ -458,7 +484,17 @@ private fun DictionaryCard(
                     BookStat("状态", statusLabel(dictionary.status)),
                 ),
                 onChange = null,
-                resourceFolderUri = dictionary.resourceFolderUri,
+                mdxUri = dictionary.mdxUri,
+                coverFolderUri = dictionary.resourceFolderUri,
+                // 百家词典的卡片不需要进度条（解析进度另有下方细条），高度固定为 79dp。
+                showProgress = false,
+                cardHeight = 83.dp,
+                titleFontSize = 13.sp,
+                // 黄框内全部内容相对黄框右移（学习 Tab 仍用默认 8dp）。
+                contentStartPadding = 17.dp,
+                titleOffsetX = 2.dp,
+                // 封面上下留白各多 1dp。
+                coverInset = 2.dp,
             )
             if (progress != null && dictionary.status == ParseStatus.PARSING) {
                 Spacer(Modifier.height(8.dp))
@@ -475,7 +511,7 @@ private fun DictionaryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp)
+                    .padding(top = 0.dp)
                     // 操作较多：窄屏可横向滚动，不会把按钮挤出屏幕。
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -579,10 +615,15 @@ private fun IconTextButton(
     danger: Boolean = false,
 ) {
     val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    TextButton(onClick = onClick, enabled = enabled) {
-        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 6.dp),
+        modifier = Modifier.height(29.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(4.dp))
-        Text(text, color = color, maxLines = 1)
+        Text(text, color = color, maxLines = 1, style = MaterialTheme.typography.labelMedium)
     }
 }
 

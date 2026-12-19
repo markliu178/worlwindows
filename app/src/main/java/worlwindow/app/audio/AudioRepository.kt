@@ -240,9 +240,24 @@ class AudioRepository(
     /** 内置滑动音效资源 id（第 9 层新增，随软件分发，GPL-3.0 兼容）。 */
     @RawRes
     fun builtInSwipeSoundResId(builtInId: Int): Int = when (builtInId) {
-        2 -> R.raw.swipe_sound_2
-        3 -> R.raw.swipe_sound_3
-        else -> R.raw.swipe_sound_1
+        2 -> R.raw.swipe_tick
+        3 -> R.raw.swipe_flip
+        4 -> R.raw.swipe_glock
+        5 -> R.raw.swipe_bell
+        6 -> R.raw.swipe_soft_bell
+        7 -> R.raw.swipe_glass
+        8 -> R.raw.swipe_fifth_bell
+        9 -> R.raw.swipe_tock
+        10 -> R.raw.swipe_ping
+        11 -> R.raw.swipe_tick_hi
+        12 -> R.raw.swipe_chime
+        13 -> R.raw.swipe_glide_up
+        14 -> R.raw.swipe_glide_down
+        15 -> R.raw.swipe_breathy
+        16 -> R.raw.swipe_fourth_up
+        17 -> R.raw.swipe_crystal
+        18 -> R.raw.swipe_crackle
+        else -> R.raw.swipe_paper
     }
 
     private suspend fun playFrom(provider: MddResourceProvider, name: String): Long {

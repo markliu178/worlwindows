@@ -10,3 +10,9 @@ captures/
 *.apk
 *.aab
 app/release/
+
+# 签名与密钥：绝不提交
+*.jks
+*.keystore
+keystore.properties
+signing/

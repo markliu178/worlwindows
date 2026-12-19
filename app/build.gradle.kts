@@ -1,8 +1,21 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
 }
+
+// 签名信息只从环境变量（CI）或本地 keystore.properties（已 gitignore）读取，
+// 绝不写进仓库。变量名：KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD。
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+
+fun signingValue(envName: String, propertyName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
 
 android {
     // 注意：需求文档原文为 worlwindow。Android 要求 applicationId 至少包含两段，
@@ -24,6 +37,19 @@ android {
         resourceConfigurations += listOf("zh", "en")
     }
 
+    signingConfigs {
+        create("release") {
+            // 没有签名信息时保持 unsigned，普通 assembleRelease 仍可运行。
+            val storeFilePath = signingValue("KEYSTORE_FILE", "storeFile")
+            if (storeFilePath != null) {
+                storeFile = file(storeFilePath)
+                storePassword = signingValue("KEYSTORE_PASSWORD", "storePassword")
+                keyAlias = signingValue("KEY_ALIAS", "keyAlias")
+                keyPassword = signingValue("KEY_PASSWORD", "keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             // 第 12 层：正式包启用混淆与资源裁剪，控制 APK 体积（规则见 proguard-rules.pro）。
@@ -33,6 +59,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // 有签名信息时才挂上签名配置，避免本地缺 keystore 时构建失败。
+            signingConfigs.getByName("release").takeIf { it.storeFile != null }?.let {
+                signingConfig = it
+            }
         }
     }
 

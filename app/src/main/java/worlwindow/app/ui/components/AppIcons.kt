@@ -31,9 +31,16 @@ object AppIcons {
     /** 清空输入/关闭。 */
     val Close: ImageVector by lazy { line("app_close", "M6,6 L18,18 M18,6 L6,18") }
 
-    /** 清除全部历史（扫除）。 */
+    /** 清除全部历史（圆润简约的垃圾桶：盖子、提手、收腰桶身、两条内线）。 */
     val ClearHistory: ImageVector by lazy {
-        line("app_clear_history", "M4,7 h12 M8,7 V5 h4 v2 M6,7 l1,12 h6 l1,-12 M10,10 v6")
+        line(
+            "app_clear_history",
+            "M5,7 H19",
+            "M9.5,7 V5.6 A1.6,1.6 0 0 1 11.1,4 H12.9 A1.6,1.6 0 0 1 14.5,5.6 V7",
+            "M7,7 L7.8,18.8 A2,2 0 0 0 9.8,20.8 H14.2 A2,2 0 0 0 16.2,18.8 L17,7",
+            "M10.5,10.6 V16.8",
+            "M13.5,10.6 V16.8",
+        )
     }
 
     /** 单条删除。 */
@@ -50,6 +57,23 @@ object AppIcons {
     /** 重命名（铅笔）。 */
     val Rename: ImageVector by lazy {
         line("app_rename", "M4,20 h4 L19,9 a2.8,2.8 0 0 0 -4,-4 L4,16 z M13.5,6.5 l4,4")
+    }
+
+    /** 装饰图标（四角星 + 圆点），无实际语义，仅用于点缀。 */
+    val Sparkle: ImageVector by lazy {
+        line(
+            "app_sparkle",
+            "M11,3 C11.6,8.2 12.8,9.4 18,10 C12.8,10.6 11.6,11.8 11,17 C10.4,11.8 9.2,10.6 4,10 C9.2,9.4 10.4,8.2 11,3 Z",
+            "M18,15.5 a2.5,2.5 0 1,0 0.1,0",
+        )
+    }
+
+    /** 装饰图标（水滴），无实际语义，用于颜色相关入口。 */
+    val Droplet: ImageVector by lazy {
+        line(
+            "app_droplet",
+            "M12,3 C12,3 6,9.8 6,14 a6,6 0 0 0 12,0 C18,9.8 12,3 12,3 z",
+        )
     }
 
     /** 浅色模式（太阳）。 */
@@ -117,6 +141,15 @@ object AppIcons {
             "M4,18 h16 M4,18 v-3 M20,18 v-3",
             "M7,8 h3 l4,-3 v10 l-4,-3 h-3 z",
             "M16.5,8.5 a4.5,4.5 0 0 1 0,7",
+        )
+    }
+
+    /** 清除全局发音库：同心圆，纯几何造型，简约安静。 */
+    val ClearAudioLibrary: ImageVector by lazy {
+        line(
+            "app_clear_audio_library",
+            "M12,4 a8,8 0 1 0 0,16 a8,8 0 1 0 0,-16",
+            "M12,8 a4,4 0 1 0 0,8 a4,4 0 1 0 0,-8",
         )
     }
 

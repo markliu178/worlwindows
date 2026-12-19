@@ -34,6 +34,7 @@ import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.QuickButton
+import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.engine.QuickLearnController
 import worlwindow.app.engine.SessionSnapshot
 import worlwindow.app.engine.StudyAction
@@ -585,18 +586,32 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         quickLearnBeforeSearch = false
     }
 
-    /** 卡片页内搜索（复用第 4 层查词用例，只读；匹配在后台线程执行）。 */
-    fun search(query: String, onResult: (List<worlwindow.app.domain.search.SearchResultGroup>) -> Unit) {
-        viewModelScope.launch {
+    /** 卡片页内查词任务：新输入总是取消旧查询，保证 g → go → good 逐键即时响应。 */
+    private var searchJob: Job? = null
+
+    /**
+     * 卡片页内即时查词：全部 READY 词典并行做前缀联想，
+     * 结果按词典 priority 汇总、按单词去重（保留优先级最高的一本）。
+     */
+    fun search(query: String, onResult: (List<SearchEntry>) -> Unit) {
+        searchJob?.cancel()
+        val word = query.trim()
+        if (word.isEmpty()) {
+            onResult(emptyList())
+            return
+        }
+        searchJob = viewModelScope.launch {
+            // 轻微防抖：连续按键只查最后一次，输入依旧跟手。
+            delay(SEARCH_DEBOUNCE_MS)
             val results = try {
-                withContext(Dispatchers.Default) { searchUseCase.search(query) }
+                withContext(Dispatchers.Default) { searchUseCase.suggest(word) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 AppLog.w(TAG, "搜索失败: $query", error)
                 emptyList()
             }
-            onResult(results)
+            onResult(results.take(MAX_SEARCH_SUGGESTIONS))
         }
     }
 
@@ -1549,6 +1564,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
         /** 单本词典最多拼接的词条记录数（与详情页一致）。 */
         const val SECTION_ENTRY_LIMIT = 5
+
+        /** 卡片页即时查词最多展示的候选项。 */
+        const val MAX_SEARCH_SUGGESTIONS = 50
+
+        /** 卡片页即时查词防抖：连续按键只查最后一次。 */
+        const val SEARCH_DEBOUNCE_MS = 120L
 
         /** 释义中的 HTML 标签（背屏 TTS 朗读前去除）。 */
         val HTML_TAG_REGEX = Regex("<[^>]+>")

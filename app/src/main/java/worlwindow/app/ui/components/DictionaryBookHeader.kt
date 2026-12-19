@@ -1,8 +1,10 @@
 package worlwindow.app.ui.components
 
+import android.content.ContentResolver
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -12,10 +14,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,11 +46,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import worlwindow.app.util.AppLog
 
 /** 书籍卡上的一组“标签 + 数值”。 */
 data class BookStat(val label: String, val value: String)
@@ -54,45 +61,65 @@ data class BookStat(val label: String, val value: String)
 /**
  * 词典书籍卡头部（学习 Tab 当前词典卡、词典 Tab 词条卡共用）。
  *
- * 视觉参考：左侧书封（优先使用词典文件夹里的 png/jpg 作为封面；无图时回退橙色书封），
+ * 视觉参考：左侧书封（直接使用 mdx 所在文件夹里的图片作为封面；无图时回退橙色书封），
  * 右侧深色磨砂区（大标题 + 更换按钮、进度条、学习中/已掌握/未学统计）。
- * 背景色/图片由 AppBackground 统一绘制，这里只画卡片自身，避免把词典资源做成全局样式。
+ *
+ * - 卡片高度固定为 [cardHeight]，所有文字按这个高度排版；封面只在其内部自适应
+ *   （上下各留 [coverInset]，宽高比 3:4），绝不会反过来把卡片撑高；
+ * - 封面文件夹由 [mdxUri] 反推（父目录的 tree URI），不依赖数据库里另存的索引；
+ * - [todayProgress] 非空时进度条为上下紧贴的两条：上今日（翠绿）、下词典（红），
+ *   两条底色都是高透明度的淡白色；
+ * - [showProgress] = false 时不画进度条（词典 Tab 的卡片不需要）；
+ * - 背景色/图片由 AppBackground 统一绘制，这里只画卡片自身。
  */
 @Composable
 fun DictionaryBookHeader(
     title: String,
-    coverText: String,
-    day: Int?,
     progress: Float,
     stats: List<BookStat>,
     onChange: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    /** 词典文件夹 SAF URI；不为空时会尝试加载其中的图片作为封面。 */
-    resourceFolderUri: String? = null,
+    /** 词典 MDX 的 SAF 文档 URI：封面图片直接从它所在的文件夹读取。 */
+    mdxUri: String? = null,
+    /** 今日进度（0..1）；非空时显示第二条进度条（在上，颜色不同）。 */
+    todayProgress: Float? = null,
+    /** 是否显示进度条。 */
+    showProgress: Boolean = true,
+    /** 卡片固定高度。 */
+    cardHeight: Dp = 61.dp,
+    /** 词典名称字号。 */
+    titleFontSize: TextUnit = 15.sp,
+    /** 封面相对卡片上下边缘的留白。 */
+    coverInset: Dp = 1.dp,
+    /** 内容相对卡片左边缘的额外留白。 */
+    contentStartPadding: Dp = HeaderStartPadding,
+    /** 词典名水平偏移。 */
+    titleOffsetX: Dp = 0.dp,
+    /** 词典所在文件夹 URI（优先用于查找封面图片）。 */
+    coverFolderUri: String? = null,
 ) {
-    val coverImageUri = rememberDictionaryCoverImageUri(resourceFolderUri)
-    val coverShape = RoundedCornerShape(12.dp)
+    val coverImageUri = rememberDictionaryCoverImageUri(mdxUri, coverFolderUri)
+    val coverShape = RoundedCornerShape(8.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            // 紧凑高度：书封固定尺寸，卡片高度只由右侧文字内容决定，
-            // 不再让封面图片的原始尺寸把整张卡撑高（系统字体放大时自适应）。
-            .heightIn(min = 112.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .height(cardHeight)
+            .clip(RoundedCornerShape(16.dp))
             .background(
                 Brush.linearGradient(
                     listOf(Color(0xE665756E), Color(0xE6384340)),
                 ),
             )
-            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
-            .padding(12.dp),
+            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+            .padding(start = contentStartPadding, top = HeaderPadding, end = HeaderPadding, bottom = HeaderPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 左：书封。固定紧凑尺寸，图片只做等比裁切缩放，不参与行高计算。
+        // 左：书封。高度跟随固定的卡片高度，上下留一点边距，宽度按 3:4 推导。
         Box(
             modifier = Modifier
-                .width(72.dp)
-                .height(96.dp)
+                .padding(vertical = coverInset)
+                .fillMaxHeight()
+                .aspectRatio(CoverAspect, matchHeightConstraintsFirst = true)
                 .clip(coverShape),
         ) {
             val imageBitmap = rememberCoverImageBitmap(coverImageUri)
@@ -106,113 +133,105 @@ fun DictionaryBookHeader(
             } else {
                 Box(
                     modifier = Modifier.fillMaxSize().background(CoverOrange),
-                )
-            }
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = coverText,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(horizontal = 5.dp, vertical = 6.dp)
-                        .weight(1f),
-                )
-                if (imageBitmap == null) {
+                    contentAlignment = Alignment.Center,
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(18.dp)
                             .clip(CircleShape)
                             .background(CoverDark),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Canvas(modifier = Modifier.size(14.dp)) {
+                        Canvas(modifier = Modifier.size(8.dp)) {
                             drawPlayTriangle(CoverOrange)
                         }
                     }
-                } else {
-                    Spacer(Modifier.height(30.dp))
-                }
-                if (day != null) {
-                    Text(
-                        text = "第${day}天",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(CoverDark)
-                            .padding(vertical = 3.dp),
-                    )
-                } else {
-                    Spacer(Modifier.height(6.dp))
                 }
             }
         }
 
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
 
-        // 右：标题、更换、进度、统计。
+        // 右：标题、更换、进度、统计。全部按固定高度压缩排版。
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = title,
                     color = Color.White,
-                    fontSize = 23.sp,
+                    fontSize = titleFontSize,
+                    lineHeight = 17.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).offset(x = titleOffsetX),
                 )
                 if (onChange != null) {
                     Text(
                         text = "更换",
                         color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 14.sp,
+                        fontSize = 10.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(50))
                             .clickable(onClick = onChange)
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
+            if (showProgress) {
+                Spacer(Modifier.height(3.5.dp))
+                // 进度条：有今日进度时上下两条紧贴（上今日、下词典），外层统一裁圆角。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(3.dp)),
+                ) {
+                    if (todayProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { todayProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp),
+                            color = TodayProgressColor,
+                            trackColor = ProgressTrackColor,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp),
+                        color = if (todayProgress != null) DictionaryProgressColor else TodayProgressColor,
+                        trackColor = ProgressTrackColor,
+                    )
+                }
+            }
+            // 进度条下方间距：有进度条时与上方对称加宽，无进度条时保持紧凑。
+            Spacer(Modifier.height(if (showProgress) 6.5.dp else 2.dp))
+            // 统计行整体比标题略靠左。
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = Color.White,
-                trackColor = Color.White.copy(alpha = 0.28f),
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
+                    .offset(x = 2.dp),
+            ) {
                 stats.forEach { stat ->
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stat.label,
                             color = Color.White.copy(alpha = 0.68f),
-                            fontSize = 11.sp,
+                            fontSize = 8.sp,
+                            lineHeight = 9.sp,
                             maxLines = 1,
                         )
                         Text(
                             text = stat.value,
                             color = Color.White,
-                            fontSize = 13.sp,
+                            // 数字字形比汉字矮，放大 1sp 让两者视觉高度接近；仅数字再下移做光学对齐。
+                            fontSize = if (stat.value.any { it.isDigit() }) 11.sp else 10.sp,
+                            lineHeight = 12.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.offset(y = if (stat.value.any { it.isDigit() }) 5.6.dp else 3.dp),
                         )
                     }
                 }
@@ -221,32 +240,163 @@ fun DictionaryBookHeader(
     }
 }
 
-/** 从文件夹中记住一个封面图片 URI：优先找 cover.* / 词典名.*，否则取第一张 png/jpg。 */
+/** 从词典文件夹中取封面图片 URI：文件夹内任意图片即封面，不按文件名匹配。 */
 @Composable
-private fun rememberDictionaryCoverImageUri(folderUri: String?): Uri? {
+private fun rememberDictionaryCoverImageUri(mdxUri: String?, folderUri: String?): Uri? {
     val context = LocalContext.current
-    var uri by remember(folderUri) { mutableStateOf<Uri?>(null) }
-    LaunchedEffect(folderUri) {
-        uri = withContext(Dispatchers.IO) { findDictionaryCoverImageUri(context, folderUri) }
+    var uri by remember(mdxUri, folderUri) { mutableStateOf<Uri?>(null) }
+    LaunchedEffect(mdxUri, folderUri) {
+        uri = withContext(Dispatchers.IO) { findDictionaryCoverImageUri(context, mdxUri, folderUri) }
     }
     return uri
 }
 
-private fun findDictionaryCoverImageUri(context: Context, folderUri: String?): Uri? {
-    if (folderUri.isNullOrBlank()) return null
-    val root = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) }.getOrNull()
-        ?: return null
-    val children = runCatching { root.listFiles() }.getOrNull() ?: return null
-    val images = children.filter { child ->
-        child.isFile && (child.name?.substringAfterLast('.', "")?.lowercase() ?: "")
-            .let { it in setOf("png", "jpg", "jpeg") }
+/**
+ * 由 MDX 文档 URI 反推它所在的文件夹（tree URI）。
+ *
+ * SAF 文档 URI 形如 `content://authority/document/primary%3A词典%2FCambridge%2FCambridge.mdx`，
+ * documentId 去掉最后一段文件名即父目录，拼成
+ * `content://authority/tree/primary%3A词典%2FCambridge`。
+ */
+private fun parentTreeUri(mdxUri: String): Uri? = runCatching {
+    val uri = Uri.parse(mdxUri)
+    val documentId = documentIdOf(uri) ?: return@runCatching null
+    val parent = documentId.substringBeforeLast('/', missingDelimiterValue = "")
+    if (parent.isBlank()) return@runCatching null
+    DocumentsContract.buildTreeDocumentUri(uri.authority, parent)
+}.getOrNull()
+
+private fun findDictionaryCoverImageUri(context: Context, mdxUri: String?, folderUri: String?): Uri? {
+    // 优先用导入时记录的词典文件夹；没有时再从 MDX 文件 URI 反推。
+    val treeUri = folderUri?.takeIf { it.isNotBlank() }?.let(::treeUriOf)
+        ?: mdxUri?.let(::parentTreeUri)
+    if (treeUri == null) {
+        AppLog.d("COVER", "无法确定词典文件夹: folder=$folderUri mdx=${mdxUri?.take(100)}")
+        return null
     }
-    if (images.isEmpty()) return null
-    // 优先 cover.*
-    images.firstOrNull { it.name?.startsWith("cover", ignoreCase = true) == true }?.let { return it.uri }
-    // 否则取文件夹中第一张图片
-    return images.firstOrNull()?.uri
+    val documentId = documentIdOf(treeUri)
+    if (documentId == null) {
+        AppLog.d("COVER", "无法解析文件夹 ID: $treeUri")
+        return null
+    }
+    val resolver = context.contentResolver
+    // 候选授权树：精确匹配排最前，其次按树 ID 长度（越具体越优先）。
+    val grantedTrees = resolver.persistedUriPermissions
+        .asSequence()
+        .filter { it.isReadPermission }
+        .map { it.uri }
+        .mapNotNull { uri -> treeIdOf(uri)?.let { id -> id to uri } }
+        .filter { (treeId, _) -> documentId == treeId || documentId.startsWith("$treeId/") }
+        .sortedByDescending { (treeId, _) -> treeId.length }
+        .map { (_, uri) -> uri }
+        .toList()
+
+    // 在已授权树内查询：子目录本身通常没有独立授权。
+    for (tree in grantedTrees) {
+        val children = listChildren(resolver, tree, documentId) ?: continue
+        return pickCoverFromChildren(resolver, tree, documentId, children)
+    }
+    // 没有任何授权记录时回退到直接打开该目录（旧行为）。
+    AppLog.d("COVER", "没有可用的授权树，回退直接打开: $documentId")
+    val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
+    val children = root?.let { runCatching { it.listFiles() }.getOrNull() }
+    return children?.firstOrNull(::isCoverImage)?.uri
 }
+
+/** 从目录子项里挑封面：先同级图片，再下一层子文件夹（根目录不向下找）。 */
+private fun pickCoverFromChildren(
+    resolver: ContentResolver,
+    tree: Uri,
+    documentId: String,
+    children: List<FolderChild>,
+): Uri? {
+    val direct = children.filter { !it.isDirectory && it.isCoverImage() }
+    if (direct.isNotEmpty()) {
+        AppLog.d("COVER", "文件夹=$documentId 直接子图片=${direct.joinToString { it.name }}")
+        return DocumentsContract.buildDocumentUriUsingTree(tree, direct.first().documentId)
+    }
+    // 词典文件夹就是授权根目录（例如单个 mdx 直接放在根里）时：
+    // 子文件夹属于别的词典，不能拿它们的图片当封面。
+    if (documentId == treeIdOf(tree)) {
+        AppLog.d("COVER", "文件夹=$documentId 是导入根目录，不向下找图片")
+        return null
+    }
+    children.filter { it.isDirectory }.forEach { dir ->
+        val nested = listChildren(resolver, tree, dir.documentId) ?: return@forEach
+        val image = nested.firstOrNull { !it.isDirectory && it.isCoverImage() }
+        if (image != null) {
+            AppLog.d("COVER", "子文件夹=${dir.name} 图片=${image.name}")
+            return DocumentsContract.buildDocumentUriUsingTree(tree, image.documentId)
+        }
+    }
+    AppLog.d("COVER", "文件夹=$documentId 子项=${children.size} 未找到 png/jpg/jpeg/webp 封面")
+    return null
+}
+
+/** 目录中的一个子项（来自 ContentResolver 查询）。 */
+private data class FolderChild(
+    val documentId: String,
+    val name: String,
+    val isDirectory: Boolean,
+)
+
+private fun FolderChild.isCoverImage(): Boolean =
+    name.substringAfterLast('.', "").lowercase() in CoverImageExtensions
+
+/** 在已授权树内列出某个目录的子项；失败返回 null。 */
+private fun listChildren(
+    resolver: ContentResolver,
+    tree: Uri,
+    parentDocumentId: String,
+): List<FolderChild>? {
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocumentId)
+    val projection = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    return runCatching {
+        val result = ArrayList<FolderChild>()
+        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: continue
+                val isDir = cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
+                result += FolderChild(id, name, isDir)
+            }
+        }
+        result
+    }.onFailure {
+        AppLog.d("COVER", "查询子文件失败: $parentDocumentId (${it.javaClass.simpleName}: ${it.message})")
+    }.getOrNull()
+}
+
+/** 词典文件夹 URI（tree+document 或 tree）转 tree URI。 */
+private fun treeUriOf(folderUri: String): Uri? = runCatching {
+    val uri = Uri.parse(folderUri)
+    val documentId = documentIdOf(uri) ?: return@runCatching null
+    DocumentsContract.buildTreeDocumentUri(uri.authority, documentId)
+}.getOrNull()
+
+/** URI 中的文档 ID：tree+document 取 document 段，纯 tree 取树段。 */
+private fun documentIdOf(uri: Uri): String? = runCatching {
+    val segments = uri.pathSegments
+    if (segments.size >= 4 && segments[2] == "document") {
+        segments[3]
+    } else {
+        DocumentsContract.getTreeDocumentId(uri)
+    }
+}.getOrNull()
+
+/** URI 的树 ID（tree 段）。 */
+private fun treeIdOf(uri: Uri): String? = runCatching {
+    DocumentsContract.getTreeDocumentId(uri)
+}.getOrNull()
+
+private fun isCoverImage(file: DocumentFile): Boolean =
+    file.isFile && (file.name?.substringAfterLast('.', "")?.lowercase() ?: "") in CoverImageExtensions
+
+private val CoverImageExtensions = setOf("png", "jpg", "jpeg", "webp")
 
 /** 从 URI 异步加载封面位图。 */
 @Composable
@@ -266,7 +416,7 @@ private fun rememberCoverImageBitmap(uri: Uri?): androidx.compose.ui.graphics.Im
 }
 
 /**
- * 封面按目标尺寸降采样解码：书封只有 72×96dp，原图（常见几百甚至几千像素）
+ * 封面按目标尺寸降采样解码：书封只有几十 dp，原图（常见几百甚至几千像素）
  * 整张解码既浪费内存也会拖慢页面切换。
  */
 private fun decodeDownsampledBitmap(
@@ -274,11 +424,22 @@ private fun decodeDownsampledBitmap(
     uri: Uri,
     maxSizePx: Int = 256,
 ): android.graphics.Bitmap? {
+    // 一次读出全部字节再解码：SAF 流不可重复打开/不可 seek，二次读取容易失败。
+    val bytes = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    }.onFailure {
+        AppLog.d("COVER", "读取图片失败: $uri (${it.javaClass.simpleName}: ${it.message})")
+    }.getOrNull()
+    if (bytes == null) {
+        AppLog.d("COVER", "图片流为空: $uri")
+        return null
+    }
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        BitmapFactory.decodeStream(input, null, bounds)
-    } ?: return null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        AppLog.d("COVER", "无法识别图片格式: $uri (${bytes.size} 字节)")
+        return null
+    }
     var sampleSize = 1
     while (bounds.outWidth / (sampleSize * 2) >= maxSizePx ||
         bounds.outHeight / (sampleSize * 2) >= maxSizePx
@@ -286,9 +447,16 @@ private fun decodeDownsampledBitmap(
         sampleSize *= 2
     }
     val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    return context.contentResolver.openInputStream(uri)?.use { input ->
-        BitmapFactory.decodeStream(input, null, options)
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    if (bitmap == null) {
+        AppLog.d(
+            "COVER",
+            "图片解码失败: ${bounds.outWidth}x${bounds.outHeight} sample=$sampleSize $uri",
+        )
+    } else {
+        AppLog.d("COVER", "封面解码成功: ${bitmap.width}x${bitmap.height} sample=$sampleSize")
     }
+    return bitmap
 }
 
 private fun DrawScope.drawPlayTriangle(color: Color) {
@@ -301,5 +469,21 @@ private fun DrawScope.drawPlayTriangle(color: Color) {
     drawPath(path, color)
 }
 
+/** 卡片内边距。 */
+private val HeaderPadding = 4.dp
+
+/** 左侧额外留白：书封与右侧文字整体略向右，视觉上更居中。 */
+private val HeaderStartPadding = 8.dp
+
+/** 封面宽高比（3:4）。 */
+private const val CoverAspect = 0.75f
+
 private val CoverOrange = Color(0xFFF4673C)
 private val CoverDark = Color(0xFFB8481F)
+
+/** 双进度条颜色：上为今日进度（翠绿），下为词典总进度（柔和的红）。 */
+private val TodayProgressColor = Color(0xFF2ECC71)
+private val DictionaryProgressColor = Color(0xFFE57373)
+
+/** 进度条底色：高透明度的淡白色。 */
+private val ProgressTrackColor = Color.White.copy(alpha = 0.12f)

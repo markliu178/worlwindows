@@ -114,6 +114,9 @@ class ProgressRepository(
             saveProgress(snapshot)
         }
     }
+
+    /** 清除学习进度：删除全部单词进度（由“清除进度”入口在事务外调用）。 */
+    suspend fun clearAll() = progressDao.clearAll()
 }
 
 /** Room 实体 → engine 快照。 */

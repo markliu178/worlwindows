@@ -178,8 +178,11 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     // ------------------------------------------------------------- 外观（第 12 层）
 
     /** 软件底色；null 恢复默认配色。 */
-    fun setAppearanceBaseColor(argb: Int?) {
-        viewModelScope.launch { container.settingsRepository.setAppearanceBaseColor(argb) }
+    fun setAppearanceBaseColor(dark: Boolean, argb: Int?) {
+        viewModelScope.launch {
+            if (dark) container.settingsRepository.setAppearanceBaseColorDark(argb)
+            else container.settingsRepository.setAppearanceBaseColorLight(argb)
+        }
     }
 
     /** 图片背景（SAF 持久化 URI）。 */
@@ -204,6 +207,32 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     /** 可读性遮罩强度（0–90）。 */
     fun setAppearanceMaskOpacity(percent: Int) {
         viewModelScope.launch { container.settingsRepository.setAppearanceMaskOpacity(percent) }
+    }
+
+    // ------------------------------------------------------------- 清除学习进度
+
+    /**
+     * 清除全部学习进度（两次确认后调用）：单词进度、每日记录、会话缓存与筛选统计。
+     * 词典本身与学习设置不受影响。
+     */
+    fun clearStudyProgress() {
+        viewModelScope.launch {
+            try {
+                // 两份数据库数据在同一事务里清除：要么都清，要么都不动。
+                container.progressRepository.withTransaction {
+                    container.progressRepository.clearAll()
+                    container.sessionRepository.clearAll()
+                }
+                container.studySessionCache.clear()
+                container.filterStatsCache.clear()
+                worlwindow.app.util.AppLog.i("CLEAR", "用户清除了全部学习进度")
+                _message.value = "已清除全部学习进度"
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _message.value = "清除失败：${error.message ?: "未知错误"}"
+            }
+        }
     }
 
     /** 扫描文件夹：导入新词典、重试失败词典；已就绪词典跳过。 */

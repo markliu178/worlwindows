@@ -38,6 +38,10 @@
 ./gradlew :app:testDebugUnitTest    # 单元测试
 ```
 
+> 正式包签名：CI 从仓库 Secrets（`SIGNING_KEY` / `KEY_ALIAS` / `KEY_PASSWORD`）读取；
+> 本地可复制 `keystore.properties.example` 为 `keystore.properties`（已 gitignore）后填写。
+> 签名文件与密码绝不进入仓库。
+
 > 已校验 APK 权限：普通模式仅存储（maxSdk 29）与振动；背屏学习模式额外使用通知、
 > 前台服务（specialUse）、唤醒锁与锁屏相关权限；无 INTERNET。真机交互验证见 `docs/验收记录.md`。
 

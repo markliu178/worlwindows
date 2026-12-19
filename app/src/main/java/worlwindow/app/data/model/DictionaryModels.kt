@@ -25,6 +25,8 @@ data class DictionarySummary(
     val entryCount: Long,
     /** 词典所在文件夹，用于读取封面图片等资源文件。 */
     val resourceFolderUri: String = "",
+    /** MDX 文档 URI：封面图片所在的文件夹由它反推。 */
+    val mdxUri: String = "",
 )
 
 fun DictionaryEntity.toSummary(): DictionarySummary = DictionarySummary(
@@ -34,4 +36,5 @@ fun DictionaryEntity.toSummary(): DictionarySummary = DictionarySummary(
     status = ParseStatus.fromStorage(parseStatus),
     entryCount = entryCount,
     resourceFolderUri = resourceFolderUri,
+    mdxUri = mdxUri,
 )

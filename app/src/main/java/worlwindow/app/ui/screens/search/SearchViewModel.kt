@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -15,20 +16,24 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import worlwindow.app.WorlWindowApplication
-import worlwindow.app.domain.search.SearchResultGroup
+import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.util.AppLog
+import worlwindow.app.util.WordKey
 
-/** 确认搜索后要直接打开的命中（最高优先级词典的第一条）。 */
+/** 确认搜索后要直接打开的精确命中（按词典优先级取第一条）。 */
 data class SearchOpenRequest(val dictionaryId: String, val word: String)
 
-/** 查词页状态；[groups] 为 null 表示尚未查询（展示历史）。 */
+/** 查词页状态；[results] 为 null 表示尚未查询（展示历史）。 */
 data class SearchUiState(
     val query: String = "",
     val searching: Boolean = false,
-    val groups: List<SearchResultGroup>? = null,
-    val expandedDictionaryIds: Set<String> = emptySet(),
     /**
-     * 确认键搜索后待打开的首条命中；UI 导航前调用
+     * 扁平、已去重的结果（不按词典分组）。
+     * 联想结果只有词头；确认后的完整结果带释义。
+     */
+    val results: List<SearchEntry>? = null,
+    /**
+     * 确认键搜索后待打开的精确命中；UI 导航前调用
      * [SearchViewModel.consumeOpenRequest] 清除，返回查词页时不会重复打开。
      */
     val pendingOpen: SearchOpenRequest? = null,
@@ -61,15 +66,48 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
     private var searchJob: Job? = null
 
+    /**
+     * 输入即查：防抖后自动联想，新输入总是取消旧查询。
+     *
+     * 联想只走前缀匹配、不写搜索历史；按确认键或点选结果时才写历史。
+     */
     fun onQueryChange(value: String) {
         _state.value = _state.value.copy(query = value)
+        searchJob?.cancel()
+        val word = value.trim()
+        if (word.isEmpty()) {
+            _state.value = _state.value.copy(searching = false, results = null, pendingOpen = null)
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(LIVE_SEARCH_DEBOUNCE_MS)
+            _state.value = _state.value.copy(searching = true, pendingOpen = null)
+            val results = try {
+                withContext(Dispatchers.Default) { searchUseCase.suggest(word) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                AppLog.w("SEARCH", "联想失败: $word", error)
+                emptyList()
+            }
+            // 输入已变化：丢弃过期结果，避免旧结果覆盖新输入。
+            if (_state.value.query.trim() != word) return@launch
+            _state.value = _state.value.copy(searching = false, results = results)
+        }
+    }
+
+    /** 点选联想结果时补记搜索历史（联想过程本身不写历史）。 */
+    fun recordHistory(word: String) {
+        val trimmed = word.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch { runCatching { historyStore.record(trimmed) } }
     }
 
     /**
-     * 提交查询：先写历史，再在后台线程执行匹配。
+     * 提交查询：先写历史，再在后台线程执行完整匹配（精确 → 前缀 → 包含 → 模糊）。
      *
-     * [openFirst] 为 true（确认键 / 搜索图标 / 历史记录）时，搜索完成后
-     * 由 UI 直接打开最高优先级词典的第一条命中，不再要求用户在结果列表里选词典。
+     * [openFirst] 为 true（确认键 / 搜索图标 / 历史记录）时，只有输入与某条命中
+     * 完全一致才由 UI 直接打开该词条；前缀/模糊命中保留列表供用户点选。
      */
     fun submit(rawQuery: String = _state.value.query, openFirst: Boolean = true) {
         val word = rawQuery.trim()
@@ -78,7 +116,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = _state.value.copy(query = word, searching = true, pendingOpen = null)
         searchJob = viewModelScope.launch {
             runCatching { historyStore.record(word) }
-            val groups = try {
+            val results = try {
                 withContext(Dispatchers.Default) { searchUseCase.search(word) }
             } catch (error: CancellationException) {
                 // 新查询已取消旧查询：不能把旧查询的空结果写回状态。
@@ -87,24 +125,19 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 AppLog.w("SEARCH", "查词失败: $word", error)
                 emptyList()
             }
-            val first = groups.firstOrNull()?.let { group ->
-                group.entries.firstOrNull()?.let { entry ->
-                    SearchOpenRequest(group.dictionaryId, entry.word)
-                }
-            }
+            // 只有精确命中才自动打开；前缀/模糊命中保留列表供用户点选。
+            val exact = results
+                .firstOrNull { entry -> WordKey.of(entry.word) == WordKey.of(word) }
+                ?.let { entry -> SearchOpenRequest(entry.dictionaryId, entry.word) }
             _state.value = _state.value.copy(
                 searching = false,
-                groups = groups,
-                expandedDictionaryIds = groups
-                    .take(DEFAULT_EXPANDED_DICTIONARIES)
-                    .map { it.dictionaryId }
-                    .toSet(),
-                pendingOpen = first.takeIf { openFirst },
+                results = results,
+                pendingOpen = exact.takeIf { openFirst },
             )
             AppLog.i(
                 "SEARCH",
-                "查词 '$word' → ${groups.size} 组；确认打开=" +
-                    (first?.let { "${it.dictionaryId}/${it.word}" } ?: "无"),
+                "查词 '$word' → ${results.size} 条；确认打开=" +
+                    (exact?.let { "${it.dictionaryId}/${it.word}" } ?: "无（保留列表）"),
             )
         }
     }
@@ -122,18 +155,6 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = SearchUiState()
     }
 
-    fun toggleGroup(dictionaryId: String) {
-        val current = _state.value
-        val expanded = current.expandedDictionaryIds
-        _state.value = current.copy(
-            expandedDictionaryIds = if (dictionaryId in expanded) {
-                expanded - dictionaryId
-            } else {
-                expanded + dictionaryId
-            },
-        )
-    }
-
     fun removeHistory(word: String) {
         viewModelScope.launch { runCatching { historyStore.remove(word) } }
     }
@@ -143,6 +164,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private companion object {
-        const val DEFAULT_EXPANDED_DICTIONARIES = 3
+        /** 输入防抖：连续按键时只查最后一次，避免每个字符都打满磁盘。 */
+        const val LIVE_SEARCH_DEBOUNCE_MS = 150L
     }
 }

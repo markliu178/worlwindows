@@ -24,4 +24,8 @@ interface DailySessionDao {
     /** 第 11 层：全部每日记录（备份导出）。 */
     @Query("SELECT * FROM daily_sessions ORDER BY dateEpochDay")
     suspend fun getAll(): List<DailySessionEntity>
+
+    /** 清除学习进度：删除全部每日记录（含其中的操作记录）。 */
+    @Query("DELETE FROM daily_sessions")
+    suspend fun clearAll()
 }

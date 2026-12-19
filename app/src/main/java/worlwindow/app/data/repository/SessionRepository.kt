@@ -91,21 +91,38 @@ class SessionRepository(
     /** 全部每日记录（备份导出用）。 */
     suspend fun allSessions(): List<DailySessionEntity> = dailySessionDao.getAll()
 
-    /** 实体 → 备份模型。 */
-    suspend fun toBackupSession(entity: DailySessionEntity): BackupDailySession =
-        BackupDailySession(
+    /** 清除学习进度：删除全部每日记录。 */
+    suspend fun clearAll() = dailySessionDao.clearAll()
+
+    /**
+     * 实体 → 备份模型。
+     *
+     * [limitTo] 非空时只保留这些单词的目标词与操作记录（备份只收学过的词），
+     * 过滤后没有任何有效内容的日期返回 null。
+     */
+    suspend fun toBackupSession(
+        entity: DailySessionEntity,
+        limitTo: Set<String>? = null,
+    ): BackupDailySession? {
+        val goalWords = entity.goalWords.lines()
+            .filter { it.isNotBlank() }
+            .filter { limitTo == null || it in limitTo }
+        val operations = parseOperationList(entity.operationsJson, entity.dateEpochDay)
+            .filter { limitTo == null || it.wordKey in limitTo }
+        if (limitTo != null && goalWords.isEmpty() && operations.isEmpty()) return null
+        return BackupDailySession(
             dateEpochDay = entity.dateEpochDay,
             newTarget = entity.newTarget,
             completedCount = entity.completedCount,
             extraCount = entity.extraCount,
-            goalWords = entity.goalWords.lines().filter { it.isNotBlank() },
+            goalWords = goalWords,
             plannedTotal = entity.plannedTotal,
             completionCelebrated = entity.completionCelebrated,
             sourceDictionaryId = entity.sourceDictionaryId,
             settled = entity.settled,
-            operations = parseOperationList(entity.operationsJson, entity.dateEpochDay)
-                .map { it.toBackupOperation() },
+            operations = operations.map { it.toBackupOperation() },
         )
+    }
 
     /**
      * 合并导入每日记录（需求 十三.4：取并集不累加），调用方负责事务。

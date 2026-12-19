@@ -80,13 +80,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 音量下键：背屏模式且快速学习开启时标记“不认识”并消费事件（需求 九.5）。 */
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
-            event.action == KeyEvent.ACTION_DOWN &&
-            container.backScreenController.onVolumeKeyDown()
-        ) {
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && container.backScreenController.onVolumeKeyDown()) {
             return true
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
     }
 }

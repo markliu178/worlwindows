@@ -69,6 +69,25 @@ interface EntryDao {
         limit: Int,
     ): List<Long>
 
+    /**
+     * 前缀联想：只取词头投影（id / 单词 / 折叠单词），不读正文。
+     *
+     * 走 (dictionaryId, wordFolded) 索引做区间扫描；联想列表只需要词头，
+     * 不触发 MDX 解析，这是即时查词跟手的关键。按索引顺序取数，LIMIT 可提前停止，
+     * 不在这里排序（合并后的展示顺序由上层统一决定）。
+     */
+    @Query(
+        "SELECT id, word, wordFolded FROM entries WHERE dictionaryId = :dictionaryId " +
+            "AND wordFolded >= :start AND wordFolded < :end " +
+            "ORDER BY wordFolded, id LIMIT :limit",
+    )
+    suspend fun findPrefixWords(
+        dictionaryId: String,
+        start: String,
+        end: String,
+        limit: Int,
+    ): List<EntryWordRow>
+
     @Query(
         "SELECT id, word, wordFolded FROM entries WHERE dictionaryId = :dictionaryId " +
             "ORDER BY id LIMIT :limit OFFSET :offset",

@@ -1,21 +1,29 @@
 package worlwindow.app.ui.screens.search
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
@@ -25,9 +33,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,7 +43,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -45,20 +56,22 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import worlwindow.app.R
 import worlwindow.app.data.settings.DarkMode
-import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.domain.search.SearchEntry
-import worlwindow.app.domain.search.SearchResultGroup
+import worlwindow.app.ui.components.AppIcons
+import worlwindow.app.ui.components.RainbowSearchIcon
 
 /**
  * 查词首页（需求 三.1–三.6）。
  *
  * Logo 居中、搜索框固定在页面中部；未查询时展示搜索历史，
- * 查询后按词典 priority 分组展示，默认展开前 3 本。
+ * 查询后展示扁平、去重的结果列表（不按词典分组）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     onOpenWord: (dictionaryId: String, word: String) -> Unit,
@@ -68,136 +81,227 @@ fun SearchScreen(
     val history by viewModel.history.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val groups = state.groups
+    val results = state.results
     val darkMode by viewModel.darkMode.collectAsStateWithLifecycle()
     var themeMenuExpanded by remember { mutableStateOf(false) }
+    // 搜索框是否点开：只有点开时才列出搜索历史；点外面或按返回键收起。
+    var searchBoxFocused by remember { mutableStateOf(false) }
 
-    // 确认键搜索：直接打开首条命中（最高优先级词典的第一条），无需在结果列表里选词典。
-    // 先消费再导航，从详情返回后不会再次自动打开。
+    BackHandler(enabled = searchBoxFocused) {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+
+    // 确认键搜索：只有精确命中才直接打开。先消费再导航，从详情返回后不会再次自动打开。
     LaunchedEffect(state.pendingOpen) {
         val request = state.pendingOpen ?: return@LaunchedEffect
         viewModel.consumeOpenRequest()
+        // 只有真正打开词条时才收起键盘；前缀命中保留列表时键盘不动，列表不被挤掉。
+        keyboardController?.hide()
+        focusManager.clearFocus()
         onOpenWord(request.dictionaryId, request.word)
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 20.dp)
+            // 点搜索框以外的地方收起键盘与搜索历史。
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { focusManager.clearFocus() })
+            },
     ) {
-        // 标题居中，右上角是夜间模式开关（跟随系统 / 浅色 / 深色）。
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 40.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                IconButton(onClick = { themeMenuExpanded = true }) {
-                    Icon(
-                        imageVector = when (darkMode) {
-                            DarkMode.SYSTEM -> AppIcons.AutoMode
-                            DarkMode.LIGHT -> AppIcons.LightMode
-                            DarkMode.DARK -> AppIcons.DarkMode
-                        },
-                        contentDescription = "夜间模式",
-                    )
-                }
-                DropdownMenu(
-                    expanded = themeMenuExpanded,
-                    onDismissRequest = { themeMenuExpanded = false },
+        // 展开条件包含键盘可见：主动收起键盘（光标仍在框内）也会回到原布局。
+        val expanded = searchBoxFocused && WindowInsets.isImeVisible
+        // 顶部区域高度平滑过渡：展开时收缩到状态栏下方，收起时回到原位置。
+        val topHeight by animateDpAsState(
+            targetValue = if (expanded) 44.dp else maxHeight * CollapsedTopFraction,
+            animationSpec = tween(durationMillis = 250),
+            label = "searchTopHeight",
+        )
+        val logoAlpha by animateFloatAsState(
+            targetValue = if (expanded) 0f else 1f,
+            animationSpec = tween(durationMillis = 200),
+            label = "searchLogoAlpha",
+        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(topHeight),
+            ) {
+                // 夜间模式开关固定右上角（跟随系统 / 浅色 / 深色）。
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 40.dp)
+                        .alpha(logoAlpha),
                 ) {
-                    listOf(
-                        DarkMode.SYSTEM to "跟随系统",
-                        DarkMode.LIGHT to "浅色",
-                        DarkMode.DARK to "深色",
-                    ).forEach { (mode, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = when (mode) {
-                                        DarkMode.SYSTEM -> AppIcons.AutoMode
-                                        DarkMode.LIGHT -> AppIcons.LightMode
-                                        DarkMode.DARK -> AppIcons.DarkMode
-                                    },
-                                    contentDescription = null,
-                                )
+                    IconButton(
+                        onClick = { themeMenuExpanded = true },
+                        enabled = logoAlpha > 0.5f,
+                    ) {
+                        Icon(
+                            imageVector = when (darkMode) {
+                                DarkMode.SYSTEM -> AppIcons.AutoMode
+                                DarkMode.LIGHT -> AppIcons.LightMode
+                                DarkMode.DARK -> AppIcons.DarkMode
                             },
-                            trailingIcon = {
-                                if (mode == darkMode) Text("✓")
-                            },
-                            onClick = {
-                                viewModel.setDarkMode(mode)
-                                themeMenuExpanded = false
-                            },
+                            contentDescription = "夜间模式",
                         )
                     }
+                    DropdownMenu(
+                        expanded = themeMenuExpanded,
+                        onDismissRequest = { themeMenuExpanded = false },
+                    ) {
+                        listOf(
+                            DarkMode.SYSTEM to "跟随系统",
+                            DarkMode.LIGHT to "浅色",
+                            DarkMode.DARK to "深色",
+                        ).forEach { (mode, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = when (mode) {
+                                            DarkMode.SYSTEM -> AppIcons.AutoMode
+                                            DarkMode.LIGHT -> AppIcons.LightMode
+                                            DarkMode.DARK -> AppIcons.DarkMode
+                                        },
+                                        contentDescription = null,
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (mode == darkMode) Text("✓")
+                                },
+                                onClick = {
+                                    viewModel.setDarkMode(mode)
+                                    themeMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+                // 品牌标题贴近搜索框上方（参照 Google 首页布局）。
+                Text(
+                    text = "Worlwindow",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 41.dp)
+                        .alpha(logoAlpha),
+                )
+            }
+            CompactSearchBar(
+                query = state.query,
+                onQueryChange = viewModel::onQueryChange,
+                onSubmit = { viewModel.submit() },
+                onClear = viewModel::reset,
+                onFocusChanged = { focused ->
+                    searchBoxFocused = focused
+                    if (!focused) keyboardController?.hide()
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(if (results == null) 0.9f else 2.4f),
+            ) {
+                when {
+                    // 已有结果时继续显示旧列表，新结果返回后原地替换，避免按键闪烁。
+                    results == null && state.searching -> LoadingIndicator()
+                    results == null -> if (searchBoxFocused) {
+                        SearchHistory(
+                            history = history,
+                            onSelect = { word -> viewModel.submit(word) },
+                            onRemove = viewModel::removeHistory,
+                            onClear = viewModel::clearHistory,
+                        )
+                    }
+                    results.isEmpty() -> NoResult()
+                    else -> SearchResultList(
+                        results = results,
+                        onOpenWord = { entry ->
+                            viewModel.recordHistory(entry.word)
+                            onOpenWord(entry.dictionaryId, entry.word)
+                        },
+                    )
                 }
             }
         }
-        Spacer(Modifier.weight(1f))
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = viewModel::onQueryChange,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(stringResource(R.string.search_hint)) },
-            leadingIcon = {
-                IconButton(onClick = {
-                    viewModel.submit()
-                    keyboardController?.hide()
-                    focusManager.clearFocus()
-                }) {
-                    Icon(AppIcons.Search, contentDescription = null)
-                }
-            },
-            trailingIcon = {
-                if (state.query.isNotEmpty()) {
-                    IconButton(onClick = viewModel::reset) {
-                        Icon(
-                            AppIcons.Close,
-                            contentDescription = stringResource(R.string.search_clear_query),
-                        )
-                    }
-                }
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = {
-                    viewModel.submit()
-                    keyboardController?.hide()
-                    focusManager.clearFocus()
-                },
-            ),
-        )
-        Spacer(Modifier.height(12.dp))
-        Box(
+    }
+}
+
+/**
+ * 紧凑搜索框：固定 [SearchBarHeight] 高度的胶囊，内部用 [BasicTextField]。
+ *
+ * Material3 的 TextField 自带上下各 16dp 内容边距，压到 46.6dp 会把文字裁掉；
+ * BasicTextField 由我们自己布局，行高与垂直居中都可控，窄框也不会遮字。
+ */
+@Composable
+private fun CompactSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onClear: () -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(SearchBarHeight),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(if (groups == null) 0.9f else 2.4f),
+                .fillMaxSize()
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            when {
-                state.searching -> LoadingIndicator()
-                groups == null -> SearchHistory(
-                    history = history,
-                    onSelect = { word -> viewModel.submit(word) },
-                    onRemove = viewModel::removeHistory,
-                    onClear = viewModel::clearHistory,
-                )
-                groups.isEmpty() -> NoResult()
-                else -> SearchResultList(
-                    groups = groups,
-                    expandedDictionaryIds = state.expandedDictionaryIds,
-                    onToggle = viewModel::toggleGroup,
-                    onOpenWord = onOpenWord,
-                )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onSubmit),
+                contentAlignment = Alignment.Center,
+            ) {
+                RainbowSearchIcon(modifier = Modifier.size(22.dp))
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .onFocusChanged { onFocusChanged(it.isFocused) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 20.sp,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+            )
+            if (query.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClear),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        AppIcons.Close,
+                        contentDescription = stringResource(R.string.search_clear_query),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -228,6 +332,8 @@ private fun SearchHistory(
     onRemove: (String) -> Unit,
     onClear: () -> Unit,
 ) {
+    // 没有历史时整块不显示（不显示空标题与“暂无搜索记录”）。
+    if (history.isEmpty()) return
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -238,150 +344,97 @@ private fun SearchHistory(
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
-            if (history.isNotEmpty()) {
-                TextButton(onClick = onClear) {
-                    Icon(AppIcons.ClearHistory, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.search_clear_all))
-                }
+            // 只留图标并靠右：文字放进无障碍描述里。
+            IconButton(onClick = onClear) {
+                Icon(
+                    AppIcons.ClearHistory,
+                    contentDescription = stringResource(R.string.search_clear_all),
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
-        if (history.isEmpty()) {
-            Text(
-                text = stringResource(R.string.search_history_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(history, key = { it }) { word ->
-                    Row(
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            itemsIndexed(history, key = { index, word -> "$index:$word" }) { _, word ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(word) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = word,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(word) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = word,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 4.dp),
-                        )
-                        IconButton(onClick = { onRemove(word) }) {
-                            Icon(
-                                AppIcons.Delete,
-                                contentDescription = stringResource(R.string.search_delete),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            .weight(1f)
+                            .padding(start = 4.dp),
                     )
+                    IconButton(onClick = { onRemove(word) }) {
+                        Icon(
+                            AppIcons.Delete,
+                            contentDescription = stringResource(R.string.search_delete),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                )
             }
         }
     }
 }
 
+/** 扁平结果列表：同一单词只会出现一次，不再有词典分组标题。 */
 @Composable
 private fun SearchResultList(
-    groups: List<SearchResultGroup>,
-    expandedDictionaryIds: Set<String>,
-    onToggle: (String) -> Unit,
-    onOpenWord: (dictionaryId: String, word: String) -> Unit,
+    results: List<SearchEntry>,
+    onOpenWord: (SearchEntry) -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        groups.forEach { group ->
-            item(key = "group:${group.dictionaryId}") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onToggle(group.dictionaryId) }
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = group.dictionaryName,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = group.entries.size.toString(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = if (group.dictionaryId in expandedDictionaryIds) {
-                            AppIcons.MoveUp
-                        } else {
-                            AppIcons.MoveDown
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            if (group.dictionaryId in expandedDictionaryIds) {
-                itemsIndexed(
-                    items = group.entries,
-                    key = { index, entry -> "entry:${group.dictionaryId}:$index:${entry.word}" },
-                ) { _, entry ->
-                    EntryRow(
-                        entry = entry,
-                        onClick = { onOpenWord(group.dictionaryId, entry.word) },
-                    )
-                }
-            }
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        itemsIndexed(
+            items = results,
+            key = { index, entry -> "entry:$index:${entry.dictionaryId}:${entry.word}" },
+        ) { _, entry ->
+            EntryRow(entry = entry, onClick = { onOpenWord(entry) })
         }
     }
 }
 
 @Composable
 private fun EntryRow(entry: SearchEntry, onClick: () -> Unit) {
+    // 预览只保留“单词 + 一行摘要”，行高压到最低，详细内容进详情页看。
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
     ) {
         Text(
             text = entry.word,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        val meta = listOfNotNull(
-            entry.partOfSpeech,
-            entry.phoneticUk?.let { "英 /$it/" },
-            entry.phoneticUs?.let { "美 /$it/" },
-        ).joinToString("  ")
-        if (meta.isNotBlank()) {
+        val summary = entry.definitions.firstOrNull() ?: entry.partOfSpeech
+        if (!summary.isNullOrBlank()) {
             Text(
-                text = meta,
+                text = summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        entry.definitions.firstOrNull()?.let { definition ->
-            Text(
-                text = definition,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
+
+/** 搜索框高度：有意做窄的外观参数，只改这一处即可整体调整。 */
+private val SearchBarHeight = 46.6.dp
+
+/** 收起布局时顶部区域占屏幕高度的比例（决定搜索框位置）。 */
+private const val CollapsedTopFraction = 0.58f

@@ -21,12 +21,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -329,10 +331,13 @@ private fun CardLayer(
                 IntOffset(value.x.roundToInt(), value.y.roundToInt())
             },
     ) {
+        // 纸面底色与卡片同圆角：方角会在卡片四角露出黑角（夜间模式尤其明显）。
+        // 阴影只画在这层不透明纸面上，不会从半透明卡片底下透出一圈黑边。
         Box(
             Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .shadow(elevation = 2.dp, shape = MaterialTheme.shapes.medium)
+                .background(MaterialTheme.colorScheme.background, MaterialTheme.shapes.medium),
         )
         content()
     }

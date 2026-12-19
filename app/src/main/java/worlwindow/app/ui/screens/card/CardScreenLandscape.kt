@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 import worlwindow.app.R
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.QuickButton
-import worlwindow.app.domain.search.SearchResultGroup
+import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.ui.components.ArticleTitleBar
 import worlwindow.app.ui.components.QuickButtonOrientation
@@ -67,7 +67,7 @@ fun CardScreenLandscape(
 ) {
     var searchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<SearchResultGroup>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<SearchEntry>>(emptyList()) }
 
     // 常驻详情目标：null = 跟随当前卡；点击搜索结果后指向目标词，
     // 下一次卡片切换时回到当前卡（需求 十二.8：退出搜索后恢复卡片与 a/b）。
@@ -231,16 +231,11 @@ fun CardScreenLandscape(
                     results = searchResults,
                     onQueryChange = { query ->
                         searchQuery = query
-                        if (query.isBlank()) {
-                            searchResults = emptyList()
-                        } else {
-                            viewModel.search(query) { searchResults = it }
-                        }
+                        viewModel.search(query) { searchResults = it }
                     },
                     onClose = { closeSearch() },
-                    onResultClick = { group ->
-                        val entry = group.entries.firstOrNull() ?: return@SearchResultOverlay
-                        detailTarget = DetailTarget(entry.word, group.dictionaryId)
+                    onResultClick = { entry ->
+                        detailTarget = DetailTarget(entry.word, entry.dictionaryId)
                         closeSearch()
                     },
                     modifier = Modifier.fillMaxSize(),

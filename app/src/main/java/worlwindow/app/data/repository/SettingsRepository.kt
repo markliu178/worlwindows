@@ -146,9 +146,13 @@ class SettingsRepository(
 
     // ---------------------------------------------------------------- 外观（第 12 层）
 
-    /** 软件底色（ARGB）；传 null 恢复默认配色。 */
-    suspend fun setAppearanceBaseColor(argb: Int?) =
-        putOrDelete(SettingsKeys.APPEARANCE_BASE_COLOR, argb?.toString())
+    /** 浅色模式的软件底色（ARGB）；传 null 恢复默认配色。 */
+    suspend fun setAppearanceBaseColorLight(argb: Int?) =
+        putOrDelete(SettingsKeys.APPEARANCE_BASE_COLOR_LIGHT, argb?.toString())
+
+    /** 深色模式的软件底色（ARGB）；传 null 恢复默认配色。 */
+    suspend fun setAppearanceBaseColorDark(argb: Int?) =
+        putOrDelete(SettingsKeys.APPEARANCE_BASE_COLOR_DARK, argb?.toString())
 
     /** 图片背景（SAF 持久化 URI）；传 null 清除。 */
     suspend fun setAppearanceBackgroundImageUri(uri: String?) =
@@ -366,7 +370,11 @@ class SettingsRepository(
                 AppSettings.DEFAULT_LANDSCAPE_BUTTON_ORDER,
             ),
             appearance = worlwindow.app.data.settings.AppearanceSettings(
-                baseColorArgb = values[SettingsKeys.APPEARANCE_BASE_COLOR]?.toIntOrNull(),
+                // 旧版本只有一个底色：迁移时浅色/深色都以它作为初始值。
+                baseColorLightArgb = (values[SettingsKeys.APPEARANCE_BASE_COLOR_LIGHT]
+                    ?: values[SettingsKeys.APPEARANCE_BASE_COLOR])?.toIntOrNull(),
+                baseColorDarkArgb = (values[SettingsKeys.APPEARANCE_BASE_COLOR_DARK]
+                    ?: values[SettingsKeys.APPEARANCE_BASE_COLOR])?.toIntOrNull(),
                 backgroundImageUri = values[SettingsKeys.APPEARANCE_BACKGROUND_IMAGE_URI]
                     ?.takeIf { it.isNotBlank() },
                 maskOpacityPercent = values.int(

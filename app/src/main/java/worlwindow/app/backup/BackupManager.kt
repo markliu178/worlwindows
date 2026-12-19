@@ -40,6 +40,9 @@ class BackupManager(
      *
      * @param dictionaryId 为 null 时导出全部全局进度；否则只导出该词典词条涉及的进度
      *   （需求 十三.2）。
+     *
+     * 只备份真正学过的单词：没有任何操作记录的进度行等价于 0 进度，不收录；
+     * 每日记录里的目标词表与操作记录同样只保留学过的词，避免导出大量无用数据。
      */
     suspend fun buildExportHtml(
         dictionaryId: String?,
@@ -49,6 +52,7 @@ class BackupManager(
             dictionaryRepository.getDictionaryWordKeys(id).toHashSet()
         }
         val words = progressRepository.getAll()
+            .filter { it.hasStudyProgress() }
             .filter { scope == null || it.wordKey in scope }
             .map { it.toBackupWord() }
         val wordKeys = words.map { it.wordKey }.toHashSet()
@@ -58,7 +62,7 @@ class BackupManager(
                     entity.sourceDictionaryId == dictionaryId ||
                     entity.goalWords.split('\n').any { it.isNotBlank() && it in wordKeys }
             }
-            .map { entity -> sessionRepository.toBackupSession(entity) }
+            .mapNotNull { entity -> sessionRepository.toBackupSession(entity, limitTo = wordKeys) }
         val html = BackupHtmlCodec.encode(
             BackupData(exportedAt = exportedAt, words = words, sessions = sessions),
         )
@@ -78,10 +82,24 @@ class BackupManager(
         if (data.words.isEmpty() && data.sessions.isEmpty()) {
             return MergeResult.Failure("备份文件中没有可导入的进度")
         }
+        // 只处理有进度的单词：没有操作记录的条目等价于 0 进度，不建库、不占记录。
+        val studied = data.words.filter { it.hasProgress() }.map { it.wordKey }.toHashSet()
+        val words = data.words.filter { it.wordKey in studied }
+        val sessions = data.sessions
+            .map { session ->
+                session.copy(
+                    goalWords = session.goalWords.filter { it in studied },
+                    operations = session.operations.filter { it.wordKey in studied },
+                )
+            }
+            .filter { it.goalWords.isNotEmpty() || it.operations.isNotEmpty() }
+        if (words.isEmpty() && sessions.isEmpty()) {
+            return MergeResult.Failure("备份文件中没有可导入的进度")
+        }
         return try {
             progressRepository.withTransaction {
-                val (merged, added) = progressRepository.mergeWords(data.words)
-                val mergedSessions = sessionRepository.mergeImported(data.sessions)
+                val (merged, added) = progressRepository.mergeWords(words)
+                val mergedSessions = sessionRepository.mergeImported(sessions)
                 MergeResult.Success(
                     mergedWords = merged,
                     addedWords = added,
@@ -148,6 +166,14 @@ internal fun GlobalWordProgressEntity.toBackupWord() = BackupWordProgress(
     everMarkedVeryFamiliar = everMarkedVeryFamiliar,
     updatedAt = updatedAt,
 )
+
+/** 是否有真实学习进度：没有任何操作记录的记录等价于 0 进度，不参与备份。 */
+internal fun GlobalWordProgressEntity.hasStudyProgress(): Boolean =
+    lastAction != null || familiarity > 0 || everMarkedVeryFamiliar || lastActionEpochDay > 0
+
+/** 备份条目是否有真实学习进度（导入时同样只处理这些条目）。 */
+internal fun BackupWordProgress.hasProgress(): Boolean =
+    lastAction != null || familiarity > 0 || everMarkedVeryFamiliar || lastActionEpochDay > 0
 
 internal fun StudyOperationEntry.toBackupOperation() = BackupOperation(
     wordKey = wordKey,

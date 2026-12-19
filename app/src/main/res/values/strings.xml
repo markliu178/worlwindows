@@ -1,26 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">世界之窗</string>
+    <string name="app_name">Worlwindow</string>
 
     <string name="tab_search">查词</string>
     <string name="tab_study">学习</string>
     <string name="tab_dictionary">词典</string>
 
-    <string name="search_hint">输入单词</string>
-    <string name="search_empty">暂无查询结果</string>
     <string name="search_history">搜索历史</string>
-    <string name="search_history_empty">暂无搜索记录</string>
     <string name="search_clear_all">全部清除</string>
     <string name="search_clear_query">清空输入</string>
     <string name="search_delete">删除</string>
+    <string name="search_collapse_results">收起候选</string>
     <string name="search_no_result">无</string>
     <string name="search_parse_failed">解析失败</string>
 
-    <string name="study_title">学习</string>
-    <string name="study_placeholder">学习前置页（第 7 层实现）</string>
-
     <string name="dictionary_title">词典</string>
-    <string name="dictionary_placeholder">支持标准未加密 MDX；选择 MDX 后可多选同名 MDD 或数字分卷，取消 MDD 选择则仅导入 MDX。</string>
     <string name="global_audio_library_title">全局发音库</string>
 
     <!-- 备份与导入（第 11 层，需求 十三） -->
@@ -34,7 +28,6 @@
     <!-- 外观设置（第 12 层，需求 十四.3） -->
     <string name="appearance_title">外观设置</string>
     <string name="appearance_base_color">软件底色</string>
-    <string name="appearance_base_color_default">默认</string>
     <string name="appearance_background_image">图片背景</string>
     <string name="appearance_pick_image">选择图片</string>
     <string name="appearance_clear_image">清除图片</string>
@@ -51,13 +44,9 @@
     <string name="backscreen_english_first">英文先</string>
     <string name="backscreen_chinese_first">中文先</string>
 
-    <string name="card_placeholder">卡片学习页（第 7 层实现）</string>
-    <string name="detail_placeholder">详情页（第 4 层实现）</string>
-
     <!-- 学习卡片页（第 7 层，需求 七） -->
     <string name="card_familiarity">熟悉度 %1$d</string>
     <string name="card_mastered">已掌握</string>
-    <string name="card_see_detail">点击查看详细解释</string>
     <string name="card_definition_label">解释</string>
     <string name="card_search_description">搜索</string>
     <string name="card_empty_queue">暂无可学习的单词，请先在“学习”页选择词典</string>

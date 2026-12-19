@@ -145,7 +145,8 @@ class BackScreenStudyService : Service() {
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
             setReferenceCounted(false)
-            acquire()
+            // 兜底超时：超长时由系统自动释放，避免忘记释放时一直耗电。
+            acquire(WAKE_LOCK_TIMEOUT_MS)
         }
     }
 
@@ -161,5 +162,8 @@ class BackScreenStudyService : Service() {
         const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "worlwindow.app.action.STOP_BACKSCREEN_STUDY"
         private const val WAKE_LOCK_TAG = "WorlWindow:BackScreenStudy"
+
+        /** 唤醒锁兜底超时（12 小时），远超单次背屏学习时长。 */
+        private const val WAKE_LOCK_TIMEOUT_MS = 12 * 60 * 60 * 1000L
     }
 }

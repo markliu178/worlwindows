@@ -173,9 +173,21 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setSwipeSoundEnabled(enabled) }
     }
 
-    /** 内置滑动音效编号（1–3，需求 十.8“内置几种可选”）。 */
+    /**
+     * 内置滑动音效编号（1–12，需求 十.8“内置几种可选”）。
+     * 选择后立即试听，方便在设置里逐个比较。
+     */
     fun setBuiltInSwipeSoundId(soundId: Int) {
         viewModelScope.launch { settingsRepository.setBuiltInSwipeSoundId(soundId) }
+        viewModelScope.launch {
+            try {
+                container.audioRepository.playSwipeSound(soundId, customUri = null)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                // 试听失败静默：不影响选择本身。
+            }
+        }
     }
 
     /** 导入自定义滑动音效（SAF 持久化 URI，仅 mp3/ogg/wav）。 */
@@ -239,8 +251,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------- 外观（第 12 层）
 
     /** 软件底色；null 恢复默认配色。 */
-    fun setAppearanceBaseColor(argb: Int?) {
-        viewModelScope.launch { settingsRepository.setAppearanceBaseColor(argb) }
+    fun setAppearanceBaseColor(dark: Boolean, argb: Int?) {
+        viewModelScope.launch {
+            if (dark) settingsRepository.setAppearanceBaseColorDark(argb)
+            else settingsRepository.setAppearanceBaseColorLight(argb)
+        }
     }
 
     /** 图片背景（SAF 持久化 URI，由选择器授予）。 */

@@ -223,9 +223,6 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text("筛选器（字符 / 长度 / 开头结尾 / 熟悉度）")
                 }
-            }
-
-            SettingsGroup(title = "快速学习", icon = AppIcons.QuickLearnOn) {
                 SliderRow(
                     label = "自动推进间隔",
                     initial = settings.quickLearnIntervalMs.toFloat(),
@@ -234,9 +231,6 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     display = { "${it.toInt()} 毫秒" },
                     onCommit = { viewModel.setQuickLearnIntervalMs(it.toInt()) },
                 )
-            }
-
-            SettingsGroup(title = "发音与反馈", icon = AppIcons.AutoPronounce) {
                 SwitchRow(
                     label = "自动发音",
                     checked = settings.autoPronounceEnabled,
@@ -256,25 +250,62 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     onChange = viewModel::setSwipeSoundEnabled,
                     icon = AppIcons.SwipeSound,
                 )
-                // 内置音效几种可选（需求 十.8）；自定义音效优先于内置。
+                // 内置音效多种可选（需求 十.8）；自定义音效优先于内置。
                 if (settings.swipeSoundUri == null) {
-                    SegmentedRow(
-                        label = "内置音效",
-                        options = listOf(
-                            "轻拂" to 1,
-                            "轻点" to 2,
-                            "气泡" to 3,
-                        ),
-                        current = settings.builtInSwipeSoundId,
-                        display = { id ->
-                            when (id) {
-                                2 -> "轻点"
-                                3 -> "气泡"
-                                else -> "轻拂"
-                            }
-                        },
-                        onSelect = viewModel::setBuiltInSwipeSoundId,
-                    )
+                    var showSoundPicker by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showSoundPicker = true }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "内置音效",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = swipeSoundName(settings.builtInSwipeSoundId),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "›",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (showSoundPicker) {
+                        AlertDialog(
+                            onDismissRequest = { showSoundPicker = false },
+                            title = { Text("内置音效") },
+                            text = {
+                                Column(Modifier.verticalScroll(rememberScrollState())) {
+                                    BUILT_IN_SWIPE_SOUNDS.forEach { (id, name) ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { viewModel.setBuiltInSwipeSoundId(id) }
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            RadioButton(
+                                                selected = settings.builtInSwipeSoundId == id,
+                                                onClick = null,
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(name)
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { showSoundPicker = false }) { Text("完成") }
+                            },
+                        )
+                    }
                 } else {
                     Text(
                         text = "音效：使用自定义音效文件（优先于内置音效）",
@@ -303,15 +334,35 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     onChange = viewModel::setVibrationEnabled,
                     icon = AppIcons.Vibration,
                 )
-            }
-
-            SettingsGroup(title = "补充学习", icon = AppIcons.StudyMore) {
                 StepperRow(
                     label = "每次“再学一些”的单词数量",
                     value = settings.extraStudyCount,
                     min = 1,
                     max = AppSettings.MAX_EXTRA_STUDY_COUNT,
                     onChange = viewModel::setExtraStudyCount,
+                )
+                // 背屏学习模式并入“学习”组（原独立分组）。
+                IconRow(icon = AppIcons.Tts, label = "背屏中文朗读：手机自带 TTS 读第一个中文翻译")
+                IconRow(icon = AppIcons.AutoPronounce, label = "背屏英文朗读：MDD 音频，优先级同普通模式")
+                val englishFirstLabel = stringResource(R.string.backscreen_english_first)
+                val chineseFirstLabel = stringResource(R.string.backscreen_chinese_first)
+                SegmentedRow(
+                    label = stringResource(R.string.backscreen_speech_order),
+                    icon = AppIcons.SpeechOrder,
+                    options = listOf(
+                        englishFirstLabel to BackscreenSpeechOrder.ENGLISH_FIRST,
+                        chineseFirstLabel to BackscreenSpeechOrder.CHINESE_FIRST,
+                    ),
+                    current = settings.backscreenSpeechOrder,
+                    display = { order ->
+                        if (order == BackscreenSpeechOrder.ENGLISH_FIRST) englishFirstLabel else chineseFirstLabel
+                    },
+                    onSelect = viewModel::setBackscreenSpeechOrder,
+                )
+                Text(
+                    text = stringResource(R.string.backscreen_settings_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
@@ -395,32 +446,8 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     onPickImage = imagePicker,
                     onClearImage = viewModel::clearAppearanceBackgroundImage,
                     onMaskOpacity = viewModel::setAppearanceMaskOpacity,
-                )
-            }
-
-            SettingsGroup(title = "背屏学习模式", icon = AppIcons.LockScreen) {
-                // 背屏设置项配图标（锁屏、TTS、中英文顺序），风格与全局统一（需求 14.11）。
-                IconRow(icon = AppIcons.Tts, label = "中文朗读：手机自带 TTS 读第一个中文翻译")
-                IconRow(icon = AppIcons.AutoPronounce, label = "英文朗读：MDD 音频，优先级同普通模式")
-                val englishFirstLabel = stringResource(R.string.backscreen_english_first)
-                val chineseFirstLabel = stringResource(R.string.backscreen_chinese_first)
-                SegmentedRow(
-                    label = stringResource(R.string.backscreen_speech_order),
-                    icon = AppIcons.SpeechOrder,
-                    options = listOf(
-                        englishFirstLabel to BackscreenSpeechOrder.ENGLISH_FIRST,
-                        chineseFirstLabel to BackscreenSpeechOrder.CHINESE_FIRST,
-                    ),
-                    current = settings.backscreenSpeechOrder,
-                    display = { order ->
-                        if (order == BackscreenSpeechOrder.ENGLISH_FIRST) englishFirstLabel else chineseFirstLabel
-                    },
-                    onSelect = viewModel::setBackscreenSpeechOrder,
-                )
-                Text(
-                    text = stringResource(R.string.backscreen_settings_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 学习 Tab 不再提供“软件底色”，只在词典 Tab 的外观设置里改。
+                    showBaseColor = false,
                 )
             }
 
@@ -541,16 +568,22 @@ private fun StudyBookCard(
         // 书籍卡样式（参考图二）：橙色书封 + 磨砂信息区 + 进度条 + 学习统计。
         DictionaryBookHeader(
             title = dictionary.name,
-            coverText = dictionary.name,
-            day = state.studyDay.takeIf { it > 0 },
-            progress = if (state.b > 0) state.a.toFloat() / state.b else 0f,
+            // 下条：词典总进度（已掌握 / 筛选后总词数）；上条：今日进度 a/b。
+            progress = if (state.y > 0) state.x.toFloat() / state.y else 0f,
+            todayProgress = if (state.b > 0) state.a.toFloat() / state.b else 0f,
             stats = listOf(
                 BookStat("学习中", "${state.a}"),
                 BookStat("已掌握", "${state.x}"),
-                BookStat("未学", "${(state.y - state.a).coerceAtLeast(0)} / ${state.y}"),
+                BookStat("未学", "${(state.y - state.a).coerceAtLeast(0)}"),
             ),
             onChange = onChangeDictionary,
-            resourceFolderUri = dictionary.resourceFolderUri,
+            mdxUri = dictionary.mdxUri,
+            coverFolderUri = dictionary.resourceFolderUri,
+            // 默认 61dp 放不下双进度条 + 统计行，加高避免统计被裁切。
+            cardHeight = 108.dp,
+            // 卡片加高后封面跟着变得过高，上下多留白让封面与文字内容比例协调。
+            coverInset = 11.dp,
+            titleOffsetX = 6.dp,
         )
         Spacer(Modifier.height(12.dp))
         if (!state.goalCompleted) {
@@ -585,32 +618,54 @@ private fun StudyBookCard(
     }
 }
 
-/** 分组设置标题（需求 三.2）；可选图标与全局线性图标风格统一（需求 14.9、14.11）。 */
+/**
+ * 分组设置标题（需求 三.2）；可选图标与全局线性图标风格统一（需求 14.9、14.11）。
+ *
+ * 可折叠：学习 Tab 只保留“学习 / 手势 / 外观”三组，默认全部收起，点标题展开。
+ */
 @Composable
 private fun SettingsGroup(title: String, icon: ImageVector? = null, content: @Composable () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        if (icon != null) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
             Icon(
-                imageVector = icon,
+                imageVector = if (expanded) AppIcons.MoveUp else AppIcons.MoveDown,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
-            Spacer(Modifier.width(8.dp))
         }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        content()
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                content()
+            }
+        }
     }
 }
 
@@ -991,3 +1046,33 @@ private fun SmartFilterDialog(
         }
     }
 }
+
+/**
+ * 内置滑动音效（id 与 [worlwindow.app.audio.AudioRepository.builtInSwipeSoundResId] 对应）。
+ *
+ * 全部为项目内原创合成音效（res/raw/swipe_*.wav），随软件以 GPL-3.0 分发。
+ */
+private val BUILT_IN_SWIPE_SOUNDS: List<Pair<Int, String>> = listOf(
+    1 to "纸页",
+    2 to "轻叩",
+    3 to "翻页",
+    4 to "钟琴",
+    5 to "铃音",
+    6 to "柔铃",
+    7 to "玻璃",
+    8 to "五度铃",
+    9 to "木扣",
+    10 to "清铃",
+    11 to "轻点",
+    12 to "小钟",
+    13 to "上滑",
+    14 to "下滑",
+    15 to "气声",
+    16 to "四度",
+    17 to "冰晶",
+    18 to "冰裂",
+)
+
+/** 内置音效名称；未知 id 显示默认音效名。 */
+private fun swipeSoundName(id: Int): String =
+    BUILT_IN_SWIPE_SOUNDS.firstOrNull { it.first == id }?.second ?: BUILT_IN_SWIPE_SOUNDS[0].second

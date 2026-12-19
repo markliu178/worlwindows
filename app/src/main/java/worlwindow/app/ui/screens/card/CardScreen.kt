@@ -7,29 +7,37 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,16 +53,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.os.Build
@@ -62,13 +77,21 @@ import android.os.SystemClock
 import worlwindow.app.R
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.QuickButton
-import worlwindow.app.domain.search.SearchResultGroup
+import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.ui.components.AppIcons
+import worlwindow.app.ui.components.RainbowSearchIcon
+import worlwindow.app.ui.components.SearchCollapseRow
 import worlwindow.app.ui.components.StudyQuickButtons
 import worlwindow.app.ui.components.SwipeableStudyCard
 import worlwindow.app.ui.components.WordCard
 import worlwindow.app.ui.common.rememberNotificationPermissionRequest
 import kotlin.math.abs
+
+/** 黄金分割比：未输入时 a/b 的水平位置（约 38.2% 处，中间偏左）。 */
+private const val GoldenRatio = 0.618f
+
+/** 卡片页搜索放大镜的单色（纯蓝）。 */
+private val SearchBlue = Color(0xFF4285F4)
 
 /**
  * 学习卡片页（第 7 层竖屏 + 第 8 层横屏分发）。
@@ -167,6 +190,7 @@ object DetailOrigin {
 // ------------------------------------------------------------------ 竖屏布局
 
 /** 竖屏卡片页（第 7 层，需求 七 竖屏 1–8）。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CardScreenPortrait(
     ui: CardUiState,
@@ -177,27 +201,55 @@ private fun CardScreenPortrait(
 ) {
     var searchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<SearchResultGroup>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<SearchEntry>>(emptyList()) }
+    // 滑动候选导致的“被动”收键盘：只收键盘，不退出候选层。
+    var passiveImeHide by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
 
-    /** 打开一条搜索结果（点击或键盘确认）：关闭搜索层并进入详情。 */
-    fun openResult(group: SearchResultGroup) {
-        val entry = group.entries.firstOrNull() ?: return
+    /** 关闭搜索层并恢复 a/b。 */
+    fun closeSearch() {
         searchActive = false
         searchQuery = ""
         searchResults = emptyList()
+        passiveImeHide = false
+        focusManager.clearFocus()
+        keyboard?.hide()
         viewModel.onSearchInactive()
-        onOpenDetail(entry.word, group.dictionaryId, DetailOrigin.NONE)
+    }
+
+    /** 打开一条搜索结果（点击或键盘确认）：关闭搜索层并进入详情。 */
+    fun openResult(entry: SearchEntry) {
+        closeSearch()
+        onOpenDetail(entry.word, entry.dictionaryId, DetailOrigin.NONE)
     }
 
     // 搜索期间返回键关闭搜索层并恢复 a/b（需求 七.1）。
     BackHandler(searchActive) {
-        searchActive = false
-        searchQuery = ""
-        searchResults = emptyList()
-        viewModel.onSearchInactive()
+        closeSearch()
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    // 键盘不可见时：只有“主动”收起（返回键/点击别处）才退出搜索层；
+    // 在候选上滑动导致的被动收起保留候选层，露出完整列表。
+    val imeVisible = WindowInsets.isImeVisible
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) {
+            passiveImeHide = false
+        } else if (searchActive && !passiveImeHide) {
+            closeSearch()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            // 点搜索框以外的地方：清除焦点、收起键盘，搜索层随之关闭。
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = {
+                    if (searchActive) closeSearch()
+                })
+            },
+    ) {
         CardTopSearchBar(
             a = ui.a,
             b = ui.b,
@@ -205,21 +257,12 @@ private fun CardScreenPortrait(
             query = searchQuery,
             onQueryChange = { query ->
                 searchQuery = query
-                if (query.isBlank()) {
-                    searchResults = emptyList()
-                } else {
-                    viewModel.search(query) { searchResults = it }
-                }
+                viewModel.search(query) { searchResults = it }
             },
             onActivateSearch = {
                 searchActive = true
+                passiveImeHide = false
                 viewModel.onSearchActive()
-            },
-            onCloseSearch = {
-                searchActive = false
-                searchQuery = ""
-                searchResults = emptyList()
-                viewModel.onSearchInactive()
             },
             onSearch = { searchResults.firstOrNull()?.let { openResult(it) } },
         )
@@ -279,6 +322,8 @@ private fun CardScreenPortrait(
                     query = searchQuery,
                     results = searchResults,
                     onResultClick = { openResult(it) },
+                    onCollapse = { closeSearch() },
+                    onScrollStarted = { passiveImeHide = true },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -301,7 +346,12 @@ private fun CardScreenPortrait(
     }
 }
 
-/** 顶部搜索框：默认显示 a/b；点击进入空白搜索输入（需求 七.1）。 */
+/**
+ * 顶部搜索框：整个框体就是一条进度条（今日已学 / 今日应学）。
+ *
+ * 输入框始终存在：点击直接落在输入框上，由系统聚焦并弹出键盘；
+ * 获得焦点即进入搜索状态，显示 a/b，开始输入后 a/b 移到右侧并降到 66% 透明度。
+ */
 @Composable
 private fun CardTopSearchBar(
     a: Int,
@@ -310,64 +360,59 @@ private fun CardTopSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     onActivateSearch: () -> Unit,
-    onCloseSearch: () -> Unit,
     onSearch: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+    val fraction = if (b > 0) (a.toFloat() / b).coerceIn(0f, 1f) else 0f
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         shape = RoundedCornerShape(28.dp),
-        tonalElevation = 2.dp,
+        tonalElevation = 1.3.dp,
+        // 描边让搜索框在背景上有清晰边界。
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
     ) {
-        if (!searchActive) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onActivateSearch,
-                    )
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    AppIcons.Search,
-                    contentDescription = stringResource(R.string.card_search_description),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = "$a/$b",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+        ) {
+            // 进度条铺满搜索框：轨道 + 主题色填充。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+            )
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(fraction)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+            )
             TextField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = { Text(stringResource(R.string.search_hint)) },
                 singleLine = true,
+                // 紧凑行高：文字在 56dp 的胶囊内完整显示，不被上下裁切。
+                textStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 20.sp),
+                // 放大镜（纯蓝）作为 leading icon，与查词页同一形状。
+                leadingIcon = {
+                    RainbowSearchIcon(
+                        color = SearchBlue,
+                        modifier = Modifier.size(24.dp),
+                    )
+                },
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                 ),
-                trailingIcon = {
-                    IconButton(onClick = {
-                        focusManager.clearFocus()
-                        onCloseSearch()
-                    }) {
-                        Icon(
-                            AppIcons.Close,
-                            contentDescription = stringResource(R.string.search_clear_query),
-                        )
-                    }
-                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
                     onSearch = {
@@ -375,8 +420,26 @@ private fun CardTopSearchBar(
                         onSearch()
                     },
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onFocusChanged { focus ->
+                        if (focus.isFocused) onActivateSearch()
+                    },
             )
+            if (searchActive) {
+                Text(
+                    text = "$a/$b",
+                    style = MaterialTheme.typography.titleMedium,
+                    letterSpacing = 0.17.em,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .align(if (query.isEmpty()) Alignment.CenterStart else Alignment.CenterEnd)
+                        // 未输入时放在黄金分割位（约 38.2%），即中间偏左；输入后移到右侧。
+                        .offset(x = if (query.isEmpty()) maxWidth * (1f - GoldenRatio) else 0.dp)
+                        .padding(end = if (query.isEmpty()) 0.dp else 16.dp)
+                        .alpha(if (query.isEmpty()) 1f else 0.66f),
+                )
+            }
         }
     }
 }
@@ -385,10 +448,21 @@ private fun CardTopSearchBar(
 @Composable
 private fun CardSearchOverlay(
     query: String,
-    results: List<SearchResultGroup>,
-    onResultClick: (SearchResultGroup) -> Unit,
+    results: List<SearchEntry>,
+    onResultClick: (SearchEntry) -> Unit,
+    onCollapse: () -> Unit,
+    onScrollStarted: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val listState = rememberLazyListState()
+    val keyboard = LocalSoftwareKeyboardController.current
+    // 在候选上滑动时被动收起键盘：候选层保留，列表和底部“收起候选”才能露出来。
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            onScrollStarted()
+            keyboard?.hide()
+        }
+    }
     Surface(
         modifier = modifier,
         tonalElevation = 1.dp,
@@ -400,51 +474,70 @@ private fun CardSearchOverlay(
         ) {
             Spacer(Modifier.height(8.dp))
             if (query.isNotBlank() && results.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
                         text = stringResource(R.string.search_no_result),
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    results.forEach { group ->
-                        item(key = "header_${group.dictionaryId}") {
-                            Text(
-                                text = group.dictionaryName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 8.dp),
+                // 紧凑预览：单词 + 一行摘要，行高尽量小。
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    state = listState,
+                ) {
+                    itemsIndexed(
+                        results,
+                        key = { index, entry -> "$index:${entry.word}" },
+                    ) { _, entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onResultClick(entry) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
                             )
-                        }
-                        items(group.entries, key = { "${group.dictionaryId}_${it.word}" }) { entry ->
-                            Surface(
-                                onClick = { onResultClick(group) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            ) {
-                                Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.word,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val summary = entry.definitions.firstOrNull()
+                                    ?: entry.partOfSpeech
+                                if (!summary.isNullOrBlank()) {
                                     Text(
-                                        text = entry.word,
-                                        style = MaterialTheme.typography.titleSmall,
+                                        text = summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    entry.definitions.firstOrNull()?.let { definition ->
-                                        Text(
-                                            text = definition,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            // 常驻底部：向上收起候选，任何时候都能点到。
+            SearchCollapseRow(onClick = onCollapse)
         }
     }
 }

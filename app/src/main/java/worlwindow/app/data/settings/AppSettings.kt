@@ -155,18 +155,23 @@ enum class DarkMode {
 /**
  * 外观设置（第 12 层，需求 14.3–14.4、三 词典 Tab 7）。
  *
- * - [baseColorArgb]：软件底色（ARGB），null 表示默认配色；
+ * - [baseColorLightArgb] / [baseColorDarkArgb]：浅色、深色模式各自的软件底色（ARGB），
+ *   null 表示默认配色，随主题明暗切换；
  * - [backgroundImageUri]：图片背景（SAF 持久化 URI），null 表示纯色；
  * - [maskOpacityPercent]：图片背景上的可读性遮罩强度 0–90，默认 40；
  * - [darkMode]：夜间模式开关（查词 Tab 右上角），默认跟随系统。
  * 词典 Tab 与学习 Tab 的外观分组指向同一份设置。
  */
 data class AppearanceSettings(
-    val baseColorArgb: Int? = null,
+    val baseColorLightArgb: Int? = null,
+    val baseColorDarkArgb: Int? = null,
     val backgroundImageUri: String? = null,
     val maskOpacityPercent: Int = DEFAULT_MASK_OPACITY_PERCENT,
     val darkMode: DarkMode = DarkMode.SYSTEM,
 ) {
+    /** 当前主题明暗对应的软件底色。 */
+    fun baseColorFor(dark: Boolean): Int? = if (dark) baseColorDarkArgb else baseColorLightArgb
+
     companion object {
         const val DEFAULT_MASK_OPACITY_PERCENT = 40
         const val MIN_MASK_OPACITY_PERCENT = 0
@@ -253,8 +258,8 @@ data class AppSettings(
         const val MIN_WORD_LETTER_SPACING_EM = 0f
         const val MAX_WORD_LETTER_SPACING_EM = 0.6f
 
-        /** 内置滑动音效数量与默认编号（res/raw/swipe_sound_1..3）。 */
-        const val BUILT_IN_SWIPE_SOUND_COUNT = 3
+        /** 内置滑动音效数量与默认编号（res/raw/swipe_*.wav，见 AudioRepository.builtInSwipeSoundResId）。 */
+        const val BUILT_IN_SWIPE_SOUND_COUNT = 18
         const val DEFAULT_BUILT_IN_SWIPE_SOUND_ID = 1
 
         val DEFAULT_PORTRAIT_BUTTON_ORDER: List<QuickButton> = listOf(

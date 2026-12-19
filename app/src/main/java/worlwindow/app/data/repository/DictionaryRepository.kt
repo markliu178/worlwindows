@@ -235,6 +235,14 @@ class DictionaryRepository(
         limit,
     )
 
+    /** 前缀联想的轻量投影：只有词头，不解析正文。 */
+    suspend fun findPrefixWords(
+        dictionaryId: String,
+        start: String,
+        end: String,
+        limit: Int,
+    ): List<EntryWordRow> = entryDao.findPrefixWords(dictionaryId, start, end, limit)
+
     suspend fun findContainsEntries(
         dictionaryId: String,
         foldedQuery: String,
