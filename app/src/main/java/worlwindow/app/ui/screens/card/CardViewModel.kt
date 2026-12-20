@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -548,8 +549,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis()
         val decision = ql.onShake(now)
         backScreen.quickLearnEnabled = ql.enabled
-        vibrate()
         playSwipeSoundNonBlocking()
+        vibrate()
         launchAction {
             controller.undoLast(earlyMirror())
             afterOperation(0L)
@@ -886,10 +887,10 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 执行操作：振动在操作时触发；滑动音效异步播放，不阻塞切卡。 */
+    /** 执行操作：音效先触发（异步），振动随后；都不阻塞切卡。 */
     private fun perform(action: StudyAction, fromSwipe: Boolean = true) {
+        val sound = if (fromSwipe) playSwipeSoundNonBlocking() else null
         vibrate()
-        if (fromSwipe) playSwipeSoundNonBlocking()
         launchAction {
             val operated = controller.state.currentCard?.wordKey
             AppLog.d(TAG, "操作 $action 当前=$operated")
@@ -897,14 +898,14 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             // 立刻同步缓存卡的记忆数据：重现卡不再显示操作前的熟悉度/间隔。
             operated?.let { refreshCachedMemory(it) }
             logSessionPosition(action.name)
-            afterOperation(0L)
+            afterOperation(soundDuration(sound))
         }
     }
 
-    /** 左滑/摇一摇撤回：同样触发振动与滑动音效（音效异步，不阻塞切卡）。 */
+    /** 左滑/摇一摇撤回：同样触发音效与振动（音效异步，不阻塞切卡）。 */
     private fun undo() {
+        val sound = playSwipeSoundNonBlocking()
         vibrate()
-        playSwipeSoundNonBlocking()
         launchAction {
             AppLog.d(TAG, "撤回 当前=${controller.state.currentCard?.wordKey}")
             // 先回滚数据库，再刷新缓存并镜像：撤回是低频操作，
@@ -912,7 +913,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             controller.undoLast()
             controller.state.currentCard?.wordKey?.let { refreshCachedMemory(it) }
             logSessionPosition("UNDO")
-            afterOperation(0L)
+            afterOperation(soundDuration(sound))
         }
     }
 
@@ -1132,6 +1133,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         autoPronounceJob = viewModelScope.launch {
             try {
                 audioRepository.awaitPlaybackFinished()
+                // 滑动音效先响完，再开始单词发音：两套音频引擎不并发。
+                audioRepository.awaitSwipeSoundFinished()
                 if (exited || displayGeneration != cardDisplayGeneration ||
                     jobGeneration != autoPronounceGeneration
                 ) {
@@ -1494,17 +1497,24 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         withTimeoutOrNull(SWIPE_SOUND_TIMEOUT_MS) { playSwipeSound() } ?: 0L
 
     /** 滑动音效独立协程播放：不阻塞卡片状态推进与界面切换。 */
-    private fun playSwipeSoundNonBlocking() {
-        if (!settings.swipeSoundEnabled) return
-        viewModelScope.launch {
+    private fun playSwipeSoundNonBlocking(): Deferred<Long>? {
+        if (!settings.swipeSoundEnabled) return null
+        return viewModelScope.async {
             try {
                 playSwipeSoundSafe()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 AppLog.w(TAG, "swipe sound failed", error)
+                0L
             }
         }
+    }
+
+    /** 已完成的音效时长；未完成时按 0 计（读它只为计时，绝不阻塞切卡）。 */
+    private suspend fun soundDuration(sound: Deferred<Long>?): Long {
+        if (sound == null || !sound.isCompleted) return 0L
+        return runCatching { sound.await() }.getOrDefault(0L)
     }
 
     /** 操作振动：开关默认开（需求 五.9、一.11）。 */
@@ -1562,13 +1572,13 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 continue
             }
             // 自动推进等同右滑认识：动画 + 音效 + 自动发音（需求 八.2、八.5）。
+            val sound = playSwipeSoundNonBlocking()
             vibrate()
-            playSwipeSoundNonBlocking()
             actionMutex.withLock {
                 if (exited) return@withLock
                 try {
                     controller.performQuickLearn(System.currentTimeMillis(), earlyMirror())
-                    afterOperation(0L)
+                    afterOperation(soundDuration(sound))
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {

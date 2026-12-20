@@ -62,6 +62,8 @@ data class DictionaryStudyStats(
     val learnedWords: Int = 0,
     /** 已掌握的不同单词数：熟悉度超过阈值或曾被标记“很熟悉”。 */
     val masteredWords: Int = 0,
+    /** 通过智能筛选且从未学过的不同单词数（“未学”显示值）。 */
+    val filteredUnlearnedWords: Int = 0,
 )
 
 /** 当日目标计划（需求 六.1–6.3）。 */
@@ -185,7 +187,9 @@ class StudyQueueEngine {
      * - y：应用筛选后的单词总数，熟悉度随学习动态变化；
      * - x：曾标记“很熟悉”的不同单词数，后续复习不减少；
      * - 已学：有任意进度行的不同单词数；
-     * - 已掌握：熟悉度超过 [FamiliarityRules.MASTERED_THRESHOLD] 或曾标记“很熟悉”。
+     * - 已掌握：熟悉度超过 [FamiliarityRules.MASTERED_THRESHOLD] 或曾标记“很熟悉”；
+     * - 未学：同时满足“通过筛选”和“从未学过”，即筛选集合减去其中的已学词
+     *   （不能直接用筛选后总数减全词典已学总数：筛选集合可能不包含部分已学词）。
      */
     fun evaluateStats(
         dictionaryWordKeys: List<String>,
@@ -196,6 +200,7 @@ class StudyQueueEngine {
         var veryFamiliar = 0
         var learned = 0
         var mastered = 0
+        var filteredUnlearned = 0
         for (word in dictionaryWordKeys) {
             val snapshot = progress[word]
             if (snapshot != null) {
@@ -207,7 +212,10 @@ class StudyQueueEngine {
                 }
             }
             if (snapshot?.everMarkedVeryFamiliar == true) veryFamiliar++
-            if (SmartFilterEvaluator.matches(word, snapshot?.familiarity, filter)) remaining++
+            if (SmartFilterEvaluator.matches(word, snapshot?.familiarity, filter)) {
+                remaining++
+                if (snapshot == null) filteredUnlearned++
+            }
         }
         return DictionaryStudyStats(
             totalWords = dictionaryWordKeys.size,
@@ -215,6 +223,7 @@ class StudyQueueEngine {
             everVeryFamiliarCount = veryFamiliar,
             learnedWords = learned,
             masteredWords = mastered,
+            filteredUnlearnedWords = filteredUnlearned,
         )
     }
 }

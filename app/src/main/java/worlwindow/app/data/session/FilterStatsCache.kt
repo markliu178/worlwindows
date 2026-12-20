@@ -23,6 +23,8 @@ data class CachedDictionaryStats(
     val learned: Int = 0,
     /** 已掌握的不同单词数。 */
     val mastered: Int = 0,
+    /** 通过筛选且从未学过的不同单词数。 */
+    val filteredUnlearned: Int = 0,
 )
 
 /** 一次筛选统计的结果与它对应的设置签名。 */
@@ -79,6 +81,7 @@ class FilterStatsCache(context: Context) {
                         put("x", stat.everVeryFamiliar)
                         put("learned", stat.learned)
                         put("mastered", stat.mastered)
+                        put("filteredUnlearned", stat.filteredUnlearned)
                     },
                 )
             }
@@ -98,6 +101,7 @@ class FilterStatsCache(context: Context) {
                         everVeryFamiliar = item.optInt("x"),
                         learned = item.optInt("learned"),
                         mastered = item.optInt("mastered"),
+                        filteredUnlearned = item.optInt("filteredUnlearned"),
                     ),
                 )
             }

@@ -132,6 +132,11 @@ class AudioRepository(
         mddPlayer.awaitIdle()
     }
 
+    /** 等待滑动音效（含合并的补播）播放完：新的单词发音排在音效之后。 */
+    suspend fun awaitSwipeSoundFinished() {
+        effectPlayer.awaitIdle()
+    }
+
     /**
      * 预热全局发音库（只扫描文件夹与 MDX/MDD 配对，不建索引）。
      * 进入学习页时后台调用，首次点击喇叭不再等待 SAF 扫描。

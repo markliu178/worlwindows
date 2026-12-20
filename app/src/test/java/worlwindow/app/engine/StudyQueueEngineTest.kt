@@ -185,6 +185,8 @@ class StudyQueueEngineTest {
         // 新口径：apple/banana/cherry 学过；apple/cherry 已掌握（熟悉度 >13）。
         assertEquals(3, stats.learnedWords)
         assertEquals(2, stats.masteredWords)
+        // 通过筛选的只有 banana、date；其中从未学过的只有 date。
+        assertEquals(1, stats.filteredUnlearnedWords)
     }
 
     @Test

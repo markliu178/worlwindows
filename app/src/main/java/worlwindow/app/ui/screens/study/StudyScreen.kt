@@ -624,7 +624,7 @@ private fun StudyBookCard(
             stats = listOf(
                 BookStat("学习中", "${(state.learnedWords - state.masteredWords).coerceAtLeast(0)}"),
                 BookStat("已掌握", "${state.masteredWords}"),
-                BookStat("未学", "${(state.totalWords - state.learnedWords).coerceAtLeast(0)}"),
+                BookStat("未学", "${state.filteredUnlearned}"),
             ),
             onChange = onChangeDictionary,
             mdxUri = dictionary.mdxUri,

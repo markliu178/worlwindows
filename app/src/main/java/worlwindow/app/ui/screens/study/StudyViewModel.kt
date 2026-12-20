@@ -49,6 +49,8 @@ data class StudyUiState(
     val learnedWords: Int = 0,
     /** 已掌握的不同单词数（熟悉度超过阈值或曾标记很熟悉）。 */
     val masteredWords: Int = 0,
+    /** 当前词典经过智能筛选器筛选后的单词数（“未学”显示值）。 */
+    val filteredUnlearned: Int = 0,
     /** a：当前队列已完成卡片数（与卡片页顶部进度一致）。 */
     val a: Int = 0,
     /** b：当前队列卡片总数（含动态重现卡）。 */
@@ -485,6 +487,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     everVeryFamiliar = stat.everVeryFamiliarCount,
                     learned = stat.learnedWords,
                     mastered = stat.masteredWords,
+                    filteredUnlearned = stat.filteredUnlearnedWords,
                 )
             }
             filterStatsCache.save(statsSignature, fresh)
@@ -518,6 +521,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             totalWords = selectedStats?.total ?: 0,
             learnedWords = selectedStats?.learned ?: 0,
             masteredWords = selectedStats?.mastered ?: 0,
+            filteredUnlearned = selectedStats?.filteredUnlearned ?: 0,
             a = refreshed?.cardDone ?: 0,
             // 已开始学习后使用卡片口径（与卡片页一致）；未开始时退回计划总数。
             b = refreshed?.cardTotal?.takeIf { it > 0 } ?: refreshed?.plannedTotal ?: 0,
@@ -543,7 +547,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         dicts: List<DictionarySummary>,
         progressRevision: String,
     ): String = buildString {
-        append("v2|")
+        append("v4|")
         append(settings.smartFilter)
         append('|')
         append(progressRevision)
