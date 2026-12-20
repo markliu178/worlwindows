@@ -117,7 +117,7 @@ fun WordCard(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             // 徽标行整体上移一点，与单词主体拉开呼吸感。
-                            modifier = Modifier.offset(y = (-17).dp),
+                            modifier = Modifier.offset(y = (-11).dp),
                         ) {
                             FamiliarityBadge(
                                 familiarity = content.familiarity,
