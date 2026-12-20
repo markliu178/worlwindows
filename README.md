@@ -47,16 +47,18 @@
 
 ## 鸣谢
 
-学习与复习逻辑参考了以下项目与产品（按先后顺序）：
+本应用的开发与学习复习逻辑参考了以下项目与产品（按先后顺序）：
 
 1. 词悦
 2. [English_srs](https://github.com/xy1105/English_srs)（SM-2 间隔重复实现）
 3. [MDict](https://www.mdict.cn/)（MDX/MDD 词典格式）
-4. [欧路词典](https://www.eudic.net/)（学习设置与复习顺序设计）
+4. [OpenCode](https://opencode.ai/)（AI 协作开发工具）
+5. SubQ（SubQ Savant 1.4 模型的开发公司）
+6. [欧路词典](https://www.eudic.net/)（学习设置与复习顺序设计）
 
 其中 English_srs 的 SM-2 排期思路、欧路词典的学习设置（新词顺序、复习顺序、
 卡片重现）启发了本应用的学习与复习逻辑；MDict 定义了本应用解析词典所依赖的
-MDX/MDD 格式。
+MDX/MDD 格式；OpenCode 项目与 SubQ Savant 1.4 模型参与了本应用的开发与代码整理。
 
 分层清单：[docs/开发分层与任务清单.txt](docs/开发分层与任务清单.txt)；验收对照：[docs/验收记录.md](docs/验收记录.md)。
 
