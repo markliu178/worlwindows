@@ -16,6 +16,13 @@ data class BackupWordProgress(
     val lastActionEpochDay: Long = 0,
     val everMarkedVeryFamiliar: Boolean = false,
     val updatedAt: Long = 0,
+    // SM-2 长期记忆参数（旧备份没有这些字段，解析时取默认值）
+    val efactor: Double = 2.5,
+    val intervalDays: Int = 0,
+    val errorCount: Int = 0,
+    val reviewCount: Int = 0,
+    val lastRating: String? = null,
+    val lastReviewedAt: Long = 0,
 )
 
 /** 备份中的一条当日操作记录（对应 daily_sessions.operationsJson）。 */
@@ -155,6 +162,12 @@ object BackupHtmlCodec {
         .put("lastActionEpochDay", word.lastActionEpochDay)
         .put("everMarkedVeryFamiliar", word.everMarkedVeryFamiliar)
         .put("updatedAt", word.updatedAt)
+        .put("efactor", word.efactor)
+        .put("intervalDays", word.intervalDays)
+        .put("errorCount", word.errorCount)
+        .put("reviewCount", word.reviewCount)
+        .put("lastRating", word.lastRating ?: JSONObject.NULL)
+        .put("lastReviewedAt", word.lastReviewedAt)
 
     private fun sessionJson(session: BackupDailySession): JSONObject = JSONObject()
         .put("dateEpochDay", session.dateEpochDay)
@@ -198,6 +211,13 @@ object BackupHtmlCodec {
             lastActionEpochDay = json.optLong("lastActionEpochDay", 0L),
             everMarkedVeryFamiliar = json.optBoolean("everMarkedVeryFamiliar", false),
             updatedAt = json.optLong("updatedAt", 0L),
+            efactor = json.optDouble("efactor", 2.5),
+            intervalDays = json.optInt("intervalDays", 0).coerceAtLeast(0),
+            errorCount = json.optInt("errorCount", 0).coerceAtLeast(0),
+            reviewCount = json.optInt("reviewCount", 0).coerceAtLeast(0),
+            lastRating = json.optString("lastRating", "")
+                .takeIf { it.isNotEmpty() && it != "null" },
+            lastReviewedAt = json.optLong("lastReviewedAt", 0L),
         )
     }
 

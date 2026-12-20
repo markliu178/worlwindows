@@ -16,6 +16,23 @@ enum class StudyOrder {
     }
 }
 
+/** 新词与到期复习的混合方式（学习 Tab 设置）。 */
+enum class StudyMixOrder {
+    /** 先复习、后新词（默认）。 */
+    REVIEW_FIRST,
+
+    /** 按比例交错。 */
+    MIXED,
+
+    /** 先新词、后复习。 */
+    NEW_FIRST,
+    ;
+
+    companion object {
+        fun fromStorage(value: String): StudyMixOrder? = entries.firstOrNull { it.name == value }
+    }
+}
+
 /** 发音口音（需求 五.7、十）。 */
 enum class Accent {
     BRITISH,
@@ -139,6 +156,14 @@ fun SmartFilterSettings.toEngineFilter(): worlwindow.app.engine.SmartFilter {
     )
 }
 
+/** SM-2 调度参数：设置层 → engine（增长系数与抖动幅度使用推荐常量）。 */
+fun AppSettings.toSrsConfig(): worlwindow.app.engine.SrsConfig =
+    worlwindow.app.engine.SrsConfig(
+        maxIntervalDays = maxIntervalDays,
+        intervalFuzzEnabled = intervalFuzzEnabled,
+        familiarityFloorEnabled = familiarityFloorEnabled,
+    )
+
 /** 夜间模式：跟随系统 / 强制浅色 / 强制深色。 */
 enum class DarkMode {
     SYSTEM,
@@ -192,6 +217,17 @@ data class AppSettings(
     val dailyNewTarget: Int = DEFAULT_DAILY_NEW_TARGET,
     val studyOrder: StudyOrder = StudyOrder.RANDOM,
     val smartFilter: SmartFilterSettings = SmartFilterSettings(),
+    // SM-2 复习算法
+    /** 间隔上限（天）。 */
+    val maxIntervalDays: Int = DEFAULT_MAX_INTERVAL_DAYS,
+    /** 间隔随机抖动（避免同批词同一天到期）。 */
+    val intervalFuzzEnabled: Boolean = true,
+    /** 熟悉度阶梯作为间隔下限。 */
+    val familiarityFloorEnabled: Boolean = true,
+    /** 每日复习上限，0 = 不限。 */
+    val reviewLimit: Int = 0,
+    /** 新词与复习的混合方式。 */
+    val studyMixOrder: StudyMixOrder = StudyMixOrder.REVIEW_FIRST,
 
     // 快速学习
     val quickLearnIntervalMs: Int = DEFAULT_QUICK_LEARN_INTERVAL_MS,
@@ -224,6 +260,8 @@ data class AppSettings(
     val appearance: AppearanceSettings = AppearanceSettings(),
     /** 学习卡片单词的字母间隔（em，0 = 紧密）。 */
     val wordLetterSpacingEm: Float = DEFAULT_WORD_LETTER_SPACING_EM,
+    /** 学习卡片单词字号（sp）。 */
+    val wordFontSizeSp: Float = DEFAULT_WORD_FONT_SIZE_SP,
     /** 学习卡片单词颜色（ARGB）；null 跟随主题。 */
     val wordColorArgb: Int? = null,
 
@@ -241,6 +279,14 @@ data class AppSettings(
         const val DEFAULT_DAILY_NEW_TARGET = 20
         const val MAX_DAILY_NEW_TARGET = 1000
 
+        /** SM-2 间隔上限默认 366 天（一年），可调 31–366 天。 */
+        const val DEFAULT_MAX_INTERVAL_DAYS = 366
+        const val MIN_MAX_INTERVAL_DAYS = 31
+        const val MAX_MAX_INTERVAL_DAYS = 366
+
+        /** 每日复习上限（0 = 不限）。 */
+        const val MAX_REVIEW_LIMIT = 1700
+
         const val DEFAULT_EXTRA_STUDY_COUNT = 10
         const val MAX_EXTRA_STUDY_COUNT = 1000
 
@@ -257,6 +303,11 @@ data class AppSettings(
         const val DEFAULT_WORD_LETTER_SPACING_EM = 0.02f
         const val MIN_WORD_LETTER_SPACING_EM = 0f
         const val MAX_WORD_LETTER_SPACING_EM = 0.6f
+
+        /** 单词字号（sp）：默认等于 Material headlineLarge（32sp），可小幅调整。 */
+        const val DEFAULT_WORD_FONT_SIZE_SP = 32f
+        const val MIN_WORD_FONT_SIZE_SP = 20f
+        const val MAX_WORD_FONT_SIZE_SP = 52f
 
         /** 内置滑动音效数量与默认编号（res/raw/swipe_*.wav，见 AudioRepository.builtInSwipeSoundResId）。 */
         const val BUILT_IN_SWIPE_SOUND_COUNT = 18

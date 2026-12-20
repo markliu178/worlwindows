@@ -45,9 +45,16 @@ class BackScreenController(context: Context) {
     @Volatile
     private var sessionActive = false
 
-    /** 快速学习是否开启（由卡片页同步）；关闭时音量下键不生效（需求 九.5）。 */
+    /**
+     * 快速学习是否开启（由卡片页同步）。
+     * 背屏学习只在“快速学习开启 + 锁屏”时进入；关闭后立即退出。
+     */
     @Volatile
     var quickLearnEnabled: Boolean = false
+        set(value) {
+            field = value
+            if (!value) exit()
+        }
 
     /** 应用前后台切换（Activity onStart/onStop）。离开前台时退出背屏模式。 */
     fun onAppForeground(foreground: Boolean) {
@@ -61,9 +68,9 @@ class BackScreenController(context: Context) {
         if (!active) exit()
     }
 
-    /** 熄屏：应用在前台且学习会话进行中时进入背屏模式（需求 九.2）。 */
+    /** 熄屏：应用在前台、学习会话进行中且快速学习开启时进入背屏模式。 */
     fun onScreenOff() {
-        if (appForeground && sessionActive) enter()
+        if (appForeground && sessionActive && quickLearnEnabled) enter()
     }
 
     /** 解锁/用户回到应用：立即退出（需求 九.3）。 */
@@ -85,6 +92,8 @@ class BackScreenController(context: Context) {
 
     private fun enter() {
         if (_active.value) return
+        // 双重保险：快速学习关闭时不进入（onScreenOff 已判断，防止其它调用路径绕过）。
+        if (!quickLearnEnabled) return
         _active.value = true
         try {
             ContextCompat.startForegroundService(

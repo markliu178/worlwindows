@@ -33,6 +33,11 @@ class SessionManagerTest {
                 p != null && p.nextReviewEpochDay in 1..todayEpochDay
             }
 
+        override suspend fun progressRevision(): String =
+            progress.size.toString() + ":" +
+                progress.sumOf { it.familiarity } + ":" +
+                (progress.maxOfOrNull { it.updatedAt } ?: 0L)
+
         override suspend fun pullReviewForward(wordKeys: Collection<String>, epochDay: Long) {
             pulledForward.add(wordKeys to epochDay)
         }

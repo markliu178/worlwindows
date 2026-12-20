@@ -47,6 +47,9 @@
     <!-- 学习卡片页（第 7 层，需求 七） -->
     <string name="card_familiarity">熟悉度 %1$d</string>
     <string name="card_mastered">已掌握</string>
+    <string name="card_interval_days">间隔 %1$d 天</string>
+    <string name="card_leech">难词</string>
+    <string name="card_reappearance">重现</string>
     <string name="card_definition_label">解释</string>
     <string name="card_search_description">搜索</string>
     <string name="card_empty_queue">暂无可学习的单词，请先在“学习”页选择词典</string>

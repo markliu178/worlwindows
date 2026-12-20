@@ -29,4 +29,8 @@ data class DailySessionEntity(
     val sourceDictionaryId: String? = null,
     val settled: Boolean = false,
     val updatedAt: Long = 0,
+    /** 卡片口径进度：已完成卡片数（与卡片页顶部进度一致）。 */
+    @ColumnInfo(defaultValue = "0") val cardDone: Int = 0,
+    /** 卡片口径进度：队列卡片总数（含动态重现卡）。 */
+    @ColumnInfo(defaultValue = "0") val cardTotal: Int = 0,
 )

@@ -43,13 +43,15 @@ data class StudyUiState(
     val dictionaries: List<DictionarySummary> = emptyList(),
     /** 当前选中的学习词典（仅一本，需求 三.4）。 */
     val selectedDictionary: DictionarySummary? = null,
-    /** x：当前词典内曾标记“很熟悉”的不同单词数。 */
-    val x: Int = 0,
-    /** y：当前词典应用当前智能筛选器后的单词总数。 */
-    val y: Int = 0,
-    /** a：当日目标队列中已完成的不同单词数。 */
+    /** 词典总词数。 */
+    val totalWords: Int = 0,
+    /** 有学习进度的不同单词数。 */
+    val learnedWords: Int = 0,
+    /** 已掌握的不同单词数（熟悉度超过阈值或曾标记很熟悉）。 */
+    val masteredWords: Int = 0,
+    /** a：当前队列已完成卡片数（与卡片页顶部进度一致）。 */
     val a: Int = 0,
-    /** b：每日新学目标 + 当天到期复习总数。 */
+    /** b：当前队列卡片总数（含动态重现卡）。 */
     val b: Int = 0,
     /** 累计有学习记录的天数（书籍卡“第N天”）。 */
     val studyDay: Int = 0,
@@ -151,6 +153,26 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setStudyOrder(order: worlwindow.app.data.settings.StudyOrder) {
         viewModelScope.launch { settingsRepository.setStudyOrder(order) }
+    }
+
+    fun setMaxIntervalDays(days: Int) {
+        viewModelScope.launch { settingsRepository.setMaxIntervalDays(days) }
+    }
+
+    fun setIntervalFuzzEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setIntervalFuzzEnabled(enabled) }
+    }
+
+    fun setFamiliarityFloorEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setFamiliarityFloorEnabled(enabled) }
+    }
+
+    fun setReviewLimit(limit: Int) {
+        viewModelScope.launch { settingsRepository.setReviewLimit(limit) }
+    }
+
+    fun setStudyMixOrder(order: worlwindow.app.data.settings.StudyMixOrder) {
+        viewModelScope.launch { settingsRepository.setStudyMixOrder(order) }
     }
 
     fun setSmartFilter(filter: SmartFilterSettings) {
@@ -285,6 +307,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     /** 学习卡片单词字母间隔（em）。 */
     fun setWordLetterSpacingEm(em: Float) {
         viewModelScope.launch { settingsRepository.setWordLetterSpacingEm(em) }
+    }
+
+    fun setWordFontSizeSp(sp: Float) {
+        viewModelScope.launch { settingsRepository.setWordFontSizeSp(sp) }
     }
 
     /** 学习卡片单词颜色（ARGB）；null 跟随主题。 */
@@ -424,6 +450,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 order = settings.studyOrder.toEngineOrder(),
                 random = Random.Default,
                 forceRegenerate = forceRegenerate,
+                reviewLimit = settings.reviewLimit,
+                mixOrder = settings.studyMixOrder.toEngineMixOrder(),
             )
         } else {
             null
@@ -436,7 +464,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         // 筛选统计需要对每本词典全量单词 + 进度做过滤，大词典时很慢。
         // 签名（筛选设置 + 词典集合）一致时直接用持久化缓存，不重复计算；
         // 只有改了筛选条目、导入/删除词典或手动“重新统计”才重新过滤。
-        val statsSignature = filterStatsSignature(settings, dicts)
+        val statsSignature = filterStatsSignature(
+            settings = settings,
+            dicts = dicts,
+            progressRevision = sessionManager.progressRevision(),
+        )
         val cachedStats = if (forceStatsRefresh) {
             null
         } else {
@@ -451,6 +483,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     remaining = stat.remainingWords,
                     total = stat.totalWords,
                     everVeryFamiliar = stat.everVeryFamiliarCount,
+                    learned = stat.learnedWords,
+                    mastered = stat.masteredWords,
                 )
             }
             filterStatsCache.save(statsSignature, fresh)
@@ -481,10 +515,12 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             dictionaries = dicts,
             studyDay = studyDay,
             selectedDictionary = if (ready) selected else null,
-            x = selectedStats?.everVeryFamiliar ?: 0,
-            y = selectedStats?.remaining ?: 0,
-            a = refreshed?.completedCount ?: 0,
-            b = refreshed?.plannedTotal ?: 0,
+            totalWords = selectedStats?.total ?: 0,
+            learnedWords = selectedStats?.learned ?: 0,
+            masteredWords = selectedStats?.mastered ?: 0,
+            a = refreshed?.cardDone ?: 0,
+            // 已开始学习后使用卡片口径（与卡片页一致）；未开始时退回计划总数。
+            b = refreshed?.cardTotal?.takeIf { it > 0 } ?: refreshed?.plannedTotal ?: 0,
             goalCompleted = completed,
             goalWordsEmpty = refreshed?.goalWords?.isEmpty() ?: true,
             filterStats = filterStats,
@@ -501,13 +537,16 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 筛选统计缓存签名：筛选设置 + 词典集合；任一变化即失效。 */
+    /** 筛选统计缓存签名：筛选设置 + 词典集合 + 学习进度版本；任一变化即失效。 */
     private fun filterStatsSignature(
         settings: AppSettings,
         dicts: List<DictionarySummary>,
+        progressRevision: String,
     ): String = buildString {
-        append("v1|")
+        append("v2|")
         append(settings.smartFilter)
+        append('|')
+        append(progressRevision)
         append('|')
         dicts.forEach { dictionary ->
             append(dictionary.id).append(':')
@@ -522,5 +561,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 worlwindow.app.engine.StudyOrder.DICTIONARY_ORDER
             worlwindow.app.data.settings.StudyOrder.RANDOM ->
                 worlwindow.app.engine.StudyOrder.RANDOM
+        }
+
+    private fun worlwindow.app.data.settings.StudyMixOrder.toEngineMixOrder() =
+        when (this) {
+            worlwindow.app.data.settings.StudyMixOrder.REVIEW_FIRST ->
+                worlwindow.app.engine.StudyMixOrder.REVIEW_FIRST
+            worlwindow.app.data.settings.StudyMixOrder.MIXED ->
+                worlwindow.app.engine.StudyMixOrder.MIXED
+            worlwindow.app.data.settings.StudyMixOrder.NEW_FIRST ->
+                worlwindow.app.engine.StudyMixOrder.NEW_FIRST
         }
 }

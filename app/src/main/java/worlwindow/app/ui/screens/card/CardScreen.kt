@@ -309,6 +309,7 @@ private fun CardScreenPortrait(
                                 onPronounceUk = { viewModel.onPhoneticPronounce(Accent.BRITISH) },
                                 onPronounceUs = { viewModel.onPhoneticPronounce(Accent.AMERICAN) },
                                 letterSpacingEm = ui.wordLetterSpacingEm,
+                                wordFontSizeSp = ui.wordFontSizeSp,
                                 wordColor = ui.wordColorArgb?.let { Color(it) },
                             )
                         }
@@ -347,7 +348,7 @@ private fun CardScreenPortrait(
 }
 
 /**
- * 顶部搜索框：整个框体就是一条进度条（今日已学 / 今日应学）。
+ * 顶部搜索框：整个框体就是一条进度条（今日已完成卡片 / 今日卡片总数）。
  *
  * 输入框始终存在：点击直接落在输入框上，由系统聚焦并弹出键盘；
  * 获得焦点即进入搜索状态，显示 a/b，开始输入后 a/b 移到右侧并降到 66% 透明度。
@@ -389,7 +390,7 @@ private fun CardTopSearchBar(
                 Modifier
                     .fillMaxHeight()
                     .fillMaxWidth(fraction)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)),
             )
             TextField(
                 value = query,

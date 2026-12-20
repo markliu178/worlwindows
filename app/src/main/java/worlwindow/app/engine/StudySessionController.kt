@@ -1,5 +1,6 @@
 package worlwindow.app.engine
 
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
@@ -86,16 +87,31 @@ class StudySessionController(
         // 当日已操作过的卡按重现卡规则处理（含“今日内容复习”中的重复操作）。
         val reappearance = card.reappearance || before?.lastActionEpochDay == today
         val transition = FamiliarityRules.transition(before, action, reappearance)
+        // SM-2 长期排期：熟悉度规则决定“学多少”，调度器决定“多久后再见”。
+        val schedule = scheduler.schedule(
+            before = before,
+            action = action,
+            familiarityAfter = transition.familiarity,
+            todayEpochDay = today,
+            reappearance = reappearance,
+            seed = card.wordKey.hashCode().toLong() * 31 + today,
+        )
         val after = WordProgressSnapshot(
             wordKey = card.wordKey,
             displayWord = before?.displayWord?.ifBlank { card.displayWord } ?: card.displayWord,
             familiarity = transition.familiarity,
-            nextReviewEpochDay = scheduler.nextReviewEpochDay(transition.familiarity, today),
+            nextReviewEpochDay = schedule.dueEpochDay,
             remainingToday = transition.remainingToday,
             lastAction = action.name,
             lastActionEpochDay = today,
             everMarkedVeryFamiliar = transition.everMarkedVeryFamiliar,
             updatedAt = nowMillis,
+            efactor = schedule.efactor,
+            intervalDays = schedule.intervalDays,
+            errorCount = schedule.errorCount,
+            reviewCount = schedule.reviewCount,
+            lastRating = action.name,
+            lastReviewedAt = nowMillis,
         )
 
         // 撤回记录：保存操作前的完整队列与进度，最多撤回一个单词（需求 七 手势.7）。
@@ -107,7 +123,13 @@ class StudySessionController(
         )
 
         val cards = state.cards.toMutableList()
-        syncReappearanceCards(cards, state.currentIndex, card.wordKey, after.remainingToday)
+        syncReappearanceCards(
+            cards = cards,
+            fromIndex = state.currentIndex,
+            wordKey = card.wordKey,
+            remaining = after.remainingToday,
+            struggling = transition.familiarity < 0,
+        )
         state = state.copy(
             cards = cards,
             currentIndex = state.currentIndex + 1,
@@ -185,7 +207,12 @@ class StudySessionController(
             !state.goalCompleted &&
             current.goalWords.isNotEmpty() &&
             !current.completionCelebrated
-        val updated = current.copy(completedCount = completed)
+        val updated = current.copy(
+            completedCount = completed,
+            // 卡片口径进度：与卡片页顶部进度条同源，学习 Tab 复用它。
+            cardDone = state.currentIndex,
+            cardTotal = state.cards.size,
+        )
         sessions.saveSession(updated)
         session = updated
         state = state.copy(
@@ -197,11 +224,18 @@ class StudySessionController(
     }
 
     /**
+     * 应用设置中的 SM-2 参数（进入学习会话时由 UI 调用）。
+     */
+    fun configureSrs(config: SrsConfig) {
+        scheduler.config = config
+    }
+
+    /**
      * 让某单词在 [fromIndex] 之后的重现卡数量等于 [remaining]。
      *
-     * 新增的重现卡按复习曲线分散插入后续队列，而不是连续堆在队尾：
-     * 第 k 次重现的目标间隔约为 base × 2^k（艾宾浩斯遗忘曲线：间隔随次数指数增长），
-     * 再乘以随机抖动，并保证同一单词的卡片之间至少隔 [MIN_REAPPEARANCE_GAP] 张其它卡。
+     * 新增的重现卡均匀铺开在剩余队列中（第 k 张位于 (k+1)/(n+1) 处），
+     * 再乘以 ±20% 抖动；不熟词整体前移，保证很快再次见到。
+     * 同一单词的卡片之间至少隔 [MIN_REAPPEARANCE_GAP] 张其它卡。
      * 超出（很熟悉等导致减少）时从最远的重现卡开始移除，保留最近的复习安排。
      */
     private fun syncReappearanceCards(
@@ -209,6 +243,7 @@ class StudySessionController(
         fromIndex: Int,
         wordKey: String,
         remaining: Int,
+        struggling: Boolean,
     ) {
         val pending = cards.indices
             .filter { it > fromIndex && cards[it].wordKey == wordKey }
@@ -222,6 +257,8 @@ class StudySessionController(
                     wordKey = wordKey,
                     displayWord = display,
                     ordinal = pending.size + step,
+                    total = remaining,
+                    struggling = struggling,
                 )
             }
         } else if (delta < 0) {
@@ -230,9 +267,11 @@ class StudySessionController(
     }
 
     /**
-     * 按复习曲线选一个尽量靠后、又不与同词卡相邻的位置插入重现卡。
+     * 按“均匀分布 + 抖动”选一个不与同词卡相邻的位置插入重现卡。
      *
-     * @param ordinal 这是该单词的第几张待复习重现卡（0 起），决定指数间隔。
+     * @param ordinal 这是该单词的第几张待复习重现卡（0 起）。
+     * @param total 该单词当日待复习重现卡总数，决定均匀分布的间隔。
+     * @param struggling 本次评价后熟悉度仍为负：整体前移，尽快再见到。
      */
     private fun insertReappearanceCard(
         cards: MutableList<StudyCard>,
@@ -240,26 +279,32 @@ class StudySessionController(
         wordKey: String,
         displayWord: String,
         ordinal: Int,
+        total: Int,
+        struggling: Boolean,
     ) {
-        // 以剩余队列长度为基准：短队列间隔小、长队列间隔大。
-        val available = (cards.size - fromIndex).coerceAtLeast(MIN_REAPPEARANCE_GAP + 1)
-        val base = (available / 6).coerceIn(3, 12)
-        // 复习曲线：间隔指数增长（封顶，避免长会话里越来越远）。
-        val curve = base * (1 shl ordinal.coerceAtMost(MAX_CURVE_DOUBLINGS))
-        // ±30% 抖动，避免多张重现卡落在同一位置。
-        val delay = (curve * (0.7 + random.nextDouble() * 0.6))
-            .toInt()
-            .coerceAtLeast(MIN_REAPPEARANCE_GAP)
-        val desired = (fromIndex + 1 + delay).coerceAtMost(cards.size)
-        // 从目标位置向后找第一个不与同词卡相邻的位置；队尾也找不到时只能追加。
-        var position = -1
-        for (candidate in desired..cards.size) {
-            if (!tooCloseToSameWord(cards, candidate, wordKey)) {
-                position = candidate
-                break
-            }
+        val available = (cards.size - fromIndex - 1).coerceAtLeast(0)
+        if (available <= 0) {
+            cards.add(StudyCard(wordKey = wordKey, displayWord = displayWord, reappearance = true))
+            return
         }
-        if (position < 0) position = cards.size
+        val fraction = (ordinal + 1).toDouble() / (total + 1).coerceAtLeast(2).toDouble()
+        var slot = (available * fraction).roundToInt()
+        // ±20% 抖动，避免多张重现卡落在同一位置。
+        slot = (slot * (0.8 + random.nextDouble() * 0.4)).roundToInt()
+        if (struggling) slot = (slot * STRUGGLING_PULL_FACTOR).roundToInt()
+        // 剩余队列很短时下限不能高于上限（coerceIn 不接受空区间）。
+        slot = slot.coerceIn(minOf(MIN_REAPPEARANCE_GAP, available), available)
+
+        var position = (fromIndex + 1 + slot).coerceAtMost(cards.size)
+        while (position < cards.size && tooCloseToSameWord(cards, position, wordKey)) {
+            position++
+        }
+        if (position >= cards.size) {
+            // 队尾也放不下：向前找最近的合法位置；实在没有就追加。
+            var back = cards.size
+            while (back > fromIndex + 1 && tooCloseToSameWord(cards, back, wordKey)) back--
+            position = if (tooCloseToSameWord(cards, back, wordKey)) cards.size else back
+        }
         cards.add(position, StudyCard(wordKey = wordKey, displayWord = displayWord, reappearance = true))
     }
 
@@ -284,10 +329,10 @@ class StudySessionController(
 }
 
 /** 同一单词的重现卡之间至少隔几张其它卡（避免连续出现同一张卡）。 */
-private const val MIN_REAPPEARANCE_GAP = 2
+private const val MIN_REAPPEARANCE_GAP = 3
 
-/** 复习曲线指数增长的最大翻倍次数（间隔封顶）。 */
-private const val MAX_CURVE_DOUBLINGS = 4
+/** 不熟词重现卡整体前移比例（0.7 = 提前到目标位次的 70%）。 */
+private const val STRUGGLING_PULL_FACTOR = 0.7
 
 /** 一张学习卡（首次学习卡或当日重现卡）。 */
 data class StudyCard(

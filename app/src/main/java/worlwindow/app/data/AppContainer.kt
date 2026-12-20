@@ -241,7 +241,21 @@ class AppContainer(context: Context) {
         CoroutineScope(Dispatchers.IO).launch {
             dictionaryRepository.recoverInterruptedImports()
             backfillDictionaryResourceFolders()
+            resetCachesForNewSrsIfNeeded()
         }
+    }
+
+    /**
+     * 学习算法升级（熟悉度阶梯 → SM-2）后的缓存清理。
+     *
+     * 数据库迁移已清空单词进度与每日记录；这里再清掉基于旧算法生成的
+     * 学习会话队列与筛选统计缓存，避免恢复到不兼容的旧队列。
+     */
+    private suspend fun resetCachesForNewSrsIfNeeded() {
+        if (settingsRepository.srsAlgorithmVersion() >= SRS_ALGORITHM_VERSION) return
+        studySessionCache.clear()
+        filterStatsCache.clear()
+        settingsRepository.setSrsAlgorithmVersion(SRS_ALGORITHM_VERSION)
     }
 
     /**
@@ -279,6 +293,9 @@ class AppContainer(context: Context) {
         /** 资源提供者缓存数量：MDD 索引常驻内存，不宜过多。 */
         private const val MAX_CACHED_RESOURCE_PROVIDERS = 3
 
+        /** 当前学习算法版本（SM-2 = 2）；升级时清空旧缓存。 */
+        private const val SRS_ALGORITHM_VERSION = 2
+
         @Volatile
         private var instance: AppContainer? = null
 
@@ -309,6 +326,8 @@ private class RepositoryStudyDataProvider(
 
     override suspend fun dueWordKeys(todayEpochDay: Long): List<String> =
         progress.dueWordKeys(todayEpochDay)
+
+    override suspend fun progressRevision(): String = progress.progressRevision()
 
     override suspend fun pullReviewForward(wordKeys: Collection<String>, epochDay: Long) =
         progress.pullReviewForward(wordKeys, epochDay)

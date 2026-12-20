@@ -24,6 +24,19 @@ data class WordProgressSnapshot(
     val displayWord: String = "",
     /** 最近更新时间（毫秒时间戳，由调用方注入）。 */
     val updatedAt: Long = 0,
+    // ---------------------------------------------------- SM-2 长期记忆参数
+    /** SM-2 难度因子 EF，默认 2.5，范围 1.3–3.0。 */
+    val efactor: Double = 2.5,
+    /** 当前复习间隔（天）。 */
+    val intervalDays: Int = 0,
+    /** 累计遗忘次数（难词判定依据）。 */
+    val errorCount: Int = 0,
+    /** 成功复习次数（SM-2 间隔增长的依据）。 */
+    val reviewCount: Int = 0,
+    /** 最近一次评价：KNOWN / UNKNOWN / VERY_FAMILIAR / QUICK_LEARN。 */
+    val lastRating: String? = null,
+    /** 最近一次复习时刻（毫秒时间戳）。 */
+    val lastReviewedAt: Long = 0,
 )
 
 /** 每日学习会话快照（对应 daily_sessions 表）。 */
@@ -45,6 +58,10 @@ data class SessionSnapshot(
     val sourceDictionaryId: String? = null,
     /** 是否已结算（00:00 未完成自动结算，不可补学）。 */
     val settled: Boolean = false,
+    /** 卡片口径进度：当前队列已完成的卡片数（与卡片页顶部进度一致）。 */
+    val cardDone: Int = 0,
+    /** 卡片口径进度：当前队列卡片总数（含动态重现卡）。 */
+    val cardTotal: Int = 0,
 )
 
 /** 词典引用（id + 名称），供筛选统计与词典选择展示。 */
@@ -79,6 +96,12 @@ interface StudyDataProvider {
 
     /** 当天到期复习词（wordKey，全局维度，未做词典过滤）。 */
     suspend fun dueWordKeys(todayEpochDay: Long): List<String>
+
+    /**
+     * 学习进度版本（行数 + 熟悉度合计 + 很熟悉标记合计 + 最近更新时间）。
+     * 任何一次学习、撤回、导入都会得到新值，供筛选统计等缓存失效。
+     */
+    suspend fun progressRevision(): String
 
     /**
      * 结算专用：把 [wordKeys] 的复习日期提前到 [epochDay]

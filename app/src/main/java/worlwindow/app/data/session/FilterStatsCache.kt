@@ -19,6 +19,10 @@ data class CachedDictionaryStats(
     val remaining: Int,
     val total: Int,
     val everVeryFamiliar: Int,
+    /** 有学习进度的不同单词数。 */
+    val learned: Int = 0,
+    /** 已掌握的不同单词数。 */
+    val mastered: Int = 0,
 )
 
 /** 一次筛选统计的结果与它对应的设置签名。 */
@@ -73,6 +77,8 @@ class FilterStatsCache(context: Context) {
                         put("remaining", stat.remaining)
                         put("total", stat.total)
                         put("x", stat.everVeryFamiliar)
+                        put("learned", stat.learned)
+                        put("mastered", stat.mastered)
                     },
                 )
             }
@@ -90,6 +96,8 @@ class FilterStatsCache(context: Context) {
                         remaining = item.optInt("remaining"),
                         total = item.optInt("total"),
                         everVeryFamiliar = item.optInt("x"),
+                        learned = item.optInt("learned"),
+                        mastered = item.optInt("mastered"),
                     ),
                 )
             }

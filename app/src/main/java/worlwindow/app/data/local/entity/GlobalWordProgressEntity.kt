@@ -27,4 +27,17 @@ data class GlobalWordProgressEntity(
     @ColumnInfo(defaultValue = "0") val lastActionEpochDay: Long = 0,
     val everMarkedVeryFamiliar: Boolean = false,
     val updatedAt: Long = 0,
+    // ---------------------------------------------------- SM-2 长期记忆参数（v11）
+    /** SM-2 难度因子，默认 2.5，范围 1.3–3.0。 */
+    @ColumnInfo(defaultValue = "2.5") val efactor: Double = 2.5,
+    /** 当前复习间隔（天）。 */
+    @ColumnInfo(defaultValue = "0") val intervalDays: Int = 0,
+    /** 累计遗忘次数（难词判定依据）。 */
+    @ColumnInfo(defaultValue = "0") val errorCount: Int = 0,
+    /** 成功复习次数。 */
+    @ColumnInfo(defaultValue = "0") val reviewCount: Int = 0,
+    /** 最近一次评价：KNOWN / UNKNOWN / VERY_FAMILIAR / QUICK_LEARN。 */
+    val lastRating: String? = null,
+    /** 最近一次复习时刻（毫秒时间戳）。 */
+    @ColumnInfo(defaultValue = "0") val lastReviewedAt: Long = 0,
 )

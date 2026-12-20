@@ -285,6 +285,7 @@ fun CardScreenLandscape(
                                     },
                                     showExample = false,
                                     letterSpacingEm = ui.wordLetterSpacingEm,
+                                    wordFontSizeSp = ui.wordFontSizeSp,
                                     wordColor = ui.wordColorArgb?.let { Color(it) },
                                 )
                             }

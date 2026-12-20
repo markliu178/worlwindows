@@ -27,7 +27,7 @@ object FamiliarityRules {
     const val FIRST_KNOWN_DELTA = 1
     const val VERY_FAMILIAR_DELTA = 15
 
-    /** 熟悉度修正艾宾浩斯：返回间隔天数（需求 七.10）。 */
+    /** 熟悉度对应的保底间隔天数（SM-2 的间隔下限；沿用需求 七.10 的阶梯）。 */
     fun reviewIntervalDays(familiarity: Int): Int = when {
         familiarity <= -3 -> 1
         familiarity <= 0 -> 1

@@ -165,15 +165,23 @@ internal fun GlobalWordProgressEntity.toBackupWord() = BackupWordProgress(
     lastActionEpochDay = lastActionEpochDay,
     everMarkedVeryFamiliar = everMarkedVeryFamiliar,
     updatedAt = updatedAt,
+    efactor = efactor,
+    intervalDays = intervalDays,
+    errorCount = errorCount,
+    reviewCount = reviewCount,
+    lastRating = lastRating,
+    lastReviewedAt = lastReviewedAt,
 )
 
 /** 是否有真实学习进度：没有任何操作记录的记录等价于 0 进度，不参与备份。 */
 internal fun GlobalWordProgressEntity.hasStudyProgress(): Boolean =
-    lastAction != null || familiarity > 0 || everMarkedVeryFamiliar || lastActionEpochDay > 0
+    lastAction != null || familiarity > 0 || everMarkedVeryFamiliar ||
+        lastActionEpochDay > 0 || intervalDays > 0
 
 /** 备份条目是否有真实学习进度（导入时同样只处理这些条目）。 */
 internal fun BackupWordProgress.hasProgress(): Boolean =
-    lastAction != null || familiarity > 0 || everMarkedVeryFamiliar || lastActionEpochDay > 0
+    lastAction != null || familiarity > 0 || everMarkedVeryFamiliar ||
+        lastActionEpochDay > 0 || intervalDays > 0
 
 internal fun StudyOperationEntry.toBackupOperation() = BackupOperation(
     wordKey = wordKey,

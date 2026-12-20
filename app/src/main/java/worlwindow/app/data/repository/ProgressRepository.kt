@@ -65,6 +65,9 @@ class ProgressRepository(
     suspend fun dueWordKeys(epochDay: Long): List<String> =
         progressDao.dueOn(epochDay).map { it.wordKey }
 
+    /** 学习进度版本（缓存失效用）：任何进度变化都会得到新值。 */
+    suspend fun progressRevision(): String = progressDao.revision()
+
     /**
      * 结算：把 [wordKeys] 的复习日期提前到 [epochDay]
      * （仅当当前未安排或更晚时生效），用于“昨日未完成卡次日算复习”。
@@ -102,6 +105,12 @@ class ProgressRepository(
                 lastActionEpochDay = snapshot.lastActionEpochDay,
                 everMarkedVeryFamiliar = snapshot.everMarkedVeryFamiliar,
                 updatedAt = snapshot.updatedAt,
+                efactor = snapshot.efactor,
+                intervalDays = snapshot.intervalDays,
+                errorCount = snapshot.errorCount,
+                reviewCount = snapshot.reviewCount,
+                lastRating = snapshot.lastRating,
+                lastReviewedAt = snapshot.lastReviewedAt,
             ),
         )
     }
@@ -130,6 +139,12 @@ fun GlobalWordProgressEntity.toSnapshot() = WordProgressSnapshot(
     everMarkedVeryFamiliar = everMarkedVeryFamiliar,
     displayWord = displayWord,
     updatedAt = updatedAt,
+    efactor = efactor,
+    intervalDays = intervalDays,
+    errorCount = errorCount,
+    reviewCount = reviewCount,
+    lastRating = lastRating,
+    lastReviewedAt = lastReviewedAt,
 )
 
 /** engine 快照 → Room 实体（备份合并批量写入用，第 11 层）。 */
@@ -143,4 +158,10 @@ internal fun WordProgressSnapshot.toEntity() = GlobalWordProgressEntity(
     lastActionEpochDay = lastActionEpochDay,
     everMarkedVeryFamiliar = everMarkedVeryFamiliar,
     updatedAt = updatedAt,
+    efactor = efactor,
+    intervalDays = intervalDays,
+    errorCount = errorCount,
+    reviewCount = reviewCount,
+    lastRating = lastRating,
+    lastReviewedAt = lastReviewedAt,
 )

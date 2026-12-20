@@ -36,11 +36,12 @@ class FamiliarityRulesTest {
     }
 
     @Test
-    fun `复习日期等于操作当天加间隔`() {
-        val scheduler = ReviewScheduler()
-        assertEquals(101, scheduler.nextReviewEpochDay(-3, 100))
-        assertEquals(102, scheduler.nextReviewEpochDay(1, 100))
-        assertEquals(130, scheduler.nextReviewEpochDay(15, 100))
+    fun `保底间隔与熟悉度阶梯一致`() {
+        // 熟悉度阶梯现在作为 SM-2 的间隔下限使用（见 ReviewScheduler）。
+        assertEquals(1, FamiliarityRules.reviewIntervalDays(-3))
+        assertEquals(2, FamiliarityRules.reviewIntervalDays(1))
+        assertEquals(15, FamiliarityRules.reviewIntervalDays(8))
+        assertEquals(30, FamiliarityRules.reviewIntervalDays(15))
     }
 
     // ------------------------------------------------------------ 首次学习

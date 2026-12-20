@@ -12,6 +12,19 @@ object SettingsKeys {
     const val DAILY_NEW_TARGET = "study.daily_new_target"
     const val STUDY_ORDER = "study.order"
 
+    // SM-2 复习算法
+    const val MAX_INTERVAL_DAYS = "study.max_interval_days"
+    const val INTERVAL_FUZZ_ENABLED = "study.interval_fuzz_enabled"
+    const val FAMILIARITY_FLOOR_ENABLED = "study.familiarity_floor_enabled"
+    const val REVIEW_LIMIT = "study.review_limit"
+    const val STUDY_MIX_ORDER = "study.mix_order"
+
+    /**
+     * 学习算法版本：升级到 SM-2 后为 2。
+     * 版本变化时清空学习会话缓存与筛选统计缓存（旧队列不再兼容）。
+     */
+    const val SRS_ALGORITHM_VERSION = "study.srs_algorithm_version"
+
     // 智能筛选器（需求 五.5）：各类字符最多出现次数 + 长度 + 屏蔽开头/结尾 + 熟悉度
     const val FILTER_MAX_SPACES = "filter.max_spaces"
     const val FILTER_MAX_HYPHENS = "filter.max_hyphens"
@@ -66,6 +79,8 @@ object SettingsKeys {
     const val APPEARANCE_DARK_MODE = "appearance.dark_mode"
     /** 学习卡片单词字母间隔（em）。 */
     const val WORD_LETTER_SPACING_EM = "appearance.word_letter_spacing_em"
+    /** 学习卡片单词字号（sp）。 */
+    const val WORD_FONT_SIZE_SP = "appearance.word_font_size_sp"
     /** 学习卡片单词颜色（ARGB）；缺省跟随主题。 */
     const val WORD_COLOR_ARGB = "appearance.word_color_argb"
 

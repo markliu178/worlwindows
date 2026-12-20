@@ -204,6 +204,8 @@ private fun DailySessionEntity.toSnapshot(): SessionSnapshot = SessionSnapshot(
     completionCelebrated = completionCelebrated,
     sourceDictionaryId = sourceDictionaryId,
     settled = settled,
+    cardDone = cardDone,
+    cardTotal = cardTotal,
 )
 
 private fun SessionSnapshot.toEntity(operationsJson: String): DailySessionEntity =
@@ -218,4 +220,6 @@ private fun SessionSnapshot.toEntity(operationsJson: String): DailySessionEntity
         completionCelebrated = completionCelebrated,
         sourceDictionaryId = sourceDictionaryId,
         settled = settled,
+        cardDone = cardDone,
+        cardTotal = cardTotal,
     )

@@ -34,11 +34,21 @@ object ProgressMerger {
         val incomingNewer = incoming.lastActionEpochDay > local.lastActionEpochDay
         val baseDay = maxOf(local.lastActionEpochDay, incoming.lastActionEpochDay)
 
-        // 复习日期：熟悉度因合并增大（或备份记录更新）时按合并后熟悉度重算；
-        // 本机记录已反映合并后熟悉度时保留本机日期（含 00:00 结算提前的情况）。
+        // SM-2 参数：取间隔更大的一份（更成熟的记忆状态），并列时取熟悉度更高的一份。
+        val incomingDominant = incoming.intervalDays > local.intervalDays ||
+            (incoming.intervalDays == local.intervalDays && incoming.familiarity > local.familiarity)
+        val dominantEfactor = if (incomingDominant) incoming.efactor else local.efactor
+        val intervalDays = maxOf(local.intervalDays, incoming.intervalDays)
+        // 旧备份没有间隔：用熟悉度阶梯补一个合理的初始间隔。
+        val effectiveInterval = intervalDays.takeIf { it > 0 }
+            ?: FamiliarityRules.reviewIntervalDays(familiarity)
+
+        // 复习日期：本机记录已是最新状态时保留本机日期（含 00:00 结算提前的情况）；
+        // 否则按“较晚操作日 + 间隔”重算，不直接取较晚日期。
         val nextReviewEpochDay = when {
-            familiarity == local.familiarity && !incomingNewer -> local.nextReviewEpochDay
-            baseDay > 0 -> baseDay + FamiliarityRules.reviewIntervalDays(familiarity)
+            intervalDays == local.intervalDays && familiarity == local.familiarity && !incomingNewer ->
+                local.nextReviewEpochDay
+            baseDay > 0 -> baseDay + effectiveInterval
             else -> maxOf(local.nextReviewEpochDay, incoming.nextReviewEpochDay)
         }
 
@@ -57,6 +67,12 @@ object ProgressMerger {
                 incoming.everMarkedVeryFamiliar,
             updatedAt = maxOf(local.updatedAt, incoming.updatedAt),
             displayWord = local.displayWord.ifBlank { incoming.displayWord },
+            efactor = dominantEfactor,
+            intervalDays = intervalDays,
+            errorCount = maxOf(local.errorCount, incoming.errorCount),
+            reviewCount = maxOf(local.reviewCount, incoming.reviewCount),
+            lastRating = if (incomingNewer) incoming.lastRating else local.lastRating,
+            lastReviewedAt = maxOf(local.lastReviewedAt, incoming.lastReviewedAt),
         )
     }
 
@@ -128,6 +144,12 @@ object ProgressMerger {
         lastActionEpochDay = lastActionEpochDay,
         everMarkedVeryFamiliar = everMarkedVeryFamiliar,
         updatedAt = updatedAt,
+        efactor = efactor,
+        intervalDays = intervalDays,
+        errorCount = errorCount,
+        reviewCount = reviewCount,
+        lastRating = lastRating,
+        lastReviewedAt = lastReviewedAt,
     )
 
     private fun BackupOperation.toEntry(): StudyOperationEntry = StudyOperationEntry(

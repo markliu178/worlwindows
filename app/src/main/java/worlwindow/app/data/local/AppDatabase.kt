@@ -40,6 +40,11 @@ import worlwindow.app.data.local.entity.SettingEntity
  *          软关联（Refer to X）规则重新解析；旧默认字距设置一并重置。
  * 释义与引用再解析：version = 10，表结构不变；分行引用合并、释义清洗、@@@LINK= 跟随
  *          规则更新，旧词条再次标记为未解析。
+ * SM-2 学习算法：version = 11，word_progress 增加 EF / 间隔 / 错误数 / 复习次数 /
+ *          最近评价字段；按需求“全部重置”，迁移时清空单词进度与每日记录
+ *          （词典与设置保留）。
+ * 卡片口径进度：version = 12，daily_sessions 增加 cardDone / cardTotal，
+ *          学习 Tab 与卡片页统一显示“已完成卡片 / 队列卡片总数”。
  */
 @Database(
     entities = [
@@ -49,7 +54,7 @@ import worlwindow.app.data.local.entity.SettingEntity
         DailySessionEntity::class,
         SettingEntity::class,
     ],
-    version = 10,
+    version = 12,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -176,6 +181,34 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * SM-2 学习算法：新增长期记忆参数列。
+         *
+         * 按用户选择“全部重置”：清空单词进度与每日记录，旧熟悉度不再迁移；
+         * 词典、设置、发音库与外观保持不变。学习会话缓存由 AppContainer 在
+         * 算法版本升级时一并清除。
+         */
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE word_progress ADD COLUMN efactor REAL NOT NULL DEFAULT 2.5")
+                db.execSQL("ALTER TABLE word_progress ADD COLUMN intervalDays INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE word_progress ADD COLUMN errorCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE word_progress ADD COLUMN reviewCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE word_progress ADD COLUMN lastRating TEXT")
+                db.execSQL("ALTER TABLE word_progress ADD COLUMN lastReviewedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("DELETE FROM word_progress")
+                db.execSQL("DELETE FROM daily_sessions")
+            }
+        }
+
+        /** 卡片口径进度：每日记录保存当前队列的已完成数 / 总数。 */
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE daily_sessions ADD COLUMN cardDone INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE daily_sessions ADD COLUMN cardTotal INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         private val MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -186,6 +219,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_7_8,
             MIGRATION_8_9,
             MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
         )
 
         @Volatile

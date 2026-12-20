@@ -34,6 +34,7 @@ import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.QuickButton
+import worlwindow.app.data.settings.toSrsConfig
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.engine.QuickLearnController
 import worlwindow.app.engine.SessionSnapshot
@@ -58,6 +59,10 @@ data class CardContent(
     val wordKey: String,
     val displayWord: String,
     val familiarity: Int = 0,
+    /** 当前复习间隔（天），0 表示尚未排期。 */
+    val intervalDays: Int = 0,
+    /** 累计遗忘次数，达到阈值显示“难词”徽标。 */
+    val errorCount: Int = 0,
     val phoneticUk: String? = null,
     val phoneticUs: String? = null,
     val definitions: List<String> = emptyList(),
@@ -86,9 +91,9 @@ data class CardUiState(
     val dictionaryId: String = "",
     val dictionaryName: String = "",
     val mode: StudyMode = StudyMode.GOAL,
-    /** 顶部 a：当日目标队列中已完成的不同单词数。 */
+    /** 顶部进度 a：当前队列中已完成的卡片数（currentIndex）。 */
     val a: Int = 0,
-    /** 顶部 b = 每日新学目标 + 当天到期复习总数。 */
+    /** 顶部进度 b：今日卡片总数（含动态插入的重现卡）。 */
     val b: Int = 0,
     val canUndo: Boolean = false,
     val exhausted: Boolean = false,
@@ -99,6 +104,8 @@ data class CardUiState(
     val landscapeButtonOrder: List<QuickButton> = AppSettings.DEFAULT_LANDSCAPE_BUTTON_ORDER,
     /** 学习卡片单词字母间隔（em，可在设置中调整）。 */
     val wordLetterSpacingEm: Float = AppSettings.DEFAULT_WORD_LETTER_SPACING_EM,
+    /** 学习卡片单词字号（sp，可在设置中调整）。 */
+    val wordFontSizeSp: Float = AppSettings.DEFAULT_WORD_FONT_SIZE_SP,
     /** 学习卡片单词颜色（ARGB）；null 跟随主题。 */
     val wordColorArgb: Int? = null,
     /** 滑动手势角度（需求 五.11，决定四个方向区间）。 */
@@ -678,6 +685,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun setup() {
         settings = settingsRepository.load()
+        // SM-2 参数：进入会话时应用一次，设置变化时在下面的观察者中实时同步。
+        controller.configureSrs(settings.toSrsConfig())
         today = TimeUtils.todayEpochDay()
         sessionManager.settleIfNeeded(today)
 
@@ -708,6 +717,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 buttonOrder = settings.portraitButtonOrder,
                 landscapeButtonOrder = settings.landscapeButtonOrder,
                 wordLetterSpacingEm = settings.wordLetterSpacingEm,
+                wordFontSizeSp = settings.wordFontSizeSp,
                 wordColorArgb = settings.wordColorArgb,
             )
             return
@@ -748,9 +758,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepository.observe().collect { latest ->
                 settings = latest
+                controller.configureSrs(latest.toSrsConfig())
                 _state.value = _state.value.copy(
                     shakeSensitivity = latest.shakeSensitivity,
                     gestureAngleDegrees = latest.gestureAngleDegrees,
+                    wordFontSizeSp = latest.wordFontSizeSp,
                 )
             }
         }
@@ -769,6 +781,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             buttonOrder = settings.portraitButtonOrder,
             landscapeButtonOrder = settings.landscapeButtonOrder,
             wordLetterSpacingEm = settings.wordLetterSpacingEm,
+            wordFontSizeSp = settings.wordFontSizeSp,
             wordColorArgb = settings.wordColorArgb,
             gestureAngleDegrees = settings.gestureAngleDegrees,
             shakeSensitivity = settings.shakeSensitivity,
@@ -878,8 +891,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         vibrate()
         if (fromSwipe) playSwipeSoundNonBlocking()
         launchAction {
-            AppLog.d(TAG, "操作 $action 当前=${controller.state.currentCard?.wordKey}")
+            val operated = controller.state.currentCard?.wordKey
+            AppLog.d(TAG, "操作 $action 当前=$operated")
             controller.perform(action, System.currentTimeMillis(), earlyMirror())
+            // 立刻同步缓存卡的记忆数据：重现卡不再显示操作前的熟悉度/间隔。
+            operated?.let { refreshCachedMemory(it) }
             logSessionPosition(action.name)
             afterOperation(0L)
         }
@@ -891,10 +907,29 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         playSwipeSoundNonBlocking()
         launchAction {
             AppLog.d(TAG, "撤回 当前=${controller.state.currentCard?.wordKey}")
-            controller.undoLast(earlyMirror())
+            // 先回滚数据库，再刷新缓存并镜像：撤回是低频操作，
+            // 避免“先显示旧缓存、再纠正”导致徽标/熟悉度闪回或停留在旧值。
+            controller.undoLast()
+            controller.state.currentCard?.wordKey?.let { refreshCachedMemory(it) }
             logSessionPosition("UNDO")
             afterOperation(0L)
         }
+    }
+
+    /**
+     * 把某个单词最新的记忆数据回写到卡片内容缓存（不存在则跳过）。
+     *
+     * 撤回可能把单词恢复成“从未学过”（进度行被删除），此时必须把缓存
+     * 重置为初始值，否则卡片会继续显示操作后的熟悉度/间隔/难词徽标。
+     */
+    private suspend fun refreshCachedMemory(wordKey: String) {
+        val cached = contentCache[wordKey] ?: return
+        val progress = progressRepository.findProgress(wordKey)
+        contentCache[wordKey] = cached.copy(
+            familiarity = progress?.familiarity ?: 0,
+            intervalDays = progress?.intervalDays ?: 0,
+            errorCount = progress?.errorCount ?: 0,
+        )
     }
 
     /** 记录操作后的会话位置，便于从日志还原“卡在哪一步”。 */
@@ -1166,7 +1201,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 val entry = dictionaryRepository
                     .findExactEntriesWithContent(dictionaryId, card.wordKey, 1)
                     .firstOrNull()
-                val familiarity = progressRepository.findProgress(card.wordKey)?.familiarity ?: 0
+                val progress = progressRepository.findProgress(card.wordKey)
                 // 卡片只列出中文意思；旧版本导入的数据在此同样过滤纯英文释义行。
                 val definitions = DefinitionFilter.chineseOnly(
                     entry?.let { parseJsonArray(it.definitionsJson) }.orEmpty(),
@@ -1175,7 +1210,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 CardContent(
                     wordKey = card.wordKey,
                     displayWord = entry?.word ?: card.displayWord,
-                    familiarity = familiarity,
+                    familiarity = progress?.familiarity ?: 0,
+                    intervalDays = progress?.intervalDays ?: 0,
+                    errorCount = progress?.errorCount ?: 0,
                     phoneticUk = entry?.phoneticUk,
                     phoneticUs = entry?.phoneticUs,
                     definitions = definitions.take(AppConstants.MAX_DEFINITION_LINES_ON_CARD),
@@ -1403,11 +1440,13 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 只刷新 a/b、可撤回与完成状态，不触发自动发音。 */
+    /** 只刷新顶部进度、可撤回与完成状态，不触发自动发音。 */
     private fun mirrorSessionNumbers(sessionState: StudySessionState = controller.state) {
         _state.value = _state.value.copy(
-            a = sessionState.completedCount,
-            b = sessionState.plannedTotal,
+            // 顶部搜索框即进度条：已完成卡片数 / 今日卡片总数。
+            // b 随重现卡增减动态变化，每滑一张卡 a 都会前进。
+            a = sessionState.currentIndex,
+            b = sessionState.cards.size,
             canUndo = sessionState.canUndo,
             exhausted = sessionState.exhausted,
         )

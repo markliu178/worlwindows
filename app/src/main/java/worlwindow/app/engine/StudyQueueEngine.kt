@@ -8,6 +8,18 @@ enum class StudyOrder {
     DICTIONARY_ORDER,
 }
 
+/** 新词与到期复习的混合方式（参考欧路“复习顺序”设置）。 */
+enum class StudyMixOrder {
+    /** 先复习、后新词（默认，保持原行为）。 */
+    REVIEW_FIRST,
+
+    /** 按比例交错，记忆效果更均衡。 */
+    MIXED,
+
+    /** 先新词、后复习。 */
+    NEW_FIRST,
+}
+
 /**
  * 智能筛选器（需求 五.5）。
  *
@@ -46,11 +58,15 @@ data class DictionaryStudyStats(
     val remainingWords: Int,
     /** x：词典内全局进度曾被标记“很熟悉”的不同单词数，只增不减。 */
     val everVeryFamiliarCount: Int,
+    /** 有学习进度的不同单词数（任意进度行）。 */
+    val learnedWords: Int = 0,
+    /** 已掌握的不同单词数：熟悉度超过阈值或曾被标记“很熟悉”。 */
+    val masteredWords: Int = 0,
 )
 
 /** 当日目标计划（需求 六.1–6.3）。 */
 data class DayStudyPlan(
-    /** 目标队列：复习在前（未完成卡优先）、新学在后。 */
+    /** 目标队列：复习与新词的顺序由混合方式决定（默认复习在前）。 */
     val goalWords: List<String>,
     val reviewWords: List<String>,
     val newWords: List<String>,
@@ -69,10 +85,13 @@ class StudyQueueEngine {
      * 生成当日目标计划。
      *
      * - 复习队列：当天到期复习词全部进入（不做筛选），仅限当前词典；
-     *   按到期日期升序排列，越早到期（昨日未完成卡）越优先（需求 六.7）。
+     *   按到期日期升序（越早到期越优先），同一天到期时熟悉度低的优先、
+     *   错误次数多的优先，最后随机平局（先洗牌再稳定排序）；
+     *   [reviewLimit] > 0 时只取前 N 个，其余顺延到次日。
      * - 新学队列：当前词典中全局从未有学习记录（无进度行）且通过智能筛选的词；
      *   不足目标则学习剩余，不跨词典补足（需求 五.2、六.1–6.2）。
-     * - 学习顺序（随机/词典原顺序）作用于新学词（需求 五.4）。
+     * - 学习顺序（随机/词典原顺序）作用于新学词（需求 五.4）；
+     *   [mixOrder] 决定新词与复习的混合方式。
      */
     fun buildDayPlan(
         dictionaryWordKeys: List<String>,
@@ -82,10 +101,19 @@ class StudyQueueEngine {
         filter: SmartFilter,
         order: StudyOrder,
         random: Random,
+        reviewLimit: Int = 0,
+        mixOrder: StudyMixOrder = StudyMixOrder.REVIEW_FIRST,
     ): DayStudyPlan {
-        val review = dictionaryWordKeys
+        val allReview = dictionaryWordKeys
             .filter { it in dueWordKeys }
-            .sortedWith(compareBy({ progress[it]?.nextReviewEpochDay ?: 0L }, { it }))
+            // 先洗牌：稳定排序后，排序键相同的词顺序随机，不会每天一模一样。
+            .shuffled(random)
+            .sortedWith(
+                compareBy<String> { progress[it]?.nextReviewEpochDay ?: 0L }
+                    .thenBy { progress[it]?.familiarity ?: 0 }
+                    .thenByDescending { progress[it]?.errorCount ?: 0 },
+            )
+        val review = if (reviewLimit > 0) allReview.take(reviewLimit) else allReview
         val newCandidates = dictionaryWordKeys.filter {
             !progress.containsKey(it) && SmartFilterEvaluator.matches(it, null, filter)
         }
@@ -94,11 +122,36 @@ class StudyQueueEngine {
             StudyOrder.RANDOM -> newCandidates.shuffled(random).take(newTarget)
         }
         return DayStudyPlan(
-            goalWords = review + newWords,
+            goalWords = when (mixOrder) {
+                StudyMixOrder.REVIEW_FIRST -> review + newWords
+                StudyMixOrder.NEW_FIRST -> newWords + review
+                StudyMixOrder.MIXED -> interleave(review, newWords)
+            },
             reviewWords = review,
             newWords = newWords,
             plannedTotal = newTarget + review.size,
         )
+    }
+
+    /**
+     * 按比例交错：每 `ceil(复习数 / 新词数)` 张复习卡后插入 1 张新词卡。
+     * 某一边耗尽后剩下的顺序追加，总数不变。
+     */
+    private fun interleave(review: List<String>, newWords: List<String>): List<String> {
+        if (review.isEmpty() || newWords.isEmpty()) return review + newWords
+        val perNew = ((review.size + newWords.size - 1) / newWords.size).coerceAtLeast(1)
+        val result = ArrayList<String>(review.size + newWords.size)
+        var r = 0
+        var n = 0
+        while (r < review.size || n < newWords.size) {
+            var taken = 0
+            while (taken < perNew && r < review.size) {
+                result += review[r++]
+                taken += 1
+            }
+            if (n < newWords.size) result += newWords[n++]
+        }
+        return result
     }
 
     /**
@@ -130,7 +183,9 @@ class StudyQueueEngine {
      * 词典学习统计（需求 三.5、五.5、十六.6、十六.10）。
      *
      * - y：应用筛选后的单词总数，熟悉度随学习动态变化；
-     * - x：曾标记“很熟悉”的不同单词数，后续复习不减少。
+     * - x：曾标记“很熟悉”的不同单词数，后续复习不减少；
+     * - 已学：有任意进度行的不同单词数；
+     * - 已掌握：熟悉度超过 [FamiliarityRules.MASTERED_THRESHOLD] 或曾标记“很熟悉”。
      */
     fun evaluateStats(
         dictionaryWordKeys: List<String>,
@@ -139,8 +194,18 @@ class StudyQueueEngine {
     ): DictionaryStudyStats {
         var remaining = 0
         var veryFamiliar = 0
+        var learned = 0
+        var mastered = 0
         for (word in dictionaryWordKeys) {
             val snapshot = progress[word]
+            if (snapshot != null) {
+                learned++
+                if (snapshot.familiarity > FamiliarityRules.MASTERED_THRESHOLD ||
+                    snapshot.everMarkedVeryFamiliar
+                ) {
+                    mastered++
+                }
+            }
             if (snapshot?.everMarkedVeryFamiliar == true) veryFamiliar++
             if (SmartFilterEvaluator.matches(word, snapshot?.familiarity, filter)) remaining++
         }
@@ -148,6 +213,8 @@ class StudyQueueEngine {
             totalWords = dictionaryWordKeys.size,
             remainingWords = remaining,
             everVeryFamiliarCount = veryFamiliar,
+            learnedWords = learned,
+            masteredWords = mastered,
         )
     }
 }

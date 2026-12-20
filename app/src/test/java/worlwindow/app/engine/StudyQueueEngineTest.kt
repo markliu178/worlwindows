@@ -108,6 +108,68 @@ class StudyQueueEngineTest {
     }
 
     @Test
+    fun `复习日期升序后同到期日按熟悉度与错误数排序`() {
+        val dict = words("a", "b", "c")
+        val progress = progressOf(
+            "a" to WordProgressSnapshot("a", nextReviewEpochDay = 100, familiarity = 8),
+            "b" to WordProgressSnapshot("b", nextReviewEpochDay = 100, familiarity = 2),
+            "c" to WordProgressSnapshot("c", nextReviewEpochDay = 100, familiarity = 2, errorCount = 5),
+        )
+        val plan = engine.buildDayPlan(dict, progress, setOf("a", "b", "c"), 0, filter, StudyOrder.RANDOM, Random(1))
+        // 熟悉度低优先；熟悉度相同则错误数多优先。
+        assertEquals(listOf("c", "b", "a"), plan.reviewWords)
+    }
+
+    @Test
+    fun `每日复习上限只截取前 N 个到期词`() {
+        val dict = words("a", "b", "c", "d")
+        val progress = progressOf(
+            "a" to WordProgressSnapshot("a", nextReviewEpochDay = 97),
+            "b" to WordProgressSnapshot("b", nextReviewEpochDay = 98),
+            "c" to WordProgressSnapshot("c", nextReviewEpochDay = 99),
+            "d" to WordProgressSnapshot("d", nextReviewEpochDay = 100),
+        )
+        val plan = engine.buildDayPlan(
+            dict, progress, setOf("a", "b", "c", "d"), 0, filter,
+            StudyOrder.RANDOM, Random(1), reviewLimit = 2,
+        )
+        assertEquals(listOf("a", "b"), plan.reviewWords)
+        assertEquals(2, plan.plannedTotal)
+    }
+
+    @Test
+    fun `交错模式按比例混合新词与复习`() {
+        val dict = words("a", "b", "c", "d", "r1", "r2", "r3", "r4")
+        val progress = progressOf(
+            "r1" to WordProgressSnapshot("r1", nextReviewEpochDay = 100),
+            "r2" to WordProgressSnapshot("r2", nextReviewEpochDay = 100),
+            "r3" to WordProgressSnapshot("r3", nextReviewEpochDay = 100),
+            "r4" to WordProgressSnapshot("r4", nextReviewEpochDay = 100),
+        )
+        val plan = engine.buildDayPlan(
+            dict, progress, setOf("r1", "r2", "r3", "r4"), 2, filter,
+            StudyOrder.DICTIONARY_ORDER, Random(1),
+            mixOrder = StudyMixOrder.MIXED,
+        )
+        assertEquals(6, plan.goalWords.size)
+        assertEquals(plan.reviewWords.toSet() + plan.newWords.toSet(), plan.goalWords.toSet())
+        // 交错：不是“全部复习 + 全部新词”。
+        assertTrue(plan.goalWords != plan.reviewWords + plan.newWords)
+    }
+
+    @Test
+    fun `先新词模式把新词放在前面`() {
+        val dict = words("a", "b")
+        val progress = progressOf("a" to WordProgressSnapshot("a", nextReviewEpochDay = 100))
+        val plan = engine.buildDayPlan(
+            dict, progress, setOf("a"), 1, filter,
+            StudyOrder.DICTIONARY_ORDER, Random(1),
+            mixOrder = StudyMixOrder.NEW_FIRST,
+        )
+        assertEquals(listOf("b", "a"), plan.goalWords)
+    }
+
+    @Test
     fun `词典统计计算 x 与 y`() {
         val dict = words("apple", "banana", "cherry", "date")
         val progress = progressOf(
@@ -120,6 +182,9 @@ class StudyQueueEngineTest {
         // y：apple(20 熟悉度超区间) 剔除、banana(5) 保留、cherry(20) 剔除、date(未学按 0) 保留
         assertEquals(2, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
+        // 新口径：apple/banana/cherry 学过；apple/cherry 已掌握（熟悉度 >13）。
+        assertEquals(3, stats.learnedWords)
+        assertEquals(2, stats.masteredWords)
     }
 
     @Test

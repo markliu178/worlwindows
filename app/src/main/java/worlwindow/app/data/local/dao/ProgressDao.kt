@@ -30,6 +30,17 @@ interface ProgressDao {
     @Query("SELECT * FROM word_progress")
     suspend fun getAll(): List<GlobalWordProgressEntity>
 
+    /**
+     * 学习进度版本：行数、熟悉度合计、很熟悉标记合计与最近更新时间。
+     * 任何进度写入/删除都会得到新值，用于缓存失效（比逐行比较便宜）。
+     */
+    @Query(
+        "SELECT COUNT(*) || ':' || IFNULL(SUM(familiarity), 0) || ':' || " +
+            "IFNULL(SUM(everMarkedVeryFamiliar), 0) || ':' || IFNULL(MAX(updatedAt), 0) " +
+            "FROM word_progress",
+    )
+    suspend fun revision(): String
+
     /** 第 6 层：批量读取（目标完成判定与 a 统计）。 */
     @Query("SELECT * FROM word_progress WHERE wordKey IN (:wordKeys)")
     suspend fun findByKeys(wordKeys: List<String>): List<GlobalWordProgressEntity>

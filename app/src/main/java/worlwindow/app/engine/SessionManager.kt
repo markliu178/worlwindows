@@ -8,6 +8,7 @@ import kotlin.random.Random
  * 职责：当日目标会话生成与恢复、00:00 结算、未完成卡次日转复习、
  * 补充学习批次、词典 x/y 与筛选统计。
  * 数据访问经 [StudyDataProvider] / [DailySessionStore] 注入（跨层契约 5.4）。
+ * 当日计划的复习上限与混合方式由 UI 从设置传入 [ensureTodayPlan]。
  */
 class SessionManager(
     private val data: StudyDataProvider,
@@ -57,6 +58,8 @@ class SessionManager(
         order: StudyOrder,
         random: Random,
         forceRegenerate: Boolean = false,
+        reviewLimit: Int = 0,
+        mixOrder: StudyMixOrder = StudyMixOrder.REVIEW_FIRST,
     ): SessionSnapshot {
         val existing = sessions.findSession(todayEpochDay)
         if (existing != null && existing.sourceDictionaryId == dictionaryId && !forceRegenerate) {
@@ -65,7 +68,17 @@ class SessionManager(
         val words = data.dictionaryWordKeys(dictionaryId)
         val progress = data.allProgress().associateBy { it.wordKey }
         val due = data.dueWordKeys(todayEpochDay).toHashSet()
-        val plan = queueEngine.buildDayPlan(words, progress, due, newTarget, filter, order, random)
+        val plan = queueEngine.buildDayPlan(
+            dictionaryWordKeys = words,
+            progress = progress,
+            dueWordKeys = due,
+            newTarget = newTarget,
+            filter = filter,
+            order = order,
+            random = random,
+            reviewLimit = reviewLimit,
+            mixOrder = mixOrder,
+        )
         val snapshot = SessionSnapshot(
             dateEpochDay = todayEpochDay,
             newTarget = newTarget,
@@ -145,6 +158,9 @@ class SessionManager(
         val progress = data.allProgress().associateBy { it.wordKey }
         return queueEngine.evaluateStats(words, progress, filter)
     }
+
+    /** 学习进度版本：筛选统计缓存据此失效（学习后数字立即更新）。 */
+    suspend fun progressRevision(): String = data.progressRevision()
 
     /** 每本词典的“剩余 X / 共 Y”统计（需求 五.5、十六.10）。 */
     suspend fun filterStatsForAll(

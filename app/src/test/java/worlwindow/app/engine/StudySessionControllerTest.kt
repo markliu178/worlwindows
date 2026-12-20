@@ -113,6 +113,9 @@ class StudySessionControllerTest {
         assertFalse(state.goalCompleted)
         assertEquals(1, f.operations.entries.size)
         assertFalse(f.operations.entries[0].reappearance)
+        // 卡片口径进度同步到每日会话：已完成 1 张，队列共 3 张。
+        assertEquals(1, f.sessions.sessions[TODAY]!!.cardDone)
+        assertEquals(3, f.sessions.sessions[TODAY]!!.cardTotal)
     }
 
     @Test
@@ -258,6 +261,33 @@ class StudySessionControllerTest {
         assertEquals("Apple", f.progress.data["apple"]!!.displayWord)
     }
 
+    @Test
+    fun `操作后持久化 SM-2 长期记忆参数`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.perform(StudyAction.UNKNOWN, 1000)
+        val saved = f.progress.data["apple"]!!
+        assertEquals(1.96, saved.efactor, 1e-9)
+        assertEquals(1, saved.intervalDays)
+        assertEquals(1, saved.errorCount)
+        assertEquals(1, saved.reviewCount)
+        assertEquals("UNKNOWN", saved.lastRating)
+        assertEquals(1000L, saved.lastReviewedAt)
+    }
+
+    @Test
+    fun `重现卡操作不重复增长长期间隔`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        f.controller.perform(StudyAction.KNOWN, 1000)
+        val afterFirst = f.progress.data["apple"]!!
+        f.controller.perform(StudyAction.KNOWN, 2000)
+        val afterSecond = f.progress.data["apple"]!!
+        // 同一天的重现卡认识：间隔与 EF 不变。
+        assertEquals(afterFirst.intervalDays, afterSecond.intervalDays)
+        assertEquals(afterFirst.efactor, afterSecond.efactor, 1e-9)
+    }
+
     // ------------------------------------------------------------ 撤回
 
     @Test
@@ -273,6 +303,9 @@ class StudySessionControllerTest {
         assertEquals("apple", state.currentCard!!.wordKey)
         assertFalse(state.canUndo)
         assertTrue(f.operations.entries[0].undone)
+        // 撤回后卡片进度同步回滚。
+        assertEquals(0, f.sessions.sessions[TODAY]!!.cardDone)
+        assertEquals(1, f.sessions.sessions[TODAY]!!.cardTotal)
         // 撤回后重新学习
         f.controller.perform(StudyAction.KNOWN, 2000)
         assertEquals(1, f.progress.data["apple"]!!.familiarity)

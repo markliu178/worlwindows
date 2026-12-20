@@ -69,6 +69,7 @@ import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.data.settings.SmartFilterSettings
+import worlwindow.app.data.settings.StudyMixOrder
 import worlwindow.app.data.settings.StudyOrder
 import worlwindow.app.ui.components.AppearanceSettingsPanel
 import worlwindow.app.ui.components.AppIcons
@@ -210,6 +211,48 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     display = { order -> if (order == StudyOrder.RANDOM) "随机" else "词典原顺序" },
                     onSelect = viewModel::setStudyOrder,
                 )
+                SegmentedRow(
+                    label = "新词与复习",
+                    options = listOf(
+                        "先复习" to StudyMixOrder.REVIEW_FIRST,
+                        "交错" to StudyMixOrder.MIXED,
+                        "先新词" to StudyMixOrder.NEW_FIRST,
+                    ),
+                    current = settings.studyMixOrder,
+                    display = { order ->
+                        when (order) {
+                            StudyMixOrder.REVIEW_FIRST -> "先复习"
+                            StudyMixOrder.MIXED -> "交错"
+                            StudyMixOrder.NEW_FIRST -> "先新词"
+                        }
+                    },
+                    onSelect = viewModel::setStudyMixOrder,
+                )
+                SliderRow(
+                    label = "每日复习上限",
+                    initial = settings.reviewLimit.toFloat(),
+                    valueRange = 0f..AppSettings.MAX_REVIEW_LIMIT.toFloat(),
+                    display = { if (it.toInt() <= 0) "不限" else "${it.toInt()} 个" },
+                    onCommit = { viewModel.setReviewLimit(it.toInt()) },
+                )
+                SliderRow(
+                    label = "最长复习间隔",
+                    initial = settings.maxIntervalDays.toFloat(),
+                    valueRange = AppSettings.MIN_MAX_INTERVAL_DAYS.toFloat()..
+                        AppSettings.MAX_MAX_INTERVAL_DAYS.toFloat(),
+                    display = { "${it.toInt()} 天" },
+                    onCommit = { viewModel.setMaxIntervalDays(it.toInt()) },
+                )
+                SwitchRow(
+                    label = "间隔随机抖动",
+                    checked = settings.intervalFuzzEnabled,
+                    onChange = viewModel::setIntervalFuzzEnabled,
+                )
+                SwitchRow(
+                    label = "熟悉度保底间隔",
+                    checked = settings.familiarityFloorEnabled,
+                    onChange = viewModel::setFamiliarityFloorEnabled,
+                )
                 // 筛选器收成一行入口，点开后在弹窗里逐项调整。
                 TextButton(
                     onClick = { showFilterDialog = true },
@@ -323,11 +366,6 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     onClick = soundPicker,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("导入自定义音效（单个 mp3/ogg/wav）") }
-                Text(
-                    text = "无音频时静音，不提示；普通模式不使用系统 TTS。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 SwitchRow(
                     label = "振动反馈",
                     checked = settings.vibrationEnabled,
@@ -342,8 +380,8 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     onChange = viewModel::setExtraStudyCount,
                 )
                 // 背屏学习模式并入“学习”组（原独立分组）。
-                IconRow(icon = AppIcons.Tts, label = "背屏中文朗读：手机自带 TTS 读第一个中文翻译")
-                IconRow(icon = AppIcons.AutoPronounce, label = "背屏英文朗读：MDD 音频，优先级同普通模式")
+                IconRow(icon = AppIcons.Tts, label = "背屏中文朗读：TTS-第一释义")
+                IconRow(icon = AppIcons.AutoPronounce, label = "背屏英文朗读：MDD音频")
                 val englishFirstLabel = stringResource(R.string.backscreen_english_first)
                 val chineseFirstLabel = stringResource(R.string.backscreen_chinese_first)
                 SegmentedRow(
@@ -430,6 +468,14 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                         AppSettings.MAX_WORD_LETTER_SPACING_EM,
                     display = { String.format(US, "%.2f em", it) },
                     onCommit = { viewModel.setWordLetterSpacingEm(it) },
+                )
+                SliderRow(
+                    label = "单词字号",
+                    initial = settings.wordFontSizeSp,
+                    valueRange = AppSettings.MIN_WORD_FONT_SIZE_SP..
+                        AppSettings.MAX_WORD_FONT_SIZE_SP,
+                    display = { String.format(US, "%.0f sp", it) },
+                    onCommit = { viewModel.setWordFontSizeSp(it) },
                 )
                 WordColorRow(
                     argb = settings.wordColorArgb,
@@ -568,13 +614,17 @@ private fun StudyBookCard(
         // 书籍卡样式（参考图二）：橙色书封 + 磨砂信息区 + 进度条 + 学习统计。
         DictionaryBookHeader(
             title = dictionary.name,
-            // 下条：词典总进度（已掌握 / 筛选后总词数）；上条：今日进度 a/b。
-            progress = if (state.y > 0) state.x.toFloat() / state.y else 0f,
+            // 下条：词典总进度（已掌握 / 总词数）；上条：今日进度 a/b。
+            progress = if (state.totalWords > 0) {
+                state.masteredWords.toFloat() / state.totalWords
+            } else {
+                0f
+            },
             todayProgress = if (state.b > 0) state.a.toFloat() / state.b else 0f,
             stats = listOf(
-                BookStat("学习中", "${state.a}"),
-                BookStat("已掌握", "${state.x}"),
-                BookStat("未学", "${(state.y - state.a).coerceAtLeast(0)}"),
+                BookStat("学习中", "${(state.learnedWords - state.masteredWords).coerceAtLeast(0)}"),
+                BookStat("已掌握", "${state.masteredWords}"),
+                BookStat("未学", "${(state.totalWords - state.learnedWords).coerceAtLeast(0)}"),
             ),
             onChange = onChangeDictionary,
             mdxUri = dictionary.mdxUri,

@@ -12,6 +12,7 @@ import worlwindow.app.data.settings.QuickButton
 import worlwindow.app.data.settings.SettingsKeys
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.data.settings.SmartFilterSettings
+import worlwindow.app.data.settings.StudyMixOrder
 import worlwindow.app.data.settings.StudyOrder
 import worlwindow.app.util.AppConstants
 
@@ -46,6 +47,37 @@ class SettingsRepository(
     )
 
     suspend fun setStudyOrder(order: StudyOrder) = put(SettingsKeys.STUDY_ORDER, order.name)
+
+    // ------------------------------------------------------- SM-2 复习算法
+
+    suspend fun setMaxIntervalDays(days: Int) = put(
+        SettingsKeys.MAX_INTERVAL_DAYS,
+        days.coerceIn(
+            AppSettings.MIN_MAX_INTERVAL_DAYS,
+            AppSettings.MAX_MAX_INTERVAL_DAYS,
+        ).toString(),
+    )
+
+    suspend fun setIntervalFuzzEnabled(enabled: Boolean) =
+        put(SettingsKeys.INTERVAL_FUZZ_ENABLED, enabled.toString())
+
+    suspend fun setFamiliarityFloorEnabled(enabled: Boolean) =
+        put(SettingsKeys.FAMILIARITY_FLOOR_ENABLED, enabled.toString())
+
+    suspend fun setReviewLimit(limit: Int) = put(
+        SettingsKeys.REVIEW_LIMIT,
+        limit.coerceIn(0, AppSettings.MAX_REVIEW_LIMIT).toString(),
+    )
+
+    suspend fun setStudyMixOrder(order: StudyMixOrder) =
+        put(SettingsKeys.STUDY_MIX_ORDER, order.name)
+
+    /** 学习算法版本（升级时用于清空不兼容的会话缓存）。 */
+    suspend fun srsAlgorithmVersion(): Int =
+        settingDao.get(SettingsKeys.SRS_ALGORITHM_VERSION)?.toIntOrNull() ?: 1
+
+    suspend fun setSrsAlgorithmVersion(version: Int) =
+        put(SettingsKeys.SRS_ALGORITHM_VERSION, version.toString())
 
     /** 智能筛选器整体保存；各项范围会被校正，长度与熟悉度区间保证下限 ≤ 上限。 */
     suspend fun setSmartFilter(filter: SmartFilterSettings) {
@@ -180,6 +212,15 @@ class SettingsRepository(
         ).toString(),
     )
 
+    /** 学习卡片单词字号（sp）。 */
+    suspend fun setWordFontSizeSp(sp: Float) = put(
+        SettingsKeys.WORD_FONT_SIZE_SP,
+        sp.coerceIn(
+            AppSettings.MIN_WORD_FONT_SIZE_SP,
+            AppSettings.MAX_WORD_FONT_SIZE_SP,
+        ).toString(),
+    )
+
     /** 学习卡片单词颜色（ARGB）；传 null 跟随主题。 */
     suspend fun setWordColorArgb(argb: Int?) =
         putOrDelete(SettingsKeys.WORD_COLOR_ARGB, argb?.toString())
@@ -300,6 +341,28 @@ class SettingsRepository(
                 ?.let { StudyOrder.fromStorage(it) }
                 ?: defaults.studyOrder,
             smartFilter = normalizeFilter(smartFilter),
+            maxIntervalDays = values.int(
+                SettingsKeys.MAX_INTERVAL_DAYS,
+                defaults.maxIntervalDays,
+            ).coerceIn(
+                AppSettings.MIN_MAX_INTERVAL_DAYS,
+                AppSettings.MAX_MAX_INTERVAL_DAYS,
+            ),
+            intervalFuzzEnabled = values.boolean(
+                SettingsKeys.INTERVAL_FUZZ_ENABLED,
+                defaults.intervalFuzzEnabled,
+            ),
+            familiarityFloorEnabled = values.boolean(
+                SettingsKeys.FAMILIARITY_FLOOR_ENABLED,
+                defaults.familiarityFloorEnabled,
+            ),
+            reviewLimit = values.int(
+                SettingsKeys.REVIEW_LIMIT,
+                defaults.reviewLimit,
+            ).coerceIn(0, AppSettings.MAX_REVIEW_LIMIT),
+            studyMixOrder = values[SettingsKeys.STUDY_MIX_ORDER]
+                ?.let { StudyMixOrder.fromStorage(it) }
+                ?: defaults.studyMixOrder,
             quickLearnIntervalMs = values.int(
                 SettingsKeys.QUICK_LEARN_INTERVAL_MS,
                 defaults.quickLearnIntervalMs,
@@ -403,6 +466,13 @@ class SettingsRepository(
             ).coerceIn(
                 AppSettings.MIN_WORD_LETTER_SPACING_EM,
                 AppSettings.MAX_WORD_LETTER_SPACING_EM,
+            ),
+            wordFontSizeSp = values.float(
+                SettingsKeys.WORD_FONT_SIZE_SP,
+                defaults.wordFontSizeSp,
+            ).coerceIn(
+                AppSettings.MIN_WORD_FONT_SIZE_SP,
+                AppSettings.MAX_WORD_FONT_SIZE_SP,
             ),
             wordColorArgb = values[SettingsKeys.WORD_COLOR_ARGB]?.toIntOrNull(),
         )
