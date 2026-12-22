@@ -49,7 +49,7 @@
 
 本应用的开发与学习复习逻辑参考了以下项目与产品（按先后顺序）：
 
-1. 词悦
+1. [词悦]项目地址：https://github.com/mumu-lhl/Ciyue
 2. [English_srs](https://github.com/xy1105/English_srs)（SM-2 间隔重复实现）
 3. [MDict](https://www.mdict.cn/)（MDX/MDD 词典格式）
 4. [OpenCode](https://opencode.ai/)（AI 协作开发工具）
