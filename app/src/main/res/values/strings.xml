@@ -39,7 +39,6 @@
     <string name="backscreen_notification_title">背屏学习运行中</string>
     <string name="backscreen_notification_text">锁屏黑屏继续学习，解锁后自动退出</string>
     <string name="backscreen_notification_stop">停止</string>
-    <string name="backscreen_settings_hint">不设总开关：学习卡片时锁屏自动进入，解锁后立即退出。快速学习关闭时完全静默，音量下键不生效。</string>
     <string name="backscreen_speech_order">中英文发音顺序</string>
     <string name="backscreen_english_first">英文先</string>
     <string name="backscreen_chinese_first">中文先</string>
@@ -52,11 +51,11 @@
     <string name="card_reappearance">重现</string>
     <string name="card_definition_label">解释</string>
     <string name="card_search_description">搜索</string>
-    <string name="card_empty_queue">暂无可学习的单词，请先在“学习”页选择词典</string>
-    <string name="card_queue_done">今日队列已完成，返回“学习”页查看进度</string>
-    <string name="card_goal_done_title">每日目标</string>
     <!-- 固定文案：今日学习已完成，离出国更进一步啦！ -->
     <string name="card_goal_done_message">今日学习已完成，离出国更进一步啦！</string>
+    <!-- 学完队列的完成提示（按学习模式区分） -->
+    <string name="card_completion_review">今日复习已完成，真厉害！</string>
+    <string name="card_completion_extra">又学了 %1$d 个单词，真努力！</string>
 
     <!-- 底部快捷按钮名称（长按显示，需求 七.8） -->
     <string name="quick_button_exchange">交换</string>

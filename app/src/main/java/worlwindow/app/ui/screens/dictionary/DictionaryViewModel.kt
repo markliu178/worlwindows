@@ -10,25 +10,33 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import worlwindow.app.R
 import worlwindow.app.WorlWindowApplication
+import worlwindow.app.audio.GlobalAudioDictionaryInfo
 import worlwindow.app.backup.BackupFiles
 import worlwindow.app.backup.MergeResult
 import worlwindow.app.data.local.entity.EntryEntity
+import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
+import worlwindow.app.data.settings.Accent
 import worlwindow.app.parser.ImportResult
 import worlwindow.app.parser.mdd.MddPairing
 import worlwindow.app.util.AppLog
 import worlwindow.app.util.TimeUtils
+import java.util.Locale
 
 class DictionaryViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as WorlWindowApplication).container
     private val repository = container.dictionaryRepository
+    private val audioRepository = container.audioRepository
 
     val dictionaries = repository.observeDictionaries()
+        // 改名/增删词典：立即重算已打开弹窗的显示名（不重新扫描）。
+        .onEach { list -> refreshAudioDialogNames(list) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _importing = MutableStateFlow(false)
@@ -50,13 +58,23 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     private val _folderUri = MutableStateFlow<String?>(null)
     val folderUri: StateFlow<String?> = _folderUri.asStateFlow()
 
-    /** 全局英式发音库文件夹 URI（需求 十.5；可选，内部自动读取全部 MDD）。 */
-    private val _globalBritishUri = MutableStateFlow<String?>(null)
-    val globalBritishUri: StateFlow<String?> = _globalBritishUri.asStateFlow()
+    /** 英式发音库的两个文件夹（下标 0 = 第一，1 = 第二；null 表示未设置）。 */
+    private val _globalBritish = MutableStateFlow<List<String?>>(emptyList())
+    val globalBritish: StateFlow<List<String?>> = _globalBritish.asStateFlow()
 
-    /** 全局美式发音库文件夹 URI（需求 十.5；可选，内部自动读取全部 MDD）。 */
-    private val _globalAmericanUri = MutableStateFlow<String?>(null)
-    val globalAmericanUri: StateFlow<String?> = _globalAmericanUri.asStateFlow()
+    /** 美式发音库的两个文件夹（下标 0 = 第一，1 = 第二；null 表示未设置）。 */
+    private val _globalAmerican = MutableStateFlow<List<String?>>(emptyList())
+    val globalAmerican: StateFlow<List<String?>> = _globalAmerican.asStateFlow()
+
+    /** 发音库设置弹窗；null 表示未打开。 */
+    private val _audioDialog = MutableStateFlow<GlobalAudioDialogState?>(null)
+    val audioDialog: StateFlow<GlobalAudioDialogState?> = _audioDialog.asStateFlow()
+
+    /**
+     * 发音库扫描缓存：文件夹列表 → 原始词典信息（未改名）。
+     * 只在文件夹变化时清空；改名只重算显示名，不重新扫描。
+     */
+    private val audioScanCache = mutableMapOf<List<String?>, List<GlobalAudioDictionaryInfo>>()
 
     /** 外观设置（第 12 层）：底色、图片背景、遮罩强度，与学习 Tab 指向同一份设置。 */
     val appearance = container.settingsRepository.observe()
@@ -72,8 +90,16 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
             val settings = container.settingsRepository.load()
             val folder = settings.dictionaryFolderUri
             _folderUri.value = folder
-            _globalBritishUri.value = settings.globalBritishAudioLibraryUri
-            _globalAmericanUri.value = settings.globalAmericanAudioLibraryUri
+            _globalBritish.value = listOf(
+                settings.globalBritishAudioLibraryUri,
+                settings.globalBritishAudioLibraryUri2,
+                settings.globalBritishAudioLibraryUri3,
+            )
+            _globalAmerican.value = listOf(
+                settings.globalAmericanAudioLibraryUri,
+                settings.globalAmericanAudioLibraryUri2,
+                settings.globalAmericanAudioLibraryUri3,
+            )
             // 启动时自动扫描词典文件夹，导入新增的词典（需求：文件夹内所有词典自动可用）。
             folder?.let { scanFolder(Uri.parse(it), userInitiated = false) }
         }
@@ -99,21 +125,124 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
         scanFolder(Uri.parse(folder), userInitiated = true)
     }
 
-    /** 设置全局英式发音库文件夹（需求 十.5）；传 null 清除。 */
-    fun setGlobalBritishLibrary(uri: Uri?) {
+    /** 设置某个口音的第 [slot] 个发音库文件夹（0 = 第一，1 = 第二）；传 null 清除该库。 */
+    fun setGlobalAudioLibrary(accent: Accent, slot: Int, uri: Uri?) {
         viewModelScope.launch {
-            container.settingsRepository
-                .setGlobalBritishAudioLibraryUri(uri?.toString())
-            _globalBritishUri.value = uri?.toString()
+            val current = librariesOf(accent)
+            val updated = current.toMutableList().apply {
+                while (size <= slot) add(null)
+                this[slot] = uri?.toString()
+            }.dropLastWhile { it == null }
+            if (updated == current) return@launch
+            saveLibraries(accent, updated)
+            refreshAudioDialog(accent)
         }
     }
 
-    /** 设置全局美式发音库文件夹（需求 十.5）；传 null 清除。 */
-    fun setGlobalAmericanLibrary(uri: Uri?) {
+    /** 清空当前弹窗口音的全部发音库。 */
+    fun clearGlobalAudioLibraries() {
+        val accent = _audioDialog.value?.accent ?: return
         viewModelScope.launch {
-            container.settingsRepository
-                .setGlobalAmericanAudioLibraryUri(uri?.toString())
-            _globalAmericanUri.value = uri?.toString()
+            saveLibraries(accent, emptyList())
+            refreshAudioDialog(accent)
+        }
+    }
+
+    /** 清空英式、美式两个口音的全部发音库（标题栏清除按钮）。 */
+    fun clearAllGlobalAudioLibraries() {
+        viewModelScope.launch {
+            Accent.entries.forEach { saveLibraries(it, emptyList()) }
+        }
+    }
+
+    /** 打开某个口音的发音库设置弹窗；有扫描缓存时立即显示，不重复扫描。 */
+    fun openGlobalAudioDialog(accent: Accent) {
+        val libraries = librariesOf(accent)
+        val cached = audioScanCache[libraries]
+        if (cached != null) {
+            _audioDialog.value = GlobalAudioDialogState(
+                accent = accent,
+                libraryUris = libraries,
+                dictionaries = renamed(cached, dictionaries.value),
+            )
+            return
+        }
+        _audioDialog.value = GlobalAudioDialogState(
+            accent = accent,
+            libraryUris = libraries,
+            loading = libraries.any { it != null },
+        )
+        if (libraries.none { it != null }) return
+        viewModelScope.launch {
+            val scanned = audioRepository.scanGlobalDictionaries(libraries.filterNotNull())
+            if (scanned.isNotEmpty()) audioScanCache[libraries] = scanned
+            val current = _audioDialog.value
+                ?.takeIf { it.accent == accent && it.libraryUris == libraries }
+                ?: return@launch
+            _audioDialog.value = current.copy(
+                dictionaries = renamed(scanned, dictionaries.value),
+                loading = false,
+            )
+        }
+    }
+
+    fun closeGlobalAudioDialog() {
+        _audioDialog.value = null
+    }
+
+    private fun librariesOf(accent: Accent): List<String?> = when (accent) {
+        Accent.BRITISH -> _globalBritish.value
+        Accent.AMERICAN -> _globalAmerican.value
+    }
+
+    private suspend fun saveLibraries(accent: Accent, libraries: List<String?>) {
+        // 文件夹变了：扫描结果失效，下次打开重新扫描。
+        audioScanCache.clear()
+        when (accent) {
+            Accent.BRITISH -> {
+                _globalBritish.value = libraries
+                container.settingsRepository.setGlobalBritishAudioLibraryUri(libraries.getOrNull(0))
+                container.settingsRepository.setGlobalBritishAudioLibraryUri2(libraries.getOrNull(1))
+                container.settingsRepository.setGlobalBritishAudioLibraryUri3(libraries.getOrNull(2))
+            }
+            Accent.AMERICAN -> {
+                _globalAmerican.value = libraries
+                container.settingsRepository.setGlobalAmericanAudioLibraryUri(libraries.getOrNull(0))
+                container.settingsRepository.setGlobalAmericanAudioLibraryUri2(libraries.getOrNull(1))
+                container.settingsRepository.setGlobalAmericanAudioLibraryUri3(libraries.getOrNull(2))
+            }
+        }
+    }
+
+    private fun refreshAudioDialog(accent: Accent) {
+        if (_audioDialog.value?.accent == accent) openGlobalAudioDialog(accent)
+    }
+
+    /**
+     * 词典改名/增删：用缓存的扫描结果立即重算弹窗显示名，不重新扫描、不闪。
+     */
+    private fun refreshAudioDialogNames(list: List<DictionarySummary>) {
+        val dialog = _audioDialog.value ?: return
+        val raw = audioScanCache[dialog.libraryUris] ?: return
+        val updated = renamed(raw, list)
+        if (updated != dialog.dictionaries) {
+            _audioDialog.value = dialog.copy(dictionaries = updated)
+        }
+    }
+
+    /** 词典显示名与“百家词典”一致：优先按 MDX URI 匹配，其次按原始文件名匹配。 */
+    private fun renamed(
+        infos: List<GlobalAudioDictionaryInfo>,
+        dictionaries: List<DictionarySummary>,
+    ): List<GlobalAudioDictionaryInfo> {
+        if (dictionaries.isEmpty()) return infos
+        val byMdxUri = dictionaries.associateBy { it.mdxUri }
+        val bySourceName = dictionaries.groupBy { it.sourceName.lowercase(Locale.ROOT) }
+        return infos.map { info ->
+            val name = byMdxUri[info.key]?.name
+                ?: bySourceName[info.name.lowercase(Locale.ROOT)]?.firstOrNull()?.name
+                ?: return@map info
+            info.copy(name = name)
         }
     }
 
@@ -424,3 +553,12 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
         _message.value = null
     }
 }
+
+/** 全局发音库设置弹窗：当前口音、三个发音库文件夹与其中的词典（按优先级排列）。 */
+data class GlobalAudioDialogState(
+    val accent: Accent,
+    /** 第一、第二、第三发音库的文件夹 URI（下标 0/1/2，null = 未设置）。 */
+    val libraryUris: List<String?> = emptyList(),
+    val dictionaries: List<GlobalAudioDictionaryInfo> = emptyList(),
+    val loading: Boolean = false,
+)

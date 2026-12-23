@@ -35,8 +35,13 @@ class MddAudioPlayer(context: Context) {
     @Volatile
     private var releaseRequested = false
 
+    @Volatile
     private var player: MediaPlayer? = null
     private var tempFile: File? = null
+
+    /** 当前及后续音频的播放速度（0.25–3.0，默认 1.0）。 */
+    @Volatile
+    private var speed: Float = 1f
 
     /** 当前已开始播放的音频完成信号；无播放时为 null。 */
     @Volatile
@@ -82,6 +87,7 @@ class MddAudioPlayer(context: Context) {
             currentCoroutineContext().ensureActive()
             player = mp
             tempFile = file
+            applySpeedLocked()
             val durationMs = mp.duration.coerceAtLeast(0).toLong()
             activePlayback = CompletableDeferred()
             mp.setOnCompletionListener { finished -> onCompletion(finished, file) }
@@ -108,6 +114,43 @@ class MddAudioPlayer(context: Context) {
             0L
         }
         duration
+    }
+
+    /** 暂停当前播放（例句学习）；没有播放或拿不到锁时忽略。 */
+    fun pause() = withPlayerLock { mp -> if (mp.isPlaying) mp.pause() }
+
+    /** 继续当前播放；已经播完或没有播放时忽略。 */
+    fun resume() = withPlayerLock { mp -> if (!mp.isPlaying) mp.start() }
+
+    /** 设置播放速度并立即应用到当前音频。 */
+    fun setSpeed(value: Float) {
+        speed = value.coerceIn(MIN_SPEED, MAX_SPEED)
+        withPlayerLock { applySpeedLocked() }
+    }
+
+    /** 停止当前播放但保留播放器实例，供下次播放使用。 */
+    fun stop() {
+        if (!mutex.tryLock()) return
+        try {
+            stopLocked()
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    private inline fun withPlayerLock(crossinline block: (MediaPlayer) -> Unit) {
+        val mp = player ?: return
+        if (!mutex.tryLock()) return
+        try {
+            runCatching { block(mp) }
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    private fun applySpeedLocked() {
+        val mp = player ?: return
+        runCatching { mp.playbackParams = mp.playbackParams.setSpeed(speed) }
     }
 
     /** 立即停止并释放当前播放（退出学习、ViewModel 清理时调用）。 */
@@ -181,5 +224,9 @@ class MddAudioPlayer(context: Context) {
 
     private companion object {
         const val AUDIO_CACHE_DIR = "audio_cache"
+
+        /** MediaPlayer 支持的常用倍速范围。 */
+        const val MIN_SPEED = 0.25f
+        const val MAX_SPEED = 3.0f
     }
 }

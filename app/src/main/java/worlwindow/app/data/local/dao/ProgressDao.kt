@@ -49,6 +49,10 @@ interface ProgressDao {
     @Query("DELETE FROM word_progress WHERE wordKey = :wordKey")
     suspend fun delete(wordKey: String)
 
+    /** 筛选器收紧后批量删除不再符合条件的单词进度。 */
+    @Query("DELETE FROM word_progress WHERE wordKey IN (:wordKeys)")
+    suspend fun deleteByKeys(wordKeys: List<String>)
+
     /** 清除学习进度：删除全部单词进度（词典与设置保留）。 */
     @Query("DELETE FROM word_progress")
     suspend fun clearAll()

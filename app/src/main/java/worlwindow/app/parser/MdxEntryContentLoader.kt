@@ -3,6 +3,7 @@ package worlwindow.app.parser
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
+import org.json.JSONObject
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.repository.EntryContentLoader
 import worlwindow.app.parser.mdx.MdxArticleParser
@@ -61,8 +62,20 @@ class MdxEntryContentLoader(
             phoneticUs = parsed.phoneticUs,
             definitionsJson = JSONArray(parsed.definitions).toString(),
             examplesJson = JSONArray(parsed.examples).toString(),
+            exampleAudioJson = JSONObject(
+                MdxArticleParser.exampleAudio(article, word),
+            ).toString(),
             partOfSpeech = parsed.partOfSpeech,
             soundRefsJson = JSONArray(MdxArticleParser.soundRefs(article)).toString(),
+            soundRefsByWordJson = JSONObject(MdxArticleParser.soundRefsByWord(article)).toString(),
+            phoneticsByWordJson = JSONObject(
+                MdxArticleParser.phoneticsByWord(article).mapValues { (_, phonetic) ->
+                    JSONObject().apply {
+                        phonetic.uk?.let { put("uk", it) }
+                        phonetic.us?.let { put("us", it) }
+                    }
+                },
+            ).toString(),
             contentParsed = true,
             // 只有引用、没有独立释义的词条（Refer to X / 参见 X / entry://X）
             // 与 @@@LINK= 一样记录目标词，查词/学习时由数据层跟随。

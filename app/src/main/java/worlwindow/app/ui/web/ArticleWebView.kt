@@ -175,7 +175,9 @@ private fun createWebView(
     settings.allowContentAccess = false
     settings.allowFileAccess = true
     settings.blockNetworkLoads = true
-    settings.blockNetworkImage = true
+    // 不要开 blockNetworkImage：实测它会把 file:// 图片也拦掉（<img> 永远 pending，
+    // 请求根本不发到拦截器）。断网已由 blockNetworkLoads 与拦截器保证。
+    settings.blockNetworkImage = false
     settings.loadsImagesAutomatically = true
     settings.loadWithOverviewMode = true
     settings.useWideViewPort = true
@@ -694,6 +696,11 @@ private class LocalOnlyWebViewClient(
         )
         // 页面脚本已执行完毕，探测词典运行环境并写入诊断日志。
         view.evaluateJavascript(PROBE_SCRIPT, null)
+        // 首次图片解析可能因大 MDD 查找而滞后：稍后再探一次，区分“加载中”与“最终失败”。
+        view.postDelayed({
+            if (handle.isDestroyed) return@postDelayed
+            runCatching { view.evaluateJavascript(IMAGE_PROBE_SCRIPT, null) }
+        }, IMAGE_PROBE_DELAY_MS)
     }
 
     override fun onReceivedError(
@@ -786,13 +793,14 @@ private val PROBE_SCRIPT = """
       var nodes = document.querySelectorAll('script[src]');
       for (var i = 0; i < nodes.length; i++) scripts.push(nodes[i].getAttribute('src'));
     } catch (e) {}
-    var spkr = [];
+    // 图片诊断只保留关键信息：完整 URL、data-src、是否加载完成。
+    var imgState = [];
     try {
-      var imgs = document.querySelectorAll(
-        'img[src*="spkr"], img[src*="speaker"], a[href^="sound:"] img, a[href^="mdict://sound"] img');
-      for (var j = 0; j < imgs.length && j < 10; j++) {
+      var imgs = document.querySelectorAll('img');
+      for (var j = 0; j < imgs.length && j < 12; j++) {
         var img = imgs[j];
-        spkr.push((img.getAttribute('src') || '(none)') + ':' +
+        var src = img.currentSrc || img.src || '(none)';
+        imgState.push(src + ':d=' + (img.getAttribute('data-src') || '-') + ':' +
           (img.complete ? (img.naturalWidth || 'err') : 'pending'));
       }
     } catch (e) {}
@@ -805,7 +813,7 @@ private val PROBE_SCRIPT = """
       ' sound=' + c('a.sound') + ' soundApp=' + c('a.sound.app') +
       ' examples=' + c('ul.examples') + ' exampleLi=' + c('ul.examples > li') +
       ' fallback=' + (window.__wwSpeakerFallbackInstalled ? 'on' : 'off') +
-      ' spkrImgs=[' + spkr.join(' | ') + ']' +
+      ' imgs=[' + imgState.join(' | ') + ']' +
       ' scripts=[' + scripts.join(' | ') + ']';
     WWBridge.diag(info);
   } catch (e) {
@@ -813,6 +821,26 @@ private val PROBE_SCRIPT = """
   }
 })();
 """.trimIndent()
+
+/** 页面稳定后的图片状态复查：只保留 URL、是否完成与原始尺寸。 */
+private val IMAGE_PROBE_SCRIPT = """
+(function () {
+  try {
+    if (!window.WWBridge || !WWBridge.diag) return;
+    var state = [];
+    var imgs = document.querySelectorAll('img');
+    for (var i = 0; i < imgs.length && i < 12; i++) {
+      var img = imgs[i];
+      var src = img.currentSrc || img.src || '(none)';
+      state.push(src + ':' + (img.complete ? (img.naturalWidth || 'err') : 'pending'));
+    }
+    WWBridge.diag('imgs-after-delay=[' + state.join(' | ') + ']');
+  } catch (e) {}
+})();
+""".trimIndent()
+
+/** 延迟复查图片状态的等待时间：覆盖首次 MDD 查找的常见耗时。 */
+private const val IMAGE_PROBE_DELAY_MS = 5_000L
 
 /**
  * MDX 片段补全为完整文档并注入基础可读性样式（配色跟随主题）；已是完整文档则原样返回。

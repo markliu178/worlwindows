@@ -137,10 +137,24 @@ class SessionManagerTest {
         val today = 100L
         val data = FakeDataProvider(
             progress = listOf(
-                // 昨日已操作（认识但未完成重现）
-                WordProgressSnapshot("apple", lastAction = "KNOWN", lastActionEpochDay = yesterday),
+                // 昨日已操作（认识，但还有剩余重现没学完）
+                WordProgressSnapshot(
+                    "apple",
+                    lastAction = "KNOWN",
+                    lastActionEpochDay = yesterday,
+                    remainingToday = 1,
+                ),
                 // 昨日已操作（不认识）
                 WordProgressSnapshot("banana", lastAction = "UNKNOWN", lastActionEpochDay = yesterday),
+                // 昨日已完成（很熟悉、已掌握）：保持 SM-2 排期，不拉回次日
+                WordProgressSnapshot(
+                    "date",
+                    familiarity = 16,
+                    intervalDays = 101,
+                    nextReviewEpochDay = yesterday + 101,
+                    lastAction = "VERY_FAMILIAR",
+                    lastActionEpochDay = yesterday,
+                ),
                 // 完全未操作：无进度行
             ),
         )
@@ -148,7 +162,7 @@ class SessionManagerTest {
         store.saveSession(
             SessionSnapshot(
                 dateEpochDay = yesterday,
-                goalWords = listOf("apple", "banana", "cherry"),
+                goalWords = listOf("apple", "banana", "cherry", "date"),
                 sourceDictionaryId = "d1",
             ),
         )
@@ -156,7 +170,7 @@ class SessionManagerTest {
 
         manager.settleIfNeeded(today)
 
-        // 已操作的两词被提前到次日（= 100）复习；未操作词不动
+        // 未完成的两词被提前到次日（= 100）复习；未操作词与已完成词不动
         assertEquals(1, data.pulledForward.size)
         assertEquals(setOf("apple", "banana"), data.pulledForward[0].first.toSet())
         assertEquals(yesterday + 1, data.pulledForward[0].second)
@@ -192,9 +206,99 @@ class SessionManagerTest {
         assertFalse(manager.isGoalCompleted(refreshed, 100))
 
         // 标记庆祝后仅一次
-        val celebrated = manager.markCelebrated(refreshed)
-        assertTrue(celebrated.completionCelebrated)
+        val celebrated = manager.markCelebrated(refreshed.dateEpochDay)
+        assertTrue(celebrated!!.completionCelebrated)
         assertTrue(store.sessions[100]!!.completionCelebrated)
+    }
+
+    @Test
+    fun `标记庆祝只改标记不覆盖卡片进度`() = runBlocking {
+        val store = InMemorySessionStore()
+        store.saveSession(
+            SessionSnapshot(
+                dateEpochDay = 100,
+                plannedTotal = 3,
+                cardDone = 3,
+                cardTotal = 3,
+            ),
+        )
+        val manager = manager(FakeDataProvider(), store)
+
+        manager.markCelebrated(100)
+
+        assertEquals(3, store.sessions[100]!!.cardDone)
+        assertEquals(3, store.sessions[100]!!.cardTotal)
+        assertTrue(store.sessions[100]!!.completionCelebrated)
+    }
+
+    // ------------------------------------------------------------ 新学数量即时调整
+
+    @Test
+    fun `调整新学数量增补未学新词或移除未开始的新词`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaryWords = mapOf("d1" to listOf("a", "b", "c", "d", "e", "f")),
+            progress = listOf(
+                WordProgressSnapshot("a", lastAction = "KNOWN", lastActionEpochDay = 100),
+                WordProgressSnapshot("b", lastAction = "KNOWN", lastActionEpochDay = 100),
+            ),
+        )
+        val store = InMemorySessionStore()
+        store.saveSession(
+            SessionSnapshot(
+                dateEpochDay = 100,
+                newTarget = 3,
+                goalWords = listOf("a", "b", "c"),
+                plannedTotal = 3,
+                sourceDictionaryId = "d1",
+            ),
+        )
+        val manager = manager(data, store)
+
+        // 调大：补入 2 个未学新词。
+        val up = manager.adjustTodayNewTarget(
+            store.sessions[100]!!, 5, filter, StudyOrder.DICTIONARY_ORDER, random,
+        )
+        assertEquals(listOf("d", "e"), up!!.added)
+        assertEquals(listOf("a", "b", "c", "d", "e"), store.sessions[100]!!.goalWords)
+        assertEquals(5, store.sessions[100]!!.newTarget)
+        assertEquals(5, store.sessions[100]!!.plannedTotal)
+
+        // 调小：从队尾移除 2 个尚未开始的新词，已学过的 a/b 不动。
+        val down = manager.adjustTodayNewTarget(
+            store.sessions[100]!!, 3, filter, StudyOrder.DICTIONARY_ORDER, random,
+        )
+        assertEquals(listOf("e", "d"), down!!.removed)
+        assertEquals(listOf("a", "b", "c"), store.sessions[100]!!.goalWords)
+        assertEquals(3, store.sessions[100]!!.newTarget)
+    }
+
+    @Test
+    fun `目标完成后调整新学数量只同步设置`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaryWords = mapOf("d1" to listOf("a", "b", "c")),
+            progress = listOf(
+                WordProgressSnapshot("a", lastAction = "KNOWN", lastActionEpochDay = 100),
+            ),
+        )
+        val store = InMemorySessionStore()
+        store.saveSession(
+            SessionSnapshot(
+                dateEpochDay = 100,
+                newTarget = 1,
+                goalWords = listOf("a"),
+                plannedTotal = 1,
+                sourceDictionaryId = "d1",
+            ),
+        )
+        val manager = manager(data, store)
+
+        val adjustment = manager.adjustTodayNewTarget(
+            store.sessions[100]!!, 3, filter, StudyOrder.DICTIONARY_ORDER, random,
+        )
+
+        assertEquals(listOf("a"), store.sessions[100]!!.goalWords)
+        assertEquals(3, store.sessions[100]!!.newTarget)
+        assertTrue(adjustment!!.added.isEmpty())
     }
 
     // ------------------------------------------------------------ 补充学习

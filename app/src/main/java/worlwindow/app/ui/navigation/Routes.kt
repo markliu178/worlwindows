@@ -6,6 +6,8 @@ import android.net.Uri
 object Routes {
     const val SEARCH = "search"
     const val STUDY = "study"
+    const val WORD_LIST = "word_list"
+    const val EXAMPLE = "example"
     const val DICTIONARY = "dictionary"
     const val CARD = "card"
     const val DETAIL = "detail/{word}?dictionaryId={dictionaryId}&origin={origin}"

@@ -23,8 +23,9 @@ fun enhanceDictionaryArticle(
     dictionaryName: String,
     mddUris: String,
     folderFiles: List<String>,
+    preferBritishExamples: Boolean = true,
 ): String {
-    val withPrelude = injectDictionaryPrelude(html, mddUris)
+    val withPrelude = injectDictionaryPrelude(html, mddUris, preferBritishExamples)
     val scripts = selectDictionaryScriptsToInject(folderFiles, dictionaryName, html)
     if (scripts.isEmpty()) return withPrelude
     val dependencies = scripts.filter(::isDependencyScript)
@@ -111,8 +112,13 @@ private fun isDependencyScript(script: String): Boolean {
  *   （oxford 外链 / Edge TTS WebSocket），在断网 WebView 中必然无声。这里按当前词典
  *   实际配对的 oaldpex.1/2/3.mdd 分卷设置对应离线标记。
  */
-private fun injectDictionaryPrelude(html: String, mddUris: String): String {
+private fun injectDictionaryPrelude(
+    html: String,
+    mddUris: String,
+    preferBritishExamples: Boolean,
+): String {
     val volumes = mddVolumeIndexes(mddUris)
+    val accent = if (preferBritishExamples) "uk" else "us"
     val js = buildString {
         append("(function(){try{")
         append("if(!window.__oaldpexReady)window.__oaldpexReady=true;")
@@ -126,6 +132,12 @@ private fun injectDictionaryPrelude(html: String, mddUris: String): String {
         if (3 in volumes) {
             append("if(typeof window.oaldpeResourceTTS==='undefined')window.oaldpeResourceTTS=true;")
         }
+        // 例句喇叭口音：oaldpex.js 初始化后再覆盖 pron 属性（只作用于 OALDPE 页面）。
+        append("function wwApplyExampleAccent(){try{var el=document.querySelector('.oaldpex');")
+        append("if(el)el.setAttribute('pron','$accent');}catch(e){}}")
+        append("if(document.readyState==='loading'){")
+        append("document.addEventListener('DOMContentLoaded',wwApplyExampleAccent);")
+        append("}else{wwApplyExampleAccent();}")
         append("}catch(e){}})();")
     }
     return insertIntoHeadOrStart(html, "<script>\n$js\n</script>\n")

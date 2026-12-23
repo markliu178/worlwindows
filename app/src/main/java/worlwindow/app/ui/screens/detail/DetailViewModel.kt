@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import worlwindow.app.WorlWindowApplication
 import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.model.ParseStatus
+import worlwindow.app.data.settings.Accent
 import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.MdxKeyLocation
 import worlwindow.app.ui.web.DictionaryDiagnostics
@@ -100,9 +101,17 @@ class DetailViewModel(
             DictionaryDiagnostics.log("sound", "无资源提供者: $name")
             return 0L
         }
-        val played = container.audioRepository.playResource(provider, name)
-        DictionaryDiagnostics.log("sound", "播放 $name -> 时长 ${played}ms")
-        return played
+        // 英音优先、缺失回退美音；只对 TTS / OALDPE 例句命名生效，
+        // 其它词典的真人录音候选只有原名，行为不变。
+        val accent = container.settingsRepository.load().accent
+        val candidates = container.audioRepository.preferAccent(name, accent)
+        val played = container.audioRepository.playFirstResource(provider, candidates)
+        if (played == null) {
+            DictionaryDiagnostics.log("sound", "找不到音频: $name")
+            return 0L
+        }
+        DictionaryDiagnostics.log("sound", "播放 ${played.first} -> 时长 ${played.second}ms")
+        return played.second
     }
 
     private suspend fun load() = withContext(Dispatchers.IO) {
@@ -115,13 +124,14 @@ class DetailViewModel(
 
         val dictionaries = repository.getAll()
             .filter { it.parseStatus == ParseStatus.READY.name }
+        val accent = container.settingsRepository.load().accent
         // 每本词典是独立文件与独立查询：并行加载，多词典时不再串行等待。
         val results = coroutineScope {
             dictionaries.map { dictionary ->
                 async(Dispatchers.IO) {
                     val dictionaryStartedAt = System.currentTimeMillis()
                     try {
-                        val section = buildSection(dictionary, folded)
+                        val section = buildSection(dictionary, folded, accent)
                         // 未命中的词典不逐条记录（一次查词十几本，日志太长）；只记命中与失败。
                         if (section != null) {
                             AppLog.d(
@@ -164,6 +174,7 @@ class DetailViewModel(
     private suspend fun buildSection(
         dictionary: DictionaryEntity,
         foldedWord: String,
+        accent: Accent,
     ): DetailSection? {
         // 含正文：未解析过的词条在此按需回读 MDX；原文按记录位置读取（不再整库保存）。
         val entries = repository.findExactEntriesWithContent(dictionary.id, foldedWord, SECTION_ENTRY_LIMIT)
@@ -221,6 +232,7 @@ class DetailViewModel(
             dictionaryName = dictionary.name,
             mddUris = dictionary.mddUris,
             folderFiles = folderFiles,
+            preferBritishExamples = accent == Accent.BRITISH,
         )
         // 后台预取脚本/样式：WebView 随后请求时直接命中缓存，不阻塞详情展示。
         viewModelScope.launch(Dispatchers.IO) {

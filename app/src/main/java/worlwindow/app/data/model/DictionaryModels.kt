@@ -20,6 +20,8 @@ enum class ParseStatus {
 data class DictionarySummary(
     val id: String,
     val name: String,
+    /** 导入时的 MDX 原始名（与发音库扫描到的文件名匹配用）。 */
+    val sourceName: String = "",
     val priority: Int,
     val status: ParseStatus,
     val entryCount: Long,
@@ -32,6 +34,7 @@ data class DictionarySummary(
 fun DictionaryEntity.toSummary(): DictionarySummary = DictionarySummary(
     id = id,
     name = name,
+    sourceName = sourceName,
     priority = priority,
     status = ParseStatus.fromStorage(parseStatus),
     entryCount = entryCount,

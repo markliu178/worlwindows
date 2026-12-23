@@ -1,6 +1,7 @@
 package worlwindow.app.ui.navigation
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -49,8 +50,9 @@ enum class TopLevelDestination(
 fun WorlWindowBottomBar(
     navController: NavController,
     currentRoute: String?,
+    windowInsets: WindowInsets,
 ) {
-    NavigationBar {
+    NavigationBar(windowInsets = windowInsets) {
         TopLevelDestination.entries.forEach { destination ->
             val selected = currentRoute == destination.route
             NavigationBarItem(

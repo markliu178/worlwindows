@@ -57,6 +57,12 @@ object SettingsKeys {
     // 补充学习（需求 五.10）
     const val EXTRA_STUDY_COUNT = "extra_study.count"
 
+    // 例句学习
+    const val EXAMPLE_WORD_COUNT = "example.word_count"
+    const val EXAMPLE_AUTO_INTERVAL_MS = "example.auto_interval_ms"
+    /** 所选词典 id，逗号分隔；空字符串表示用户取消了全部选择。 */
+    const val EXAMPLE_DICTIONARY_IDS = "example.dictionary_ids"
+
     // 手势与摇一摇（需求 五.11–13）
     const val GESTURE_ANGLE_DEGREES = "gesture.angle_degrees"
     const val SHAKE_SENSITIVITY = "shake.sensitivity"
@@ -84,9 +90,13 @@ object SettingsKeys {
     /** 学习卡片单词颜色（ARGB）；缺省跟随主题。 */
     const val WORD_COLOR_ARGB = "appearance.word_color_argb"
 
-    // 全局发音库（需求 十.5）
+    // 全局发音库（需求 十.5）：每个口音三个库，按第一、第二、第三的顺序尝试。
     const val GLOBAL_BRITISH_AUDIO_URI = "audio.library.british"
     const val GLOBAL_AMERICAN_AUDIO_URI = "audio.library.american"
+    const val GLOBAL_BRITISH_AUDIO_URI_2 = "audio.library.british.2"
+    const val GLOBAL_AMERICAN_AUDIO_URI_2 = "audio.library.american.2"
+    const val GLOBAL_BRITISH_AUDIO_URI_3 = "audio.library.british.3"
+    const val GLOBAL_AMERICAN_AUDIO_URI_3 = "audio.library.american.3"
 
     // 背屏学习模式（需求 九.7）
     const val BACKSCREEN_SPEECH_ORDER = "backscreen.speech_order"

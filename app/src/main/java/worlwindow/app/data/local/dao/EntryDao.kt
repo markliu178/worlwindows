@@ -39,6 +39,16 @@ interface EntryDao {
     )
     suspend fun findExactByWords(dictionaryId: String, words: List<String>): List<EntryEntity>
 
+    /** 跨词典批量取词（词表、例句学习）：调用方负责分批，避免 SQLite 变量上限。 */
+    @Query(
+        "SELECT * FROM entries WHERE wordFolded IN (:words) " +
+            "AND dictionaryId IN (:dictionaryIds) ORDER BY id",
+    )
+    suspend fun findExactByWordsInDictionaries(
+        words: List<String>,
+        dictionaryIds: List<String>,
+    ): List<EntryEntity>
+
     /** 前缀或包含匹配；[pattern] 由数据层转义并附加 %。 */
     @Query(
         "SELECT * FROM entries WHERE dictionaryId = :dictionaryId " +

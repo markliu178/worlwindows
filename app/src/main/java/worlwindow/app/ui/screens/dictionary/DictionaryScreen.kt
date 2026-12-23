@@ -54,6 +54,7 @@ import worlwindow.app.R
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
+import worlwindow.app.data.settings.Accent
 import worlwindow.app.ui.common.rememberCreateDocumentPicker
 import worlwindow.app.ui.common.rememberDocumentPicker
 import worlwindow.app.ui.common.rememberFolderPicker
@@ -77,8 +78,9 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     val message by viewModel.message.collectAsStateWithLifecycle()
     val expandedEntries by viewModel.expandedEntries.collectAsStateWithLifecycle()
     val entries by viewModel.entries.collectAsStateWithLifecycle()
-    val globalBritishUri by viewModel.globalBritishUri.collectAsStateWithLifecycle()
-    val globalAmericanUri by viewModel.globalAmericanUri.collectAsStateWithLifecycle()
+    val globalBritish by viewModel.globalBritish.collectAsStateWithLifecycle()
+    val globalAmerican by viewModel.globalAmerican.collectAsStateWithLifecycle()
+    val audioDialog by viewModel.audioDialog.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<DictionarySummary?>(null) }
     var pendingRename by remember { mutableStateOf<DictionarySummary?>(null) }
@@ -105,13 +107,15 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
         folderPicker()
     }
 
-    // 全局发音库（需求 十.5）：选择词典文件夹，自动读取其中全部 MDD；
-    // 英式/美式按 MDD 文件名中的口音标记区分，同一文件夹可同时选择。
-    val britishLibraryPicker = rememberFolderPicker { uri ->
-        if (uri != null) viewModel.setGlobalBritishLibrary(uri)
-    }
-    val americanLibraryPicker = rememberFolderPicker { uri ->
-        if (uri != null) viewModel.setGlobalAmericanLibrary(uri)
+    // 全局发音库（需求 十.5）：每个口音三个库，点“第一/第二/第三发音库”选择文件夹；
+    // 英式/美式按 MDD 文件名中的口音标记区分。
+    var pendingLibrary by remember { mutableStateOf<Pair<Accent, Int>?>(null) }
+    val libraryPicker = rememberFolderPicker { uri ->
+        val target = pendingLibrary
+        pendingLibrary = null
+        if (uri != null && target != null) {
+            viewModel.setGlobalAudioLibrary(target.first, target.second, uri)
+        }
     }
 
     // 备份导出（ACTION_CREATE_DOCUMENT）与导入（ACTION_OPEN_DOCUMENT，第 11 层）。
@@ -159,6 +163,18 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text("取消") }
             },
+        )
+    }
+
+    audioDialog?.let { dialog ->
+        GlobalAudioLibraryDialog(
+            state = dialog,
+            onPickLibrary = { slot ->
+                pendingLibrary = dialog.accent to slot
+                libraryPicker()
+            },
+            onClear = viewModel::clearGlobalAudioLibraries,
+            onDismiss = viewModel::closeGlobalAudioDialog,
         )
     }
 
@@ -249,14 +265,11 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     expanded = showAudioLibrary,
                     onToggle = { showAudioLibrary = !showAudioLibrary },
                     // 清除入口靠右放在标题栏里，只保留一个安静的图标。
-                    action = if (globalBritishUri != null || globalAmericanUri != null) {
+                    action = if (
+                        globalBritish.any { it != null } || globalAmerican.any { it != null }
+                    ) {
                         {
-                            IconButton(
-                                onClick = {
-                                    viewModel.setGlobalBritishLibrary(null)
-                                    viewModel.setGlobalAmericanLibrary(null)
-                                },
-                            ) {
+                            IconButton(onClick = viewModel::clearAllGlobalAudioLibraries) {
                                 Icon(
                                     imageVector = AppIcons.ClearAudioLibrary,
                                     contentDescription = "清除全局发音库",
@@ -272,25 +285,23 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
             }
             if (showAudioLibrary) {
                 item {
-                    TextButton(
-                        onClick = britishLibraryPicker,
+                    // 与上方“选择词典文件夹”同样的实心按钮，左右各占一半。
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            globalBritishUri?.let { "英式全局发音库：${audioLibraryName(it)}" }
-                                ?: "英式全局发音库",
-                        )
-                    }
-                }
-                item {
-                    TextButton(
-                        onClick = americanLibraryPicker,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            globalAmericanUri?.let { "美式全局发音库：${audioLibraryName(it)}" }
-                                ?: "美式全局发音库",
-                        )
+                        Button(
+                            onClick = { viewModel.openGlobalAudioDialog(Accent.BRITISH) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("英式")
+                        }
+                        Button(
+                            onClick = { viewModel.openGlobalAudioDialog(Accent.AMERICAN) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("美式")
+                        }
                     }
                 }
             }
@@ -361,9 +372,6 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                         onRename = { pendingRename = dictionary },
                         onDelete = { pendingDelete = dictionary },
                         onToggleEntries = { viewModel.toggleEntries(dictionary.id, dictionary.status) },
-                        onBackup = {
-                            createBackupFile(viewModel.prepareExport(dictionary.id))
-                        },
                     )
                 }
             }
@@ -467,7 +475,6 @@ private fun DictionaryCard(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onToggleEntries: () -> Unit,
-    onBackup: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         // 外框比书籍头部只多一点呼吸空间，避免红框显得比黄框大很多。
@@ -542,12 +549,6 @@ private fun DictionaryCard(
                     onClick = onDelete,
                     enabled = !importing,
                     danger = true,
-                )
-                IconTextButton(
-                    icon = AppIcons.BackupProgress,
-                    text = stringResource(R.string.backup_dictionary_progress),
-                    onClick = onBackup,
-                    enabled = !importing,
                 )
                 if (dictionary.status == ParseStatus.READY) {
                     TextButton(onClick = onToggleEntries) { Text(if (expanded) "收起" else "词条") }
@@ -663,15 +664,3 @@ private fun statusLabel(status: ParseStatus): String = when (status) {
     ParseStatus.READY -> "解析完成"
     ParseStatus.FAILED -> "解析失败"
 }
-
-/** 从 SAF 树 URI 提取可读的文件夹显示名。 */
-private fun folderDisplayName(treeUri: String): String =
-    Uri.decode(treeUri)
-        .removeSuffix("/")
-        .substringAfterLast('/')
-        .substringAfterLast(':')
-        .ifBlank { treeUri }
-
-/** 从 SAF 树/文件 URI 提取发音库文件夹显示名（全局发音库入口）。 */
-private fun audioLibraryName(uri: String): String =
-    folderDisplayName(uri)

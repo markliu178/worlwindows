@@ -94,6 +94,22 @@ fun FamiliarityBadge(
     }
 }
 
+/** 紧凑徽标：只显示熟悉度数字（词表行使用）。 */
+@Composable
+fun FamiliarityNumberBadge(familiarity: Int, modifier: Modifier = Modifier) {
+    val tier = tierOf(familiarity, 0)
+    Text(
+        text = "$familiarity",
+        style = MaterialTheme.typography.labelSmall,
+        color = tier.content,
+        maxLines = 1,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(Brush.horizontalGradient(listOf(tier.start, tier.end)))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
 /** 渐变胶囊：阶段/难词标记。 */
 @Composable
 private fun GradientPill(

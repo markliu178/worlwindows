@@ -33,6 +33,19 @@ object SmartFilterEvaluator {
      * @param familiarity 当前全局熟悉度；null 表示从未学习（按初始值 0 处理）
      */
     fun matches(word: String, familiarity: Int?, filter: SmartFilter): Boolean {
+        if (!matchesStructure(word, filter)) return false
+        // 熟悉度区间最后判定。
+        val value = familiarity ?: 0
+        return value in filter.familiarityMin..filter.familiarityMax
+    }
+
+    /**
+     * 只看结构条件（字符数、长度、开头/结尾），不看熟悉度。
+     *
+     * 筛选器更新后清理进度只用它：熟悉度会随学习变化，
+     * 不能因为熟悉度落在区间外就删除学习进度。
+     */
+    fun matchesStructure(word: String, filter: SmartFilter): Boolean {
         val stats = analyze(word)
         if (stats.spaces > filter.maxSpaces) return false
         if (stats.hyphens > filter.maxHyphens) return false
@@ -46,9 +59,7 @@ object SmartFilterEvaluator {
         }
         if (hasExcludedPrefix(word, filter.excludedPrefixes)) return false
         if (hasExcludedSuffix(word, filter.excludedSuffixes)) return false
-        // 熟悉度区间最后判定。
-        val value = familiarity ?: 0
-        return value in filter.familiarityMin..filter.familiarityMax
+        return true
     }
 
     /** 逐字符统计：字母只认 ASCII，数字按 Unicode 数字，单引号含弯引号 ’。 */

@@ -1,9 +1,6 @@
 package worlwindow.app.ui.screens.search
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -16,7 +13,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,17 +36,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -64,6 +67,7 @@ import worlwindow.app.data.settings.DarkMode
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.ui.components.RainbowSearchIcon
+import kotlin.math.roundToInt
 
 /**
  * 查词首页（需求 三.1–三.6）。
@@ -81,6 +85,22 @@ fun SearchScreen(
     val history by viewModel.history.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    // 顶部搜索区的展开进度：直接跟系统键盘动画走，而不是“布尔值 + 固定时长 tween”。
+    val imeProgress = rememberImeProgress()
+    val ime = WindowInsets.ime
+    val imeTarget = WindowInsets.imeAnimationTarget
+    // 键盘是否还在屏幕上（含收起动画）。用 derivedStateOf 包一层：inset 每帧都在变，
+    // 但布尔结果只在真正显示/隐藏时变化，避免每帧重组。
+    val imeVisible by remember(ime, density) {
+        derivedStateOf { ime.getBottom(density) > 0 }
+    }
+    // 键盘开始收起：ime 还没归零，但动画目标已经是 0。
+    val imeHiding by remember(ime, imeTarget, density) {
+        derivedStateOf {
+            ime.getBottom(density) > 0 && imeTarget.getBottom(density) == 0
+        }
+    }
     val results = state.results
     val darkMode by viewModel.darkMode.collectAsStateWithLifecycle()
     var themeMenuExpanded by remember { mutableStateOf(false) }
@@ -90,6 +110,11 @@ fun SearchScreen(
     BackHandler(enabled = searchBoxFocused) {
         focusManager.clearFocus()
         keyboardController?.hide()
+    }
+
+    // 键盘一开始收起就失焦（与收起动画同步）：光标离开搜索框，搜索历史随之收起。
+    LaunchedEffect(imeHiding) {
+        if (imeHiding) focusManager.clearFocus()
     }
 
     // 确认键搜索：只有精确命中才直接打开。先消费再导航，从详情返回后不会再次自动打开。
@@ -111,35 +136,35 @@ fun SearchScreen(
                 detectTapGestures(onTap = { focusManager.clearFocus() })
             },
     ) {
-        // 展开条件包含键盘可见：主动收起键盘（光标仍在框内）也会回到原布局。
-        val expanded = searchBoxFocused && WindowInsets.isImeVisible
-        // 顶部区域高度平滑过渡：展开时收缩到状态栏下方，收起时回到原位置。
-        val topHeight by animateDpAsState(
-            targetValue = if (expanded) 44.dp else maxHeight * CollapsedTopFraction,
-            animationSpec = tween(durationMillis = 250),
-            label = "searchTopHeight",
-        )
-        val logoAlpha by animateFloatAsState(
-            targetValue = if (expanded) 0f else 1f,
-            animationSpec = tween(durationMillis = 200),
-            label = "searchLogoAlpha",
-        )
+        // 顶部区域高度跟随键盘动画进度：展开时收缩到状态栏下方，收起时回到原位置。
+        val collapsedTopPx = with(density) { (maxHeight * CollapsedTopFraction).toPx() }
+        val expandedTopPx = with(density) { 44.dp.toPx() }
         Column(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(topHeight),
+                    // 在布局阶段读取进度：与键盘同帧移动，且不触发每帧重组。
+                    .layout { measurable, constraints ->
+                        val fraction = imeProgress.value
+                        val height =
+                            (collapsedTopPx + (expandedTopPx - collapsedTopPx) * fraction)
+                                .roundToInt()
+                        val placeable = measurable.measure(
+                            constraints.copy(minHeight = height, maxHeight = height),
+                        )
+                        layout(placeable.width, height) { placeable.place(0, 0) }
+                    },
             ) {
                 // 夜间模式开关固定右上角（跟随系统 / 浅色 / 深色）。
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 40.dp)
-                        .alpha(logoAlpha),
+                        .graphicsLayer { alpha = 1f - imeProgress.value },
                 ) {
                     IconButton(
                         onClick = { themeMenuExpanded = true },
-                        enabled = logoAlpha > 0.5f,
+                        enabled = !imeVisible,
                     ) {
                         Icon(
                             imageVector = when (darkMode) {
@@ -191,7 +216,7 @@ fun SearchScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 41.dp)
-                        .alpha(logoAlpha),
+                        .graphicsLayer { alpha = 1f - imeProgress.value },
                 )
             }
             CompactSearchBar(
@@ -231,6 +256,32 @@ fun SearchScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * IME 动画进度（0 = 完全收起，1 = 完全展开）。
+ *
+ * 直接使用系统键盘动画的逐帧 inset，而不是“布尔值 + 固定时长 tween”：
+ * 键盘一开始收起进度就下降，搜索框不会等键盘收完再回弹。
+ * 读取进度的地方（布局 / 绘制）在调用侧，这里只提供 State，不主动重组。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun rememberImeProgress(): State<Float> {
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val source = WindowInsets.imeAnimationSource
+    val target = WindowInsets.imeAnimationTarget
+    return remember(ime, source, target, density) {
+        derivedStateOf {
+            val current = ime.getBottom(density).toFloat()
+            val from = source.getBottom(density).toFloat()
+            val to = target.getBottom(density).toFloat()
+            // source/target 是本次动画的两端，取最大值即键盘完全展开时的高度。
+            val full = maxOf(current, from, to)
+            if (full <= 0f) 0f else (current / full).coerceIn(0f, 1f)
         }
     }
 }

@@ -79,6 +79,7 @@ import worlwindow.app.ui.components.DictionaryBookHeader
 import worlwindow.app.util.AppConstants
 import java.util.Locale
 import java.util.Locale.US
+import kotlin.math.roundToInt
 
 /**
  * 学习前置页（需求 三 学习 Tab 1–8）。
@@ -87,11 +88,15 @@ import java.util.Locale.US
  * “今日内容复习”（上）与“再学一些”（下）。下方：分组滚动设置。
  */
 @Composable
-fun StudyScreen(onStartStudy: () -> Unit) {
+fun StudyScreen(
+    onStartStudy: () -> Unit,
+    onOpenWordList: () -> Unit = {},
+) {
     val viewModel: StudyViewModel = viewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val prunePrompt by viewModel.prunePrompt.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showDictionaryPicker by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
@@ -136,24 +141,29 @@ fun StudyScreen(onStartStudy: () -> Unit) {
             stats = state.filterStats,
             onUpdate = viewModel::setSmartFilter,
             onRefreshStats = viewModel::refreshFilterStats,
-            onDismiss = { showFilterDialog = false },
+            onDismiss = {
+                showFilterDialog = false
+                // 结构条件变化时统一确认一次，避免逐项调整时反复删除。
+                viewModel.onFilterDialogClosed()
+            },
         )
     }
 
-    // 达成每日目标的固定文案弹窗（仅一次）
-    if (state.showCompletionDialog) {
+    prunePrompt?.let { prompt ->
         AlertDialog(
-            onDismissRequest = { viewModel.onCompletionDialogDismissed() },
-            confirmButton = {
-                TextButton(onClick = { viewModel.onCompletionDialogDismissed() }) {
-                    Text("好的")
-                }
-            },
+            onDismissRequest = viewModel::dismissPrune,
+            title = { Text("删除被筛除的单词进度？") },
             text = {
                 Text(
-                    text = "今日学习已完成，离出国更进一步啦！",
-                    style = MaterialTheme.typography.bodyLarge,
+                    "有 ${prompt.words.size} 个已学单词不再符合当前筛选条件。" +
+                        "删除后词表也不再显示它们；删除前会自动保存一份进度快照。",
                 )
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmPrune) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissPrune) { Text("保留") }
             },
         )
     }
@@ -185,6 +195,7 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                 StudyBookCard(
                     state = state,
                     onChangeDictionary = { showDictionaryPicker = true },
+                    onOpenWordList = onOpenWordList,
                     onStartGoal = viewModel::startGoalStudy,
                     onStartContentReview = viewModel::startContentReview,
                     onStartExtra = viewModel::startExtraStudy,
@@ -255,7 +266,10 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                 )
                 // 筛选器收成一行入口，点开后在弹窗里逐项调整。
                 TextButton(
-                    onClick = { showFilterDialog = true },
+                    onClick = {
+                        viewModel.onFilterDialogOpened()
+                        showFilterDialog = true
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
@@ -372,12 +386,16 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     onChange = viewModel::setVibrationEnabled,
                     icon = AppIcons.Vibration,
                 )
-                StepperRow(
-                    label = "每次“再学一些”的单词数量",
-                    value = settings.extraStudyCount,
-                    min = 1,
-                    max = AppSettings.MAX_EXTRA_STUDY_COUNT,
-                    onChange = viewModel::setExtraStudyCount,
+                SliderRow(
+                    label = "补充学习数量",
+                    initial = settings.extraStudyCount.toFloat(),
+                    valueRange = AppSettings.MIN_EXTRA_STUDY_COUNT.toFloat()..
+                        AppSettings.MAX_EXTRA_STUDY_COUNT.toFloat(),
+                    display = { "${it.toInt()}" },
+                    // 区间内每个整数一个刻度：中间刻度数 = 取值个数 - 两端。
+                    steps = AppSettings.MAX_EXTRA_STUDY_COUNT -
+                        AppSettings.MIN_EXTRA_STUDY_COUNT - 1,
+                    onCommit = { viewModel.setExtraStudyCount(it.toInt()) },
                 )
                 // 背屏学习模式并入“学习”组（原独立分组）。
                 IconRow(icon = AppIcons.Tts, label = "背屏中文朗读：TTS-第一释义")
@@ -397,10 +415,31 @@ fun StudyScreen(onStartStudy: () -> Unit) {
                     },
                     onSelect = viewModel::setBackscreenSpeechOrder,
                 )
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = stringResource(R.string.backscreen_settings_hint),
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "例句学习",
+                    style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SliderRow(
+                    label = "例句学习单词数量",
+                    initial = settings.exampleWordCount.toFloat(),
+                    valueRange = AppSettings.MIN_EXAMPLE_WORD_COUNT.toFloat()..
+                        AppSettings.MAX_EXAMPLE_WORD_COUNT.toFloat(),
+                    display = { "${it.toInt()} 个" },
+                    steps = AppSettings.MAX_EXAMPLE_WORD_COUNT -
+                        AppSettings.MIN_EXAMPLE_WORD_COUNT - 1,
+                    onCommit = { viewModel.setExampleWordCount(it.toInt()) },
+                )
+                SliderRow(
+                    label = "自动连播间隔",
+                    initial = settings.exampleAutoIntervalMs / 1000f,
+                    valueRange = AppSettings.MIN_EXAMPLE_AUTO_INTERVAL_MS / 1000f..
+                        AppSettings.MAX_EXAMPLE_AUTO_INTERVAL_MS / 1000f,
+                    display = { String.format(US, "%.1f 秒", it) },
+                    steps = (AppSettings.MAX_EXAMPLE_AUTO_INTERVAL_MS -
+                        AppSettings.MIN_EXAMPLE_AUTO_INTERVAL_MS) / 100 - 1,
+                    onCommit = { viewModel.setExampleAutoIntervalMs((it * 1000).roundToInt()) },
                 )
             }
 
@@ -547,7 +586,7 @@ private fun DictionaryPicker(
 
 /** 已选词典后“更换词典”弹窗（只切换词典 id，其他学习设置保持不变）。 */
 @Composable
-private fun DictionaryPickerDialog(
+internal fun DictionaryPickerDialog(
     state: StudyUiState,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -605,6 +644,7 @@ private fun DictionaryPickerDialog(
 private fun StudyBookCard(
     state: StudyUiState,
     onChangeDictionary: () -> Unit,
+    onOpenWordList: () -> Unit,
     onStartGoal: () -> Unit,
     onStartContentReview: () -> Unit,
     onStartExtra: () -> Unit,
@@ -627,6 +667,7 @@ private fun StudyBookCard(
                 BookStat("未学", "${state.filteredUnlearned}"),
             ),
             onChange = onChangeDictionary,
+            onOpen = onOpenWordList,
             mdxUri = dictionary.mdxUri,
             coverFolderUri = dictionary.resourceFolderUri,
             // 默认 61dp 放不下双进度条 + 统计行，加高避免统计被裁切。

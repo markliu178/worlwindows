@@ -43,6 +43,8 @@ data class EntryEntity(
     val definitionsJson: String = "[]",
     /** JSON: List<String>。 */
     val examplesJson: String = "[]",
+    /** JSON: Map<String, List<String>>，例句文本 → 该例句的 sound:// 音频引用。 */
+    val exampleAudioJson: String = "{}",
     val partOfSpeech: String? = null,
     /** MDX 原始 HTML/CSS 片段。 */
     val rawHtml: String = "",
@@ -51,6 +53,20 @@ data class EntryEntity(
     val articleLength: Int = 0,
     /** JSON: List<String>，词条内 sound:// 音频引用（第 9 层发音优先命中）。 */
     val soundRefsJson: String = "[]",
+    /**
+     * JSON: Map<String, List<String>>，按单词归属的 sound:// 引用。
+     *
+     * 同一词条里可能同时有主词条与派生词（runon）的音频，平铺列表无法区分；
+     * 跳转别名据此优先使用自己的音频，而不是目标词条主词的音频。
+     */
+    val soundRefsByWordJson: String = "{}",
+    /**
+     * JSON: Map<String, {uk, us}>，按单词归属的书写音标。
+     *
+     * 跳转词条的正文属于目标词，派生词（runon）的音标混在其中；
+     * 卡片据此显示自己词头的音标，而不是目标主词的。
+     */
+    val phoneticsByWordJson: String = "{}",
     /** 正文是否已按需解析并写回；false 表示各释义字段为空、需回读 MDX。 */
     val contentParsed: Boolean = false,
     /**

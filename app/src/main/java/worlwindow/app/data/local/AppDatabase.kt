@@ -45,6 +45,14 @@ import worlwindow.app.data.local.entity.SettingEntity
  *          （词典与设置保留）。
  * 卡片口径进度：version = 12，daily_sessions 增加 cardDone / cardTotal，
  *          学习 Tab 与卡片页统一显示“已完成卡片 / 队列卡片总数”。
+ * 派生词音频归属：version = 13，entries 增加 soundRefsByWordJson，
+ *          跳转别名优先使用自己的音频；旧词条标记为未解析，按需回读 MDX 补齐。
+ * 派生词音标归属：version = 14，entries 增加 phoneticsByWordJson，
+ *          跳转别名显示自己的音标；旧词条标记为未解析，按需回读 MDX 补齐。
+ * 例句音频：version = 15，entries 增加 exampleAudioJson（例句 → sound://），
+ *          旧词条标记为未解析，按需回读 MDX 补齐。
+ * 例句提取规则更新：version = 16，表结构不变；例句改为按最窄单元提取、
+ *          中文翻译按结构移除、音频只归属同一单元，旧词条标记为未解析。
  */
 @Database(
     entities = [
@@ -54,7 +62,7 @@ import worlwindow.app.data.local.entity.SettingEntity
         DailySessionEntity::class,
         SettingEntity::class,
     ],
-    version = 12,
+    version = 16,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -209,6 +217,58 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 派生词音频归属：词条保存“单词 → sound:// 引用”的分组。
+         * 旧词条没有归属信息，标记为未解析，首次查词/学习时回读 MDX 重新生成。
+         */
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE entries ADD COLUMN soundRefsByWordJson " +
+                        "TEXT NOT NULL DEFAULT '{}'",
+                )
+                db.execSQL("UPDATE entries SET contentParsed = 0")
+            }
+        }
+
+        /**
+         * 派生词音标归属：词条保存“单词 → 音标”的分组。
+         * 旧词条没有归属信息，标记为未解析，首次查词/学习时回读 MDX 重新生成。
+         */
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE entries ADD COLUMN phoneticsByWordJson " +
+                        "TEXT NOT NULL DEFAULT '{}'",
+                )
+                db.execSQL("UPDATE entries SET contentParsed = 0")
+            }
+        }
+
+        /**
+         * 例句音频：保存“例句文本 → sound:// 引用”。
+         * 旧词条没有该映射，标记为未解析，首次查词/学习时回读 MDX 重新生成。
+         */
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE entries ADD COLUMN exampleAudioJson " +
+                        "TEXT NOT NULL DEFAULT '{}'",
+                )
+                db.execSQL("UPDATE entries SET contentParsed = 0")
+            }
+        }
+
+        /**
+         * 例句提取规则更新：表结构不变。
+         * 旧词条按旧规则缓存了例句与音频映射，标记为未解析，首次查词/学习时重新生成。
+         */
+        private val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE entries SET contentParsed = 0")
+            }
+        }
+
         private val MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -221,6 +281,10 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_9_10,
             MIGRATION_10_11,
             MIGRATION_11_12,
+            MIGRATION_12_13,
+            MIGRATION_13_14,
+            MIGRATION_14_15,
+            MIGRATION_15_16,
         )
 
         @Volatile

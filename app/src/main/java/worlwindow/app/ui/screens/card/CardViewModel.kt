@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import worlwindow.app.WorlWindowApplication
 import worlwindow.app.audio.AudioAccent
 import worlwindow.app.audio.AudioRepository
@@ -59,6 +60,8 @@ import java.util.concurrent.ConcurrentHashMap
 data class CardContent(
     val wordKey: String,
     val displayWord: String,
+    /** 本卡内容来自哪本词典（全局词表临时复习时逐词不同）。 */
+    val dictionaryId: String? = null,
     val familiarity: Int = 0,
     /** 当前复习间隔（天），0 表示尚未排期。 */
     val intervalDays: Int = 0,
@@ -91,13 +94,13 @@ data class CardUiState(
     val loading: Boolean = true,
     val dictionaryId: String = "",
     val dictionaryName: String = "",
-    val mode: StudyMode = StudyMode.GOAL,
     /** 顶部进度 a：当前队列中已完成的卡片数（currentIndex）。 */
     val a: Int = 0,
     /** 顶部进度 b：今日卡片总数（含动态插入的重现卡）。 */
     val b: Int = 0,
+    /** 队列已学完：最后一张卡抛出后不再回中（完成弹窗同时出现）。 */
+    val queueFinished: Boolean = false,
     val canUndo: Boolean = false,
-    val exhausted: Boolean = false,
     val quickLearnEnabled: Boolean = false,
     val contentOrder: ContentOrder = ContentOrder.TITLE_FIRST,
     val buttonOrder: List<QuickButton> = AppSettings.DEFAULT_PORTRAIT_BUTTON_ORDER,
@@ -113,10 +116,27 @@ data class CardUiState(
     val gestureAngleDegrees: Int = AppSettings.DEFAULT_GESTURE_ANGLE_DEGREES,
     /** 摇一摇灵敏度（需求 五.12）。 */
     val shakeSensitivity: Float = AppSettings.DEFAULT_SHAKE_SENSITIVITY,
-    /** 达成每日目标的即时弹窗（固定文案，仅一次）。 */
-    val showCompletionDialog: Boolean = false,
-    /** 队列无卡可学（未选词典或当日队列为空）。 */
-    val emptyQueue: Boolean = false,
+    /** 学完队列时的完成提示；null 表示无需提示。 */
+    val completion: StudyCompletion? = null,
+)
+
+/** 完成提示类型：决定弹窗文案。 */
+enum class StudyCompletionKind {
+    /** 第一次达成每日目标。 */
+    GOAL,
+
+    /** 今日内容复习学完。 */
+    REVIEW,
+
+    /** 补充学习学完。 */
+    EXTRA,
+}
+
+/** 学完队列时的完成提示。 */
+data class StudyCompletion(
+    val kind: StudyCompletionKind,
+    /** 本次涉及的单词数（补充学习文案使用）。 */
+    val wordCount: Int = 0,
 )
 
 /** 详情导航事件：单词 + 学习词典 id（下滑手势）。 */
@@ -157,11 +177,17 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     private lateinit var settings: AppSettings
     private var today: Long = 0L
-    private var sessionSnapshot: SessionSnapshot? = null
     private var exited = false
+
+    /** 从词表发起的临时复习：不读写每日会话缓存，进程内有效。 */
+    private var temporaryReview = false
+    private var tempDictionaryByWord: Map<String, String> = emptyMap()
 
     /** 搜索期间被暂停的快速学习开关状态（退出搜索后恢复）。 */
     private var quickLearnBeforeSearch = false
+
+    /** 进入详情期间暂停的快速学习：返回卡片页后重新计时恢复。 */
+    private var quickLearnPausedForDetail = false
 
     private var advanceJob: Job? = null
 
@@ -245,6 +271,27 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         while (detailEvents.tryReceive().isSuccess) Unit
     }
 
+    /**
+     * 返回学习页的一次性事件：队列为空、学完或背屏完成时由 ViewModel 发起。
+     *
+     * CONFLATED：界面不在前台时最多积压一次，不会连续返回多个页面。
+     */
+    private val exitEvents = Channel<Unit>(Channel.CONFLATED)
+
+    /** receiveAsFlow 支持每次 collect 重新接收。 */
+    val exitToStudy: Flow<Unit> = exitEvents.receiveAsFlow()
+
+    /** 请求界面返回学习页：一次性事件，[requestExit] 已保证只发一次。 */
+    private fun sendExitEvent() {
+        exitEvents.trySend(Unit)
+    }
+
+    /** 没有可学内容（未选词典、词典不可用或队列为空）：结束加载并返回学习页。 */
+    private fun exitWithNothingToStudy() {
+        _state.value = CardUiState(loading = false)
+        requestExit()
+    }
+
     /** 词条内容缓存：重现卡不重复读库；容量有上限，长时间学习不会无限增长。 */
     private val contentCache = object : LinkedHashMap<String, CardContent?>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CardContent?>?): Boolean =
@@ -262,28 +309,58 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 throw error
             } catch (error: Throwable) {
                 AppLog.e(TAG, "setup failed", error)
-                _state.value = CardUiState(loading = false, emptyQueue = true)
+                exitWithNothingToStudy()
             }
         }
     }
 
     // ------------------------------------------------------------------ 手势
 
-    /** 右滑认识 / 上滑很熟悉；左滑撤回在 [undo]。 */
+    /** 右滑认识 / 上滑很熟悉；左滑撤回在 [undo]。临时复习中左右滑只切换卡片。 */
     fun onSwipe(direction: SwipeDirection) {
+        if (temporaryReview) {
+            when (direction) {
+                SwipeDirection.RIGHT -> {
+                    playSwipeSoundNonBlocking()
+                    vibrate()
+                    // 最后一张再右滑：没有下一张，直接结束临时复习。
+                    if (controller.state.currentIndex >= controller.state.cards.lastIndex) {
+                        requestExit()
+                    } else {
+                        navigateTemp(1)
+                    }
+                }
+                SwipeDirection.LEFT -> {
+                    playSwipeSoundNonBlocking()
+                    vibrate()
+                    navigateTemp(-1)
+                }
+                SwipeDirection.UP -> perform(StudyAction.VERY_FAMILIAR)
+                SwipeDirection.DOWN -> openCurrentDetail()
+            }
+            return
+        }
         when (direction) {
             SwipeDirection.RIGHT -> perform(StudyAction.KNOWN)
             SwipeDirection.UP -> perform(StudyAction.VERY_FAMILIAR)
             SwipeDirection.LEFT -> undo()
-            // 下滑进详情：导航事件由 UI 消费（横屏已取消下滑，需求 十二.6）。
-            SwipeDirection.DOWN -> {
-                val current = controller.state.currentCard ?: return
-                val dictionaryId = _state.value.dictionaryId
-                AppLog.d(TAG, "下滑查看详情 ${current.displayWord}（词典 $dictionaryId）")
-                viewModelScope.launch {
-                    detailEvents.send(CardDetailRequest(current.displayWord, dictionaryId))
-                }
-            }
+            SwipeDirection.DOWN -> openCurrentDetail()
+        }
+    }
+
+    /** 临时复习的左右导航：只移动下标，不改写单词进度。 */
+    private fun navigateTemp(delta: Int) {
+        controller.moveTo(controller.state.currentIndex + delta)
+        mirrorSessionState()
+    }
+
+    /** 下滑进详情：导航事件由 UI 消费（横屏已取消下滑，需求 十二.6）。 */
+    private fun openCurrentDetail() {
+        val current = controller.state.currentCard ?: return
+        val dictionaryId = _card.value?.dictionaryId ?: _state.value.dictionaryId
+        AppLog.d(TAG, "下滑查看详情 ${current.displayWord}（词典 $dictionaryId）")
+        viewModelScope.launch {
+            detailEvents.send(CardDetailRequest(current.displayWord, dictionaryId))
         }
     }
 
@@ -323,7 +400,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                             current.pronounceWord,
                         ),
                         accent = settings.accent,
-                        globalLibraryUri = globalLibraryUriFor(settings.accent),
+                        globalLibraryUris = globalLibrariesFor(settings.accent),
                     )
                 }
             } catch (error: CancellationException) {
@@ -343,14 +420,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         cancelAutoPronounce()
         viewModelScope.launch {
             try {
-                playTracked {
-                    audioRepository.playPronunciation(
-                        wordKey = current.pronounceWord,
-                        accent = accent,
-                        dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
-                        soundRefs = current.soundRefs,
-                    )
-                }
+                playTracked { playCardPronunciation(current, accent) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -359,6 +429,48 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    /**
+     * 卡片发音：先当前学习词典，再全局发音库。
+     *
+     * 词典内优先用卡片词自己的 soundRefs（已按单词归属排序：跳转别名或派生词
+     * 自己的音频在最前），其次才猜目标词的文件名；都没有才查全局库
+     * （先别名，后跳转目标词），未配置全局库才静音。
+     */
+    private suspend fun playCardPronunciation(
+        content: CardContent,
+        accent: Accent = settings.accent,
+    ): Long {
+        val dictionaryId = (content.dictionaryId ?: _state.value.dictionaryId)
+            .takeIf { it.isNotEmpty() }
+        val dictionary = audioRepository.playPronunciation(
+            wordKey = content.wordKey,
+            accent = accent,
+            dictionaryId = dictionaryId,
+            soundRefs = content.soundRefs,
+        )
+        if (dictionary > 0L) return dictionary
+        if (content.pronounceWord != content.wordKey) {
+            val target = audioRepository.playPronunciation(
+                wordKey = content.pronounceWord,
+                accent = accent,
+                dictionaryId = dictionaryId,
+            )
+            if (target > 0L) return target
+        }
+        val globalAlias = playGlobalAudio(content.wordKey, accent)
+        if (globalAlias > 0L) return globalAlias
+        if (content.pronounceWord == content.wordKey) return 0L
+        return playGlobalAudio(content.pronounceWord, accent)
+    }
+
+    /** 全局发音库按头词索引：查不到返回 0（未配置全局库也为 0）。 */
+    private suspend fun playGlobalAudio(word: String, accent: Accent): Long =
+        audioRepository.playGlobalPronunciation(
+            wordKeys = listOf(word),
+            accent = accent,
+            globalLibraryUris = globalLibrariesFor(accent),
+        )
 
     /** 快速学习开关切换（需求 八.10：图标状态由 UI 读取）。 */
     fun onToggleQuickLearn() {
@@ -489,6 +601,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             dictionaryName = dictionary.name,
             mddUris = dictionary.mddUris,
             folderFiles = folderFiles,
+            preferBritishExamples = settings.accent == Accent.BRITISH,
         )
         return ArticleSection(dictionary.id, dictionary.name, html)
     }
@@ -520,7 +633,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val name = resolveDictionaryResourceName(url) ?: return@launch
                 val provider = mddProviderFor(dictionaryId) ?: return@launch
-                audioRepository.playResource(provider, name)
+                // 英音优先、缺失回退美音；非 TTS/OALDPE 命名保持原样。
+                val candidates = audioRepository.preferAccent(name, settings.accent)
+                audioRepository.playFirstResource(provider, candidates)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -545,6 +660,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 摇一摇：等同左滑撤回，恢复策略由第 6 层策略决定（需求 八.7–8；背屏模式沿用，需求 九.5）。 */
     fun onShake() {
+        if (temporaryReview) {
+            playSwipeSoundNonBlocking()
+            vibrate()
+            navigateTemp(-1)
+            return
+        }
         val ql = quickLearn ?: return
         val now = System.currentTimeMillis()
         val decision = ql.onShake(now)
@@ -585,13 +706,54 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 退出搜索：恢复快速学习状态。 */
     fun onSearchInactive() {
-        val ql = quickLearn ?: return
-        if (quickLearnBeforeSearch && !ql.enabled) {
-            ql.setEnabled(true)
-            _state.value = _state.value.copy(quickLearnEnabled = true)
+        if (restoreQuickLearnAfterSearch()) {
             scheduleQuickLearnAdvance(resetFeedback = true)
         }
+    }
+
+    /**
+     * 卡片页离开组合（下划或搜索候选进入详情等）：快速学习暂停，开关状态保持不变。
+     * 返回卡片页时由 [onCardScreenShown] 重新计时恢复。
+     */
+    fun onCardScreenHidden() {
+        val ql = quickLearn ?: return
+        if (exited || backScreenActive || quickLearnPausedForDetail || !ql.enabled) return
+        quickLearnPausedForDetail = true
+        advanceJob?.cancel()
+        advanceJob = null
+    }
+
+    /**
+     * 返回卡片页：恢复离开前的快速学习并重新计时（避免返回瞬间跳卡）。
+     * 搜索层不跨页面保留，搜索造成的暂停也在这里一并还原。
+     */
+    fun onCardScreenShown() {
+        if (exited) return
+        val ql = quickLearn ?: return
+        val searchPaused = restoreQuickLearnAfterSearch()
+        val detailPaused = quickLearnPausedForDetail
+        quickLearnPausedForDetail = false
+        if ((searchPaused || detailPaused) && !backScreenActive && ql.enabled) {
+            scheduleQuickLearnAdvance(resetFeedback = true)
+        }
+    }
+
+    /** 背屏学习模式是否进行中（锁屏时摇一摇只在背屏模式下生效）。 */
+    fun isBackScreenMode(): Boolean = backScreen.active.value
+
+    /**
+     * 还原搜索期间的快速学习暂停（只改开关、不启动计时）。
+     *
+     * @return 是否确实还原了一次暂停（开关本来就开着时返回 false，不重复计时）
+     */
+    private fun restoreQuickLearnAfterSearch(): Boolean {
+        if (!quickLearnBeforeSearch) return false
         quickLearnBeforeSearch = false
+        val ql = quickLearn ?: return false
+        if (ql.enabled) return false
+        ql.setEnabled(true)
+        _state.value = _state.value.copy(quickLearnEnabled = true)
+        return true
     }
 
     /** 卡片页内查词任务：新输入总是取消旧查询，保证 g → go → good 逐键即时响应。 */
@@ -625,10 +787,21 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------------ 退出
 
-    /** 返回键退出：立即写回队列与当前卡缓存（需求 六.8），释放播放器，结束背屏会话。 */
-    fun onExit() {
-        if (exited) return
+    /** 已请求退出：重复的返回键/自动返回不再触发。 */
+    private var exitRequested = false
+
+    /**
+     * 请求退出学习（返回键、学完返回、队列为空）。
+     *
+     * 先停止后续操作与反馈，等手上未落库的操作写完（有超时兜底），
+     * 再保存队列位置、释放播放器，最后通知界面弹栈（需求 六.8）。
+     */
+    fun requestExit() {
+        if (exitRequested) return
+        exitRequested = true
+        // 标记已退出：排队中的操作不再执行，界面的暂停/恢复逻辑也不再参与。
         exited = true
+        if (temporaryReview) container.temporaryReviewHolder.clear()
         backScreen.onStudySessionActive(false)
         // 背屏循环可能正在朗读：先停掉再释放播放器，避免释放与播放并发。
         backScreenJob?.cancel()
@@ -638,15 +811,24 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         autoPronounceJob?.cancel()
         cardDisplayJob?.cancel()
         prefetchJob?.cancel()
-        persistCacheAsync()
-        audioRepository.release()
+        viewModelScope.launch {
+            // 等在途的学习操作落库：否则返回后 ViewModel 被清理，最后一次写入会被取消。
+            withTimeoutOrNull(EXIT_DRAIN_TIMEOUT_MS) { actionMutex.withLock { } }
+            persistCacheAsync()
+            audioRepository.release()
+            sendExitEvent()
+        }
     }
 
-    fun onCompletionDialogDismissed() {
-        _state.value = _state.value.copy(showCompletionDialog = false)
+    /** 关闭完成提示：清除提示并返回学习页（用户点击或 7 秒自动关闭）。 */
+    fun onCompletionDismissed() {
+        if (_state.value.completion == null) return
+        _state.value = _state.value.copy(completion = null)
+        requestExit()
     }
 
     override fun onCleared() {
+        if (temporaryReview) container.temporaryReviewHolder.clear()
         if (!exited) {
             backScreen.onStudySessionActive(false)
             // 进程被杀等非返回键退出路径：同样保存缓存并释放播放器。
@@ -666,6 +848,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
      * 会话快照在主线程同步取出，避免写入期间新会话开始导致串数据。
      */
     private fun persistCacheAsync() {
+        if (temporaryReview) return
         val dictionaryId = _state.value.dictionaryId
         if (dictionaryId.isEmpty()) return
         val sessionState = controller.state
@@ -691,57 +874,73 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         today = TimeUtils.todayEpochDay()
         sessionManager.settleIfNeeded(today)
 
-        val dictionaryId = settings.studyDictionaryId
+        val temp = container.temporaryReviewHolder.session
+        temporaryReview = temp != null
+        tempDictionaryByWord = temp?.dictionaryByWord.orEmpty()
+        val dictionaryId = temp?.dictionaryByWord?.values?.firstOrNull()
+            ?: settings.studyDictionaryId
         val dictionary = dictionaryId?.let { dictionaryRepository.findById(it) }
-        if (dictionaryId == null || dictionary == null) {
-            _state.value = CardUiState(loading = false, emptyQueue = true)
+        if (!temporaryReview && dictionary == null) {
+            exitWithNothingToStudy()
             return
         }
 
-        val cached = cache.restore(today, dictionaryId)
-        val session = sessionManager.todaySnapshot(today)
-            ?: SessionSnapshot(
-                dateEpochDay = today,
-                sourceDictionaryId = dictionaryId,
+        if (temp != null) {
+            // 临时复习：队列来自词表，复用“今日内容复习”的计数语义，
+            // 不读写每日会话缓存；固定队列、每张卡只记第一次操作。
+            val queue = temp.queue
+            if (queue.isEmpty()) {
+                exitWithNothingToStudy()
+                return
+            }
+            val session = sessionManager.todaySnapshot(today)
+                ?: SessionSnapshot(dateEpochDay = today, sourceDictionaryId = dictionaryId)
+            AppLog.i(
+                TAG,
+                "开始临时复习 队列=${queue.size} 起始=${temp.startIndex} 词典=${dictionaryId.orEmpty()}",
             )
-        sessionSnapshot = session
-        val mode = cached?.mode ?: StudyMode.GOAL
-        val queue = cached?.queueWords ?: session.goalWords
-        if (queue.isEmpty()) {
-            _state.value = CardUiState(
-                loading = false,
-                dictionaryId = dictionaryId,
-                dictionaryName = dictionary.name,
+            controller.start(
+                session = session,
+                mode = StudyMode.CONTENT_REVIEW,
+                queueWords = queue,
+                currentIndex = temp.startIndex.coerceIn(0, queue.lastIndex),
+                displayWords = temp.displayWords,
+                allowReappearance = false,
+                rateOnce = true,
+            )
+        } else {
+            val cached = cache.restore(today, dictionaryId!!)
+            val session = sessionManager.todaySnapshot(today)
+                ?: SessionSnapshot(
+                    dateEpochDay = today,
+                    sourceDictionaryId = dictionaryId,
+                )
+            val mode = cached?.mode ?: StudyMode.GOAL
+            val queue = cached?.queueWords ?: session.goalWords
+            if (queue.isEmpty()) {
+                exitWithNothingToStudy()
+                return
+            }
+
+            AppLog.i(
+                TAG,
+                "开始学习 词典=${dictionary?.name} 队列=${queue.size} 模式=$mode " +
+                    "恢复缓存=${cached != null} 起始下标=${cached?.currentIndex ?: 0}",
+            )
+            val displayWords = loadDisplayWords(dictionaryId, queue)
+            controller.start(
+                session = session,
                 mode = mode,
-                emptyQueue = true,
-                contentOrder = settings.contentOrder,
-                buttonOrder = settings.portraitButtonOrder,
-                landscapeButtonOrder = settings.landscapeButtonOrder,
-                wordLetterSpacingEm = settings.wordLetterSpacingEm,
-                wordFontSizeSp = settings.wordFontSizeSp,
-                wordColorArgb = settings.wordColorArgb,
+                queueWords = queue,
+                currentIndex = cached?.currentIndex ?: 0,
+                displayWords = displayWords,
             )
-            return
         }
-
-        AppLog.i(
-            TAG,
-            "开始学习 词典=${dictionary.name} 队列=${queue.size} 模式=$mode " +
-                "恢复缓存=${cached != null} 起始下标=${cached?.currentIndex ?: 0}",
-        )
-        val displayWords = loadDisplayWords(dictionaryId, queue)
-        controller.start(
-            session = session,
-            mode = mode,
-            queueWords = queue,
-            currentIndex = cached?.currentIndex ?: 0,
-            displayWords = displayWords,
-        )
         quickLearn = container.createQuickLearnController(settings)
         // 预热全局发音库（只解析文件夹与 MDD 列表），底部喇叭首次点击不再等待 SAF 扫描。
         viewModelScope.launch {
             audioRepository.prewarmGlobalLibrary(
-                globalLibraryUriFor(settings.accent),
+                globalLibrariesFor(settings.accent),
                 settings.accent,
             )
         }
@@ -775,9 +974,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
         _state.value = CardUiState(
             loading = false,
-            dictionaryId = dictionaryId,
-            dictionaryName = dictionary.name,
-            mode = mode,
+            dictionaryId = dictionaryId.orEmpty(),
+            dictionaryName = dictionary?.name ?: "临时复习",
             contentOrder = settings.contentOrder,
             buttonOrder = settings.portraitButtonOrder,
             landscapeButtonOrder = settings.landscapeButtonOrder,
@@ -852,6 +1050,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         ) ?: CardContent(
             wordKey = card.wordKey,
             displayWord = card.displayWord,
+            dictionaryId = if (temporaryReview) {
+                tempDictionaryByWord[card.wordKey] ?: _state.value.dictionaryId
+            } else {
+                _state.value.dictionaryId
+            },
             reappearance = card.reappearance,
             placeholder = true,
             presentationId = presentationId,
@@ -868,7 +1071,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         val session = controller.state
         val delta = when (direction) {
             SwipeDirection.RIGHT, SwipeDirection.UP -> 1
-            SwipeDirection.LEFT -> if (session.canUndo) -1 else return null
+            SwipeDirection.LEFT -> if (temporaryReview || session.canUndo) -1 else return null
             SwipeDirection.DOWN -> return null
         }
         val index = session.currentIndex + delta
@@ -949,17 +1152,13 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         if (controller.state.goalJustCompleted) {
             quickLearn?.onGoalCompleted()
             backScreen.quickLearnEnabled = false
-            if (backScreenActive) {
-                // 背屏模式：目标完成静默停止，不显示弹窗（需求 六.5、九.9）。
-                _state.value = _state.value.copy(quickLearnEnabled = false, showCompletionDialog = false)
-                sessionSnapshot?.let { sessionManager.markCelebrated(it) }
-            } else {
-                _state.value = _state.value.copy(
-                    quickLearnEnabled = false,
-                    showCompletionDialog = true,
-                )
-                sessionSnapshot?.let { sessionManager.markCelebrated(it) }
-            }
+            _state.value = _state.value.copy(quickLearnEnabled = false)
+            sessionManager.markCelebrated(today)
+        }
+        if (controller.state.exhausted) {
+            // 队列学完：收尾快速学习，再按模式给出完成提示或直接返回。
+            finishQuickLearn()
+            onQueueFinished()
         }
         if (backScreenActive) return
         if (quickLearn?.enabled == true && !controller.state.exhausted) {
@@ -972,6 +1171,36 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             advanceJob?.cancel()
         }
+    }
+
+    /**
+     * 队列学完：按模式给出完成提示（弹窗关闭后返回学习页）。
+     *
+     * 背屏模式下界面在锁屏之后、弹窗无法显示：不提示，等背屏循环收尾后直接返回学习页。
+     */
+    private fun onQueueFinished() {
+        if (temporaryReview) {
+            requestExit()
+            return
+        }
+        if (backScreenActive) {
+            // 背屏在锁屏后，提示无法显示：直接走退出流程，解锁时已回到学习页。
+            requestExit()
+            return
+        }
+        val kind = when {
+            controller.state.goalJustCompleted -> StudyCompletionKind.GOAL
+            controller.state.mode == StudyMode.CONTENT_REVIEW -> StudyCompletionKind.REVIEW
+            controller.state.mode == StudyMode.EXTRA -> StudyCompletionKind.EXTRA
+            else -> return
+        }
+        val wordCount = if (kind == StudyCompletionKind.EXTRA) {
+            // 实际学过的不同单词数（重现卡不重复计数）。
+            controller.state.cards.mapTo(HashSet()) { it.wordKey }.size
+        } else {
+            0
+        }
+        _state.value = _state.value.copy(completion = StudyCompletion(kind, wordCount))
     }
 
     /** 把 engine 会话状态镜像到 UI 状态流；切卡立即展示，内容/发音后台异步处理。 */
@@ -1047,6 +1276,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             ) ?: CardContent(
                 wordKey = card.wordKey,
                 displayWord = card.displayWord,
+                dictionaryId = if (temporaryReview) {
+                    tempDictionaryByWord[card.wordKey] ?: _state.value.dictionaryId
+                } else {
+                    _state.value.dictionaryId
+                },
                 reappearance = card.reappearance,
                 placeholder = true,
                 presentationId = presentationId,
@@ -1141,14 +1375,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val duration = withTimeoutOrNull(AUTO_PRONOUNCE_TIMEOUT_MS) {
-                    playTracked {
-                        audioRepository.playPronunciation(
-                            wordKey = content.pronounceWord,
-                            accent = settings.accent,
-                            dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
-                            soundRefs = content.soundRefs,
-                        )
-                    }
+                    playTracked { playCardPronunciation(content) }
                 }
                 lastAutoPronounceDurationMs = duration ?: 0L
                 if (duration == null) _pronouncing.value = false
@@ -1199,10 +1426,16 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         if (contentCache.containsKey(card.wordKey)) return contentCache[card.wordKey]
         val loaded = withContext(Dispatchers.IO) {
             try {
-                val dictionaryId = _state.value.dictionaryId
+                val dictionaryId = if (temporaryReview) {
+                    tempDictionaryByWord[card.wordKey] ?: _state.value.dictionaryId
+                } else {
+                    _state.value.dictionaryId
+                }
                 // 含正文：索引导入的词条在此首次回读 MDX 并解析，之后直接读库。
+                // 取全部候选（默认上限）：同一词头可能既有普通词条又有纯跳转词条，
+                // 只取第一条会永远读不到有内容的那个。
                 val entry = dictionaryRepository
-                    .findExactEntriesWithContent(dictionaryId, card.wordKey, 1)
+                    .findExactEntriesWithContent(dictionaryId, card.wordKey, CARD_ENTRY_CANDIDATES)
                     .firstOrNull()
                 val progress = progressRepository.findProgress(card.wordKey)
                 // 卡片只列出中文意思；旧版本导入的数据在此同样过滤纯英文释义行。
@@ -1210,14 +1443,19 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                     entry?.let { parseJsonArray(it.definitionsJson) }.orEmpty(),
                 )
                 val examples = entry?.let { parseJsonArray(it.examplesJson) }.orEmpty()
+                // 跳转卡的正文属于目标词：优先显示卡片词自己的音标（runon 区块内）。
+                val ownPhonetic = entry?.let {
+                    phoneticsOfWord(it.phoneticsByWordJson, card.wordKey)
+                }
                 CardContent(
                     wordKey = card.wordKey,
                     displayWord = entry?.word ?: card.displayWord,
+                    dictionaryId = entry?.dictionaryId ?: dictionaryId,
                     familiarity = progress?.familiarity ?: 0,
                     intervalDays = progress?.intervalDays ?: 0,
                     errorCount = progress?.errorCount ?: 0,
-                    phoneticUk = entry?.phoneticUk,
-                    phoneticUs = entry?.phoneticUs,
+                    phoneticUk = if (ownPhonetic != null) ownPhonetic.first else entry?.phoneticUk,
+                    phoneticUs = if (ownPhonetic != null) ownPhonetic.second else entry?.phoneticUs,
                     definitions = definitions.take(AppConstants.MAX_DEFINITION_LINES_ON_CARD),
                     hasMoreDefinitions = definitions.size > AppConstants.MAX_DEFINITION_LINES_ON_CARD,
                     // 优先纯英文例句（词典常把英文例句与其中文翻译放在同一块），没有再退回第一条。
@@ -1225,7 +1463,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                         it.isNotBlank() && !DefinitionFilter.containsChinese(it)
                     } ?: examples.firstOrNull { it.isNotBlank() },
                     reappearance = card.reappearance,
-                    soundRefs = entry?.let(::soundRefsOf) ?: emptyList(),
+                    soundRefs = entry?.let { soundRefsOf(it, card.wordKey) } ?: emptyList(),
                     pronounceWord = entry?.redirectTarget?.takeIf { it.isNotBlank() }
                         ?: card.wordKey,
                 )
@@ -1237,6 +1475,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 CardContent(
                     wordKey = card.wordKey,
                     displayWord = card.displayWord,
+                    dictionaryId = tempDictionaryByWord[card.wordKey] ?: _state.value.dictionaryId,
                     reappearance = card.reappearance,
                 )
             }
@@ -1254,11 +1493,38 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** sound:// 引用：优先按需解析时保存的列表；旧版本数据未保存时从原文即时提取。 */
-    private fun soundRefsOf(entry: EntryEntity): List<String> {
-        parseJsonArray(entry.soundRefsJson).takeIf { it.isNotEmpty() }?.let { return it }
-        return entry.rawHtml.takeIf { it.isNotBlank() }?.let(MdxArticleParser::soundRefs) ?: emptyList()
+    /**
+     * sound:// 引用：优先按需解析时保存的列表；旧版本数据未保存时从原文即时提取。
+     *
+     * 卡片词自己的音频（跳转别名或派生词，词条 HTML 中按 title 归属）排在最前，
+     * 避免读到同一词条里主词的音频。
+     */
+    private fun soundRefsOf(entry: EntryEntity, cardWord: String): List<String> {
+        val all = parseJsonArray(entry.soundRefsJson).takeIf { it.isNotEmpty() }
+            ?: entry.rawHtml.takeIf { it.isNotBlank() }?.let(MdxArticleParser::soundRefs)
+            ?: return emptyList()
+        val own = soundRefsOfWord(entry.soundRefsByWordJson, cardWord)
+        return if (own.isEmpty()) all else own + all.filterNot { it in own }
     }
+
+    /** soundRefsByWordJson 中某个单词的音频引用；缺失或格式异常返回空列表。 */
+    private fun soundRefsOfWord(json: String, word: String): List<String> = runCatching {
+        val refs = JSONObject(json).optJSONArray(WordKey.of(word)) ?: return emptyList()
+        buildList {
+            for (index in 0 until refs.length()) {
+                refs.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    /** phoneticsByWordJson 中某个单词的音标（英, 美）；缺失或格式异常返回 null。 */
+    private fun phoneticsOfWord(json: String, word: String): Pair<String?, String?>? =
+        runCatching {
+            val phonetic = JSONObject(json).optJSONObject(WordKey.of(word)) ?: return null
+            val uk = phonetic.optString("uk").takeIf { it.isNotBlank() }
+            val us = phonetic.optString("us").takeIf { it.isNotBlank() }
+            if (uk == null && us == null) null else uk to us
+        }.getOrNull()
 
     /** JSON 数组字符串 → 非空字符串列表；格式异常返回空列表。 */
     private fun parseJsonArray(json: String): List<String> = runCatching {
@@ -1397,22 +1663,15 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 按设置的顺序朗读当前卡：英文用 MDD（优先级同普通模式），中文用系统 TTS 读第一个中文翻译。 */
+    /** 按设置的顺序朗读当前卡：英文用 MDD（优先级同普通模式），中文用系统 TTS 读第一个括号外的连续中文串。 */
     private suspend fun speakBackScreenCard(content: CardContent) {
         val english: suspend () -> Unit = {
-            val durationMs = playTracked {
-                audioRepository.playPronunciation(
-                    wordKey = content.pronounceWord,
-                    accent = settings.accent,
-                    dictionaryId = _state.value.dictionaryId.takeIf { it.isNotEmpty() },
-                    soundRefs = content.soundRefs,
-                )
-            }
+            val durationMs = playTracked { playCardPronunciation(content) }
             // 无英文音频时静音（durationMs = 0）。
             if (durationMs > 0L) delay(durationMs)
         }
         val chinese: suspend () -> Unit = {
-            val text = firstChineseTranslation(content)
+            val text = firstChineseSpeech(content)
             // 无可用中文 TTS 或语音包时静音，不提示（需求 九.7）。
             if (text != null) ttsSpeaker.speak(text)
         }
@@ -1425,11 +1684,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 第一个中文翻译：去掉 HTML 标签与词性标记后的首条非空释义。 */
-    private fun firstChineseTranslation(content: CardContent): String? =
+    /** 背屏中文朗读文本：所有释义行中第一个括号外的连续中文串。 */
+    private fun firstChineseSpeech(content: CardContent): String? =
         content.definitions.asSequence()
-            .map { definition -> HTML_TAG_REGEX.replace(definition, "").trim() }
-            .firstOrNull { it.isNotEmpty() }
+            .map { definition -> HTML_TAG_REGEX.replace(definition, "") }
+            .mapNotNull(::firstChineseRun)
+            .firstOrNull()
 
     /** 音量下键：仅当快速学习开启时标记“不认识”（规则同普通模式），然后朗读新卡（需求 九.5）。 */
     private fun onBackScreenVolumeDown() {
@@ -1445,13 +1705,20 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 只刷新顶部进度、可撤回与完成状态，不触发自动发音。 */
     private fun mirrorSessionNumbers(sessionState: StudySessionState = controller.state) {
+        val dictionaryId = if (temporaryReview) {
+            sessionState.currentCard?.let { tempDictionaryByWord[it.wordKey] }
+                ?: _state.value.dictionaryId
+        } else {
+            _state.value.dictionaryId
+        }
         _state.value = _state.value.copy(
+            dictionaryId = dictionaryId,
             // 顶部搜索框即进度条：已完成卡片数 / 今日卡片总数。
             // b 随重现卡增减动态变化，每滑一张卡 a 都会前进。
             a = sessionState.currentIndex,
             b = sessionState.cards.size,
+            queueFinished = sessionState.exhausted,
             canUndo = sessionState.canUndo,
-            exhausted = sessionState.exhausted,
         )
     }
 
@@ -1524,9 +1791,18 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun globalLibraryUriFor(accent: Accent): String? = when (accent) {
-        Accent.BRITISH -> settings.globalBritishAudioLibraryUri
-        Accent.AMERICAN -> settings.globalAmericanAudioLibraryUri
+    /** 全局发音库（第一、第二、第三，按顺序尝试）。 */
+    private fun globalLibrariesFor(accent: Accent): List<String> = when (accent) {
+        Accent.BRITISH -> listOfNotNull(
+            settings.globalBritishAudioLibraryUri,
+            settings.globalBritishAudioLibraryUri2,
+            settings.globalBritishAudioLibraryUri3,
+        )
+        Accent.AMERICAN -> listOfNotNull(
+            settings.globalAmericanAudioLibraryUri,
+            settings.globalAmericanAudioLibraryUri2,
+            settings.globalAmericanAudioLibraryUri3,
+        )
     }
 
     // ------------------------------------------------------------ 快速学习调度
@@ -1534,6 +1810,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * 安排下一次自动推进（需求 八.5）：当前卡反馈（动画 + 音效 + 自动发音，
      * 第 9 层接入真实时长）结束后，再等待设置间隔。
+     *
+     * 卡片页已离开（详情页）时不再安排：正在进行的一次推进落库后也会走到这里，
+     * 不拦的话会重新拉起计时循环，导致详情页期间继续自动切卡。
      */
     private fun scheduleQuickLearnAdvance(
         resetFeedback: Boolean,
@@ -1541,7 +1820,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         pronunciationDurationMs: Long = 0L,
     ) {
         val ql = quickLearn ?: return
-        if (!ql.enabled || controller.state.exhausted) return
+        if (exited || !ql.enabled || quickLearnPausedForDetail || controller.state.exhausted) return
         advanceJob?.cancel()
         if (resetFeedback) {
             ql.onCardFeedbackStarted(
@@ -1554,12 +1833,16 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         advanceJob = viewModelScope.launch { quickLearnTickerLoop() }
     }
 
-    /** 按住屏幕暂停后松开：不重置反馈时长，仅重启计时循环。 */
-    private fun restartQuickLearnTicker() {
+    /** 按住屏幕松开 / 摇一摇暂停结束：不重置反馈时长，仅重启计时循环。 */
+    private fun restartQuickLearnTicker() = scheduleQuickLearnAdvance(resetFeedback = false)
+
+    /** 队列学完：关闭快速学习（没有可推进的卡），背屏模式同步退出。 */
+    private fun finishQuickLearn() {
         val ql = quickLearn ?: return
-        if (!ql.enabled || controller.state.exhausted) return
-        advanceJob?.cancel()
-        advanceJob = viewModelScope.launch { quickLearnTickerLoop() }
+        if (!ql.enabled) return
+        ql.setEnabled(false)
+        backScreen.quickLearnEnabled = false
+        _state.value = _state.value.copy(quickLearnEnabled = false)
     }
 
     private suspend fun quickLearnTickerLoop() {
@@ -1605,6 +1888,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         /** 背屏模式摇一摇暂停窗口的轮询间隔。 */
         const val SHAKE_PAUSE_POLL_MS = 200L
 
+        /** 退出前等待在途操作落库的最长时间：正常只需几毫秒。 */
+        const val EXIT_DRAIN_TIMEOUT_MS = 500L
+
         /** 词条内容缓存上限（张）。 */
         const val MAX_CACHED_CARDS = 64
 
@@ -1613,6 +1899,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
         /** 单本词典最多拼接的词条记录数（与详情页一致）。 */
         const val SECTION_ENTRY_LIMIT = 5
+
+        /**
+         * 学习卡精确取词时最多解析的候选词条数。
+         * 同一词头可能同时有普通词条和纯跳转词条，只取 1 条会永远读不到有内容的那个。
+         */
+        const val CARD_ENTRY_CANDIDATES = 7
 
         /** 卡片页即时查词最多展示的候选项。 */
         const val MAX_SEARCH_SUGGESTIONS = 50

@@ -30,6 +30,13 @@ class StudySessionController(
     private var session: SessionSnapshot? = null
     private var undoRecord: UndoRecord? = null
 
+    /** 临时复习队列固定不变：操作后不追加当日重现卡。 */
+    private var allowReappearance = true
+
+    /** 临时复习：同一张卡只记第一次操作，回退后再次操作不再改进度。 */
+    private var rateOnce = false
+    private val ratedWords = HashSet<String>()
+
     /**
      * 开始（或恢复）一个学习会话。
      *
@@ -43,8 +50,13 @@ class StudySessionController(
         queueWords: List<String>,
         currentIndex: Int = 0,
         displayWords: Map<String, String> = emptyMap(),
+        allowReappearance: Boolean = true,
+        rateOnce: Boolean = false,
     ): StudySessionState {
         this.session = session
+        this.allowReappearance = allowReappearance
+        this.rateOnce = rateOnce
+        ratedWords.clear()
         undoRecord = null
         val seen = HashSet<String>()
         val cards = queueWords.map { word ->
@@ -82,6 +94,14 @@ class StudySessionController(
         onAdvanced: ((StudySessionState) -> Unit)? = null,
     ): StudySessionState {
         val card = state.currentCard ?: return state.copy(goalJustCompleted = false)
+        // 临时复习：同一张卡只记第一次操作；再次操作只前进，不重复写熟悉度。
+        if (rateOnce && !ratedWords.add(card.wordKey)) {
+            state = state.copy(
+                currentIndex = (state.currentIndex + 1).coerceAtMost(state.cards.size),
+                goalJustCompleted = false,
+            )
+            return state
+        }
         val today = state.dateEpochDay
         val before = progress.findProgress(card.wordKey)
         // 当日已操作过的卡按重现卡规则处理（含“今日内容复习”中的重复操作）。
@@ -123,13 +143,15 @@ class StudySessionController(
         )
 
         val cards = state.cards.toMutableList()
-        syncReappearanceCards(
-            cards = cards,
-            fromIndex = state.currentIndex,
-            wordKey = card.wordKey,
-            remaining = after.remainingToday,
-            struggling = transition.familiarity < 0,
-        )
+        if (allowReappearance) {
+            syncReappearanceCards(
+                cards = cards,
+                fromIndex = state.currentIndex,
+                wordKey = card.wordKey,
+                remaining = after.remainingToday,
+                struggling = transition.familiarity < 0,
+            )
+        }
         state = state.copy(
             cards = cards,
             currentIndex = state.currentIndex + 1,
@@ -187,6 +209,20 @@ class StudySessionController(
             operations?.markLastOperationUndone(state.dateEpochDay, record.wordKey)
         }
         if (state.mode == StudyMode.GOAL) refreshGoalProgress()
+        return state
+    }
+
+    /**
+     * 只移动当前卡位置，不改写任何单词进度（临时复习的左/右导航）。
+     * 下标限制在现有卡片范围内；不会把队列置为“已学完”。
+     */
+    fun moveTo(index: Int): StudySessionState {
+        if (state.cards.isEmpty()) return state
+        undoRecord = null
+        state = state.copy(
+            currentIndex = index.coerceIn(0, state.cards.lastIndex),
+            goalJustCompleted = false,
+        )
         return state
     }
 

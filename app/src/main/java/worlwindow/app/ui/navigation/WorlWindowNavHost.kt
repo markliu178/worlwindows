@@ -3,14 +3,18 @@ package worlwindow.app.ui.navigation
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -18,11 +22,15 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import worlwindow.app.ui.common.rememberStableSystemBars
 import worlwindow.app.ui.screens.card.CardScreen
 import worlwindow.app.ui.screens.detail.DetailScreen
 import worlwindow.app.ui.screens.dictionary.DictionaryScreen
+import worlwindow.app.ui.screens.example.ExampleStudyScreen
 import worlwindow.app.ui.screens.search.SearchScreen
 import worlwindow.app.ui.screens.study.StudyScreen
+import worlwindow.app.ui.screens.study.StudyViewModel
+import worlwindow.app.ui.screens.study.WordListScreen
 import worlwindow.app.util.AppLog
 
 /**
@@ -37,6 +45,8 @@ fun WorlWindowNavHost(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isTopLevel = TopLevelDestination.entries.any { it.route == currentRoute }
+    // 键盘期间冻结系统栏高度：系统导航栏随键盘出现/隐藏时，页面不上下跳动。
+    val systemBars = rememberStableSystemBars()
 
     LaunchedEffect(currentRoute) {
         currentRoute?.let { AppLog.i("NAV", "route=$it") }
@@ -47,9 +57,16 @@ fun WorlWindowNavHost(
         containerColor = Color.Transparent,
         // 透明容器推导不出内容色（Unspecified 会退回黑色文字），显式给出。
         contentColor = MaterialTheme.colorScheme.onBackground,
+        contentWindowInsets = systemBars,
         bottomBar = {
             if (isTopLevel) {
-                WorlWindowBottomBar(navController = navController, currentRoute = currentRoute)
+                WorlWindowBottomBar(
+                    navController = navController,
+                    currentRoute = currentRoute,
+                    windowInsets = systemBars.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                    ),
+                )
             }
         },
     ) { innerPadding ->
@@ -82,7 +99,35 @@ fun WorlWindowNavHost(
                         // 快速连点/事件积压时不叠加多个卡片页（否则会创建多个学习会话实例）。
                         navController.navigate(Routes.CARD) { launchSingleTop = true }
                     },
+                    onOpenWordList = {
+                        navController.navigate(Routes.WORD_LIST) { launchSingleTop = true }
+                    },
                 )
+            }
+            composable(Routes.WORD_LIST) { entry ->
+                // 与学习 Tab 共用同一个 ViewModel：词典卡、统计与设置保持一致。
+                val studyEntry = remember(entry) {
+                    navController.getBackStackEntry(Routes.STUDY)
+                }
+                val studyViewModel: StudyViewModel = viewModel(viewModelStoreOwner = studyEntry)
+                WordListScreen(
+                    viewModel = studyViewModel,
+                    onBack = { navController.popBackStack() },
+                    onOpenDetail = { word, dictionaryId ->
+                        navController.navigate(Routes.detail(word, dictionaryId)) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onStartReview = {
+                        navController.navigate(Routes.CARD) { launchSingleTop = true }
+                    },
+                    onOpenExampleStudy = {
+                        navController.navigate(Routes.EXAMPLE) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(Routes.EXAMPLE) {
+                ExampleStudyScreen(onBack = { navController.popBackStack() })
             }
             composable(Routes.DICTIONARY) {
                 DictionaryScreen()

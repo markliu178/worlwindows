@@ -132,8 +132,33 @@ class SettingsRepository(
 
     suspend fun setExtraStudyCount(count: Int) = put(
         SettingsKeys.EXTRA_STUDY_COUNT,
-        count.coerceIn(1, AppSettings.MAX_EXTRA_STUDY_COUNT).toString(),
+        count.coerceIn(
+            AppSettings.MIN_EXTRA_STUDY_COUNT,
+            AppSettings.MAX_EXTRA_STUDY_COUNT,
+        ).toString(),
     )
+
+    // ------------------------------------------------------------ 例句学习
+
+    suspend fun setExampleWordCount(count: Int) = put(
+        SettingsKeys.EXAMPLE_WORD_COUNT,
+        count.coerceIn(
+            AppSettings.MIN_EXAMPLE_WORD_COUNT,
+            AppSettings.MAX_EXAMPLE_WORD_COUNT,
+        ).toString(),
+    )
+
+    suspend fun setExampleAutoIntervalMs(intervalMs: Int) = put(
+        SettingsKeys.EXAMPLE_AUTO_INTERVAL_MS,
+        intervalMs.coerceIn(
+            AppSettings.MIN_EXAMPLE_AUTO_INTERVAL_MS,
+            AppSettings.MAX_EXAMPLE_AUTO_INTERVAL_MS,
+        ).toString(),
+    )
+
+    /** 例句学习所选词典；空集表示全部取消（与“从未选择”的 null 区分）。 */
+    suspend fun setExampleDictionaryIds(ids: Set<String>) =
+        put(SettingsKeys.EXAMPLE_DICTIONARY_IDS, ids.joinToString(","))
 
     // ------------------------------------------------------------ 手势与摇一摇
 
@@ -232,6 +257,18 @@ class SettingsRepository(
 
     suspend fun setGlobalAmericanAudioLibraryUri(uri: String?) =
         putOrDelete(SettingsKeys.GLOBAL_AMERICAN_AUDIO_URI, uri?.takeIf { it.isNotBlank() })
+
+    suspend fun setGlobalBritishAudioLibraryUri2(uri: String?) =
+        putOrDelete(SettingsKeys.GLOBAL_BRITISH_AUDIO_URI_2, uri?.takeIf { it.isNotBlank() })
+
+    suspend fun setGlobalAmericanAudioLibraryUri2(uri: String?) =
+        putOrDelete(SettingsKeys.GLOBAL_AMERICAN_AUDIO_URI_2, uri?.takeIf { it.isNotBlank() })
+
+    suspend fun setGlobalBritishAudioLibraryUri3(uri: String?) =
+        putOrDelete(SettingsKeys.GLOBAL_BRITISH_AUDIO_URI_3, uri?.takeIf { it.isNotBlank() })
+
+    suspend fun setGlobalAmericanAudioLibraryUri3(uri: String?) =
+        putOrDelete(SettingsKeys.GLOBAL_AMERICAN_AUDIO_URI_3, uri?.takeIf { it.isNotBlank() })
 
     // ------------------------------------------------------------ 背屏学习模式
 
@@ -393,7 +430,30 @@ class SettingsRepository(
             extraStudyCount = values.int(
                 SettingsKeys.EXTRA_STUDY_COUNT,
                 defaults.extraStudyCount,
-            ).coerceIn(1, AppSettings.MAX_EXTRA_STUDY_COUNT),
+            ).coerceIn(
+                AppSettings.MIN_EXTRA_STUDY_COUNT,
+                AppSettings.MAX_EXTRA_STUDY_COUNT,
+            ),
+            exampleWordCount = values.int(
+                SettingsKeys.EXAMPLE_WORD_COUNT,
+                defaults.exampleWordCount,
+            ).coerceIn(
+                AppSettings.MIN_EXAMPLE_WORD_COUNT,
+                AppSettings.MAX_EXAMPLE_WORD_COUNT,
+            ),
+            exampleAutoIntervalMs = values.int(
+                SettingsKeys.EXAMPLE_AUTO_INTERVAL_MS,
+                defaults.exampleAutoIntervalMs,
+            ).coerceIn(
+                AppSettings.MIN_EXAMPLE_AUTO_INTERVAL_MS,
+                AppSettings.MAX_EXAMPLE_AUTO_INTERVAL_MS,
+            ),
+            exampleDictionaryIds = values[SettingsKeys.EXAMPLE_DICTIONARY_IDS]?.let { raw ->
+                raw.split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+            },
             gestureAngleDegrees = values.int(
                 SettingsKeys.GESTURE_ANGLE_DEGREES,
                 defaults.gestureAngleDegrees,
@@ -454,6 +514,14 @@ class SettingsRepository(
             globalBritishAudioLibraryUri = values[SettingsKeys.GLOBAL_BRITISH_AUDIO_URI]
                 ?.takeIf { it.isNotBlank() },
             globalAmericanAudioLibraryUri = values[SettingsKeys.GLOBAL_AMERICAN_AUDIO_URI]
+                ?.takeIf { it.isNotBlank() },
+            globalBritishAudioLibraryUri2 = values[SettingsKeys.GLOBAL_BRITISH_AUDIO_URI_2]
+                ?.takeIf { it.isNotBlank() },
+            globalAmericanAudioLibraryUri2 = values[SettingsKeys.GLOBAL_AMERICAN_AUDIO_URI_2]
+                ?.takeIf { it.isNotBlank() },
+            globalBritishAudioLibraryUri3 = values[SettingsKeys.GLOBAL_BRITISH_AUDIO_URI_3]
+                ?.takeIf { it.isNotBlank() },
+            globalAmericanAudioLibraryUri3 = values[SettingsKeys.GLOBAL_AMERICAN_AUDIO_URI_3]
                 ?.takeIf { it.isNotBlank() },
             backscreenSpeechOrder = values[SettingsKeys.BACKSCREEN_SPEECH_ORDER]
                 ?.let { BackscreenSpeechOrder.fromStorage(it) }

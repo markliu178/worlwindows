@@ -245,6 +245,14 @@ data class AppSettings(
     // 补充学习
     val extraStudyCount: Int = DEFAULT_EXTRA_STUDY_COUNT,
 
+    // 例句学习
+    /** 每次例句学习随机抽取的单词数。 */
+    val exampleWordCount: Int = DEFAULT_EXAMPLE_WORD_COUNT,
+    /** 一句播完到下一句之间的间隔（毫秒）。 */
+    val exampleAutoIntervalMs: Int = DEFAULT_EXAMPLE_AUTO_INTERVAL_MS,
+    /** 例句学习使用的词典 id；null 表示未选择过，默认当前学习词典。空集表示用户全部取消。 */
+    val exampleDictionaryIds: Set<String>? = null,
+
     // 手势与摇一摇
     val gestureAngleDegrees: Int = DEFAULT_GESTURE_ANGLE_DEGREES,
     /** 0f–1f：0 = 关闭摇一摇，越大越灵敏。 */
@@ -265,9 +273,13 @@ data class AppSettings(
     /** 学习卡片单词颜色（ARGB）；null 跟随主题。 */
     val wordColorArgb: Int? = null,
 
-    // 全局发音库
+    // 全局发音库（第一、第二、第三三个库，按顺序尝试）
     val globalBritishAudioLibraryUri: String? = null,
     val globalAmericanAudioLibraryUri: String? = null,
+    val globalBritishAudioLibraryUri2: String? = null,
+    val globalAmericanAudioLibraryUri2: String? = null,
+    val globalBritishAudioLibraryUri3: String? = null,
+    val globalAmericanAudioLibraryUri3: String? = null,
 
     // 背屏学习模式（无总开关，需求 九.1；仅中英文发音顺序可配）
     val backscreenSpeechOrder: BackscreenSpeechOrder = BackscreenSpeechOrder.ENGLISH_FIRST,
@@ -288,7 +300,16 @@ data class AppSettings(
         const val MAX_REVIEW_LIMIT = 1700
 
         const val DEFAULT_EXTRA_STUDY_COUNT = 10
-        const val MAX_EXTRA_STUDY_COUNT = 1000
+        const val MIN_EXTRA_STUDY_COUNT = 6
+        const val MAX_EXTRA_STUDY_COUNT = 66
+
+        /** 例句学习：抽词数量与自动连播间隔。 */
+        const val DEFAULT_EXAMPLE_WORD_COUNT = 10
+        const val MIN_EXAMPLE_WORD_COUNT = 10
+        const val MAX_EXAMPLE_WORD_COUNT = 100
+        const val DEFAULT_EXAMPLE_AUTO_INTERVAL_MS = 700
+        const val MIN_EXAMPLE_AUTO_INTERVAL_MS = 300
+        const val MAX_EXAMPLE_AUTO_INTERVAL_MS = 1700
 
         /** 需求要求默认值在 500–3333ms 范围内。 */
         const val DEFAULT_QUICK_LEARN_INTERVAL_MS = 2000

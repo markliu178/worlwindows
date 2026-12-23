@@ -78,6 +78,8 @@ fun DictionaryBookHeader(
     progress: Float,
     stats: List<BookStat>,
     onChange: (() -> Unit)?,
+    /** 点击整张卡片的入口（学习 Tab 进入词表）；null 表示不可点。 */
+    onOpen: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     /** 词典 MDX 的 SAF 文档 URI：封面图片直接从它所在的文件夹读取。 */
     mdxUri: String? = null,
@@ -111,6 +113,7 @@ fun DictionaryBookHeader(
                 ),
             )
             .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+            .clickable(enabled = onOpen != null) { onOpen?.invoke() }
             .padding(start = contentStartPadding, top = HeaderPadding, end = HeaderPadding, bottom = HeaderPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -271,12 +274,12 @@ private fun findDictionaryCoverImageUri(context: Context, mdxUri: String?, folde
     val treeUri = folderUri?.takeIf { it.isNotBlank() }?.let(::treeUriOf)
         ?: mdxUri?.let(::parentTreeUri)
     if (treeUri == null) {
-        AppLog.d("COVER", "无法确定词典文件夹: folder=$folderUri mdx=${mdxUri?.take(100)}")
+        AppLog.w("COVER", "无法确定词典文件夹: folder=$folderUri mdx=${mdxUri?.take(100)}")
         return null
     }
     val documentId = documentIdOf(treeUri)
     if (documentId == null) {
-        AppLog.d("COVER", "无法解析文件夹 ID: $treeUri")
+        AppLog.w("COVER", "无法解析文件夹 ID: $treeUri")
         return null
     }
     val resolver = context.contentResolver
@@ -297,7 +300,6 @@ private fun findDictionaryCoverImageUri(context: Context, mdxUri: String?, folde
         return pickCoverFromChildren(resolver, tree, documentId, children)
     }
     // 没有任何授权记录时回退到直接打开该目录（旧行为）。
-    AppLog.d("COVER", "没有可用的授权树，回退直接打开: $documentId")
     val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
     val children = root?.let { runCatching { it.listFiles() }.getOrNull() }
     return children?.firstOrNull(::isCoverImage)?.uri
@@ -312,24 +314,20 @@ private fun pickCoverFromChildren(
 ): Uri? {
     val direct = children.filter { !it.isDirectory && it.isCoverImage() }
     if (direct.isNotEmpty()) {
-        AppLog.d("COVER", "文件夹=$documentId 直接子图片=${direct.joinToString { it.name }}")
         return DocumentsContract.buildDocumentUriUsingTree(tree, direct.first().documentId)
     }
     // 词典文件夹就是授权根目录（例如单个 mdx 直接放在根里）时：
     // 子文件夹属于别的词典，不能拿它们的图片当封面。
     if (documentId == treeIdOf(tree)) {
-        AppLog.d("COVER", "文件夹=$documentId 是导入根目录，不向下找图片")
         return null
     }
     children.filter { it.isDirectory }.forEach { dir ->
         val nested = listChildren(resolver, tree, dir.documentId) ?: return@forEach
         val image = nested.firstOrNull { !it.isDirectory && it.isCoverImage() }
         if (image != null) {
-            AppLog.d("COVER", "子文件夹=${dir.name} 图片=${image.name}")
             return DocumentsContract.buildDocumentUriUsingTree(tree, image.documentId)
         }
     }
-    AppLog.d("COVER", "文件夹=$documentId 子项=${children.size} 未找到 png/jpg/jpeg/webp 封面")
     return null
 }
 
@@ -367,7 +365,7 @@ private fun listChildren(
         }
         result
     }.onFailure {
-        AppLog.d("COVER", "查询子文件失败: $parentDocumentId (${it.javaClass.simpleName}: ${it.message})")
+        AppLog.w("COVER", "查询子文件失败: $parentDocumentId (${it.javaClass.simpleName}: ${it.message})")
     }.getOrNull()
 }
 
@@ -428,16 +426,16 @@ private fun decodeDownsampledBitmap(
     val bytes = runCatching {
         context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
     }.onFailure {
-        AppLog.d("COVER", "读取图片失败: $uri (${it.javaClass.simpleName}: ${it.message})")
+        AppLog.w("COVER", "读取图片失败: $uri (${it.javaClass.simpleName}: ${it.message})")
     }.getOrNull()
     if (bytes == null) {
-        AppLog.d("COVER", "图片流为空: $uri")
+        AppLog.w("COVER", "图片流为空: $uri")
         return null
     }
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-        AppLog.d("COVER", "无法识别图片格式: $uri (${bytes.size} 字节)")
+        AppLog.w("COVER", "无法识别图片格式: $uri (${bytes.size} 字节)")
         return null
     }
     var sampleSize = 1
@@ -449,12 +447,10 @@ private fun decodeDownsampledBitmap(
     val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     if (bitmap == null) {
-        AppLog.d(
+        AppLog.w(
             "COVER",
             "图片解码失败: ${bounds.outWidth}x${bounds.outHeight} sample=$sampleSize $uri",
         )
-    } else {
-        AppLog.d("COVER", "封面解码成功: ${bitmap.width}x${bitmap.height} sample=$sampleSize")
     }
     return bitmap
 }

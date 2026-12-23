@@ -23,6 +23,7 @@ import worlwindow.app.data.search.HeadwordIndexStore
 import worlwindow.app.data.search.SearchHistoryStore
 import worlwindow.app.data.session.FilterStatsCache
 import worlwindow.app.data.session.StudySessionCache
+import worlwindow.app.data.session.TemporaryReviewHolder
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.domain.search.SearchUseCase
@@ -112,6 +113,9 @@ class AppContainer(context: Context) {
 
     /** 学习会话缓存（第 5 层）：队列与当前卡，跨 00:00 作废。 */
     val studySessionCache: StudySessionCache = StudySessionCache(appContext)
+
+    /** 词表发起的临时复习队列：与每日目标会话隔离，进程内有效。 */
+    val temporaryReviewHolder: TemporaryReviewHolder = TemporaryReviewHolder()
 
     /** 智能筛选统计缓存：只在筛选设置/词典集合变化时重新过滤。 */
     val filterStatsCache: FilterStatsCache = FilterStatsCache(appContext)

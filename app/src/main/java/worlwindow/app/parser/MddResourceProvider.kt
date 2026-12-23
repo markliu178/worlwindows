@@ -33,6 +33,19 @@ interface MddResourceProvider {
     suspend fun openApproximate(name: String): InputStream? = null
 
     /**
+     * 按候选顺序做严格近似匹配，返回第一个命中的名字与流。
+     *
+     * 只在来源已有全量索引时命中（不会为了猜测而遍历大 MDD）；
+     * 默认逐个 [openApproximate]，合并来源按来源顺序调用。
+     */
+    suspend fun openApproximateFirst(names: List<String>): Pair<String, InputStream>? {
+        for (name in names) {
+            openApproximate(name)?.let { return name to it }
+        }
+        return null
+    }
+
+    /**
      * 依次尝试多个候选名，返回第一个命中的名字与流；全部落空返回 null。
      *
      * 发音查找用它：只在词块索引上逐个二分，不建立 MDD 全量索引。
@@ -44,4 +57,28 @@ interface MddResourceProvider {
         }
         return null
     }
+
+    /**
+     * 批量检查资源是否存在（不保留内容）。
+     *
+     * 默认逐个 [openExact] 后立即关闭；MDD 实现会一次打开文件、批量解析，
+     * 供例句音频的后台校验使用。
+     */
+    suspend fun existing(names: Collection<String>): Set<String> {
+        val result = LinkedHashSet<String>()
+        for (name in names) {
+            val stream = openExact(name) ?: continue
+            stream.close()
+            result += name
+        }
+        return result
+    }
+
+    /**
+     * 唯一后缀匹配：资源名与 MDD/文件夹中某个键的结尾一致时返回该键。
+     *
+     * 只在精确名全部失败后使用（如 `simplified/b.png` 实际存为 `img/b.png`）；
+     * 多个候选时返回 null，绝不猜。默认不支持。
+     */
+    suspend fun findUniqueSuffix(suffix: String): String? = null
 }

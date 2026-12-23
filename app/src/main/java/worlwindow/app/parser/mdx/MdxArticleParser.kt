@@ -1,6 +1,7 @@
 package worlwindow.app.parser.mdx
 
 import worlwindow.app.parser.MdxEntry
+import java.util.Locale
 
 /** 对常见 MDict HTML 结构做保守提取，无法识别的部分始终保留在 rawHtml。 */
 internal object MdxArticleParser {
@@ -17,12 +18,10 @@ internal object MdxArticleParser {
             .filter { it.isNotEmpty() }
             .toList()
         val (phoneticUk, phoneticUs) = extractPhonetics(rawHtml, plainText)
-        // 例句优先取窄 class（eg / example / sentence…），没有再回退 examp 等宽容器；
-        // 去掉“英文例句 + 中文翻译”里的翻译，只保留英文，纯中文例句丢弃。
-        val exampleSource = extractByClass(rawHtml, EXAMPLE_TEXT_CLASS)
-            .ifEmpty { extractByClass(rawHtml, EXAMPLE_CLASS) }
-        val examples = (exampleSource + lines.filter { EXAMPLE_LABEL.containsMatchIn(it) })
-            .mapNotNull(::englishExample)
+        // 例句按最窄单元提取（li / span.example / .x）：同一单元里的英文与音频互相对应；
+        // 先按结构移除中文翻译元素，再对残留中文截断，只保留英文。
+        val examples = (exampleTexts(rawHtml) +
+            lines.filter { EXAMPLE_LABEL.containsMatchIn(it) }.mapNotNull(::englishExample))
             .distinct()
         val partOfSpeech = extractByClass(rawHtml, POS_CLASS)
             .plus(lines.filter { POS_LINE.matches(it) })
@@ -95,6 +94,180 @@ internal object MdxArticleParser {
         .filter { it.isNotEmpty() }
         .distinct()
         .toList()
+
+    /**
+     * 例句文本 → 该例句单元内的 sound:// 音频引用。
+     *
+     * 以最窄单元（.x / .unx、li、span.example…）为单位：音频只归属同一单元，
+     * 不再把整个 ul 的音频分给组内每一条例句。文本提取与 [parse] 使用同一套
+     * 清洗规则，保证键完全一致。
+     *
+     * [headword] 用于排除派生词（runon）的例句：deference 词条里 deferential
+     * 的例句不应算到 deference 名下。空字符串表示不做归属过滤。
+     */
+    fun exampleAudio(html: String, headword: String = ""): Map<String, List<String>> {
+        val result = LinkedHashMap<String, MutableList<String>>()
+        val normalizedHeadword = normalizeToken(headword)
+        exampleRanges(html).forEach { range ->
+            val content = html.substring(range.contentStart, range.contentEnd)
+            // data-href 里的 `_go#_gbs_1.mp3` 只是在线地址备份，离线资源以 href 为准。
+            val refs = soundRefs(content).filterNot { it.contains('#') }
+            if (refs.isEmpty()) return@forEach
+            val owner = exampleOwnerBefore(html, range.position)
+            if (normalizedHeadword.isNotEmpty() && owner != null &&
+                normalizeToken(owner) != normalizedHeadword
+            ) {
+                return@forEach
+            }
+            val texts = unitTexts(html, range)
+            when {
+                texts.size == 1 ->
+                    result.getOrPut(texts[0]) { mutableListOf() }.addAll(refs)
+
+                texts.size == refs.size -> texts.forEachIndexed { index, text ->
+                    result.getOrPut(text) { mutableListOf() }.add(refs[index])
+                }
+                // 数量对不上时宁可不收：整组共用会把别的例句音频张冠李戴。
+            }
+        }
+        return result.mapValues { (_, refs) -> refs.distinct() }
+    }
+
+    /**
+     * 按单词归属的 sound:// 音频引用：取音频链接 title 的前缀作为归属词
+     * （Cambridge 等词典写作 `title="abdication: listen to ..."`）。
+     *
+     * 同一词条里主词与派生词（runon）的音频混在一起，平铺列表无法区分；
+     * 跳转别名据此找到自己的音频。没有 title 的链接不归属任何单词。
+     */
+    fun soundRefsByWord(html: String): Map<String, List<String>> {
+        val result = LinkedHashMap<String, MutableList<String>>()
+        for (anchor in SOUND_ANCHOR.findAll(html)) {
+            val tag = anchor.value
+            val ref = SOUND_REF.find(tag)?.groupValues?.get(1)?.trim().orEmpty()
+            if (ref.isEmpty()) continue
+            val owner = TITLE_ATTR.find(tag)?.groupValues?.get(1)
+                ?.substringBefore(':')
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                .orEmpty()
+            if (owner.isEmpty()) continue
+            result.getOrPut(owner) { mutableListOf() } += ref
+        }
+        return result.mapValues { (_, refs) -> refs.distinct() }
+    }
+
+    /**
+     * 某个单词优先的 sound:// 引用：该单词自己的音频排在最前，其余音频保留兜底。
+     *
+     * 同一词条里主词与派生词（runon）的音频混在一起时，直接取全量列表会先播到
+     * 主词的音频（如查 fornication 却播了 fornicate）。
+     */
+    fun soundRefsForWord(html: String, word: String): List<String> {
+        val all = soundRefs(html)
+        if (all.isEmpty()) return all
+        val own = ownSoundRefs(html, all, word)
+        return if (own.isEmpty()) all else own + all.filterNot { it in own }
+    }
+
+    /**
+     * 单词的音频归属：本词有音频为 [SoundOwnership.OWN]；
+     * 有归属信息但都属于别的词为 [SoundOwnership.OTHER]；否则无法判断。
+     */
+    fun soundOwnership(html: String, word: String): SoundOwnership {
+        val all = soundRefs(html)
+        if (all.isEmpty()) return SoundOwnership.UNKNOWN
+        if (ownSoundRefs(html, all, word).isNotEmpty()) return SoundOwnership.OWN
+        return if (soundRefsByWord(html).isNotEmpty()) {
+            SoundOwnership.OTHER
+        } else {
+            SoundOwnership.UNKNOWN
+        }
+    }
+
+    /**
+     * 本词自己的 sound:// 引用：title 归属（Cambridge）与引用路径中的单词片段
+     * （`fornication__gb_1.mp3`，没有 title 的词典）都算。
+     */
+    private fun ownSoundRefs(html: String, all: List<String>, word: String): List<String> {
+        val normalized = normalizeToken(word)
+        if (normalized.isEmpty()) return emptyList()
+        val titled = soundRefsByWord(html)
+            .filterKeys { normalizeToken(it) == normalized }
+            .values
+            .flatten()
+        val named = all.filter { refMentionsWord(it, normalized) }
+        return (titled + named).distinct()
+    }
+
+    /** 归属比较用的单词形态：忽略大小写与非字母字符。 */
+    private fun normalizeToken(value: String): String =
+        value.lowercase(Locale.ROOT).filter { it.isLetter() }
+
+    /** 引用路径中是否出现该单词（忽略大小写与非字母字符）。 */
+    private fun refMentionsWord(ref: String, normalizedWord: String): Boolean =
+        ref.split(NON_LETTER).any { segment ->
+            segment.isNotEmpty() && normalizeToken(segment) == normalizedWord
+        }
+
+    /**
+     * 按单词归属的书写音标：取音标元素前最近的 title 归属词（Cambridge）
+     * 或 headword / runon 标题元素（没有 title 的词典）。
+     *
+     * 跳转词条的正文属于目标词，派生词（runon）的音标混在其中；
+     * 卡片按自己的词头取音标，而不是显示目标主词的。
+     */
+    fun phoneticsByWord(html: String): Map<String, WordPhonetic> {
+        val result = LinkedHashMap<String, MutableWordPhonetic>()
+        for (match in PHONETIC_ELEMENT.findAll(html)) {
+            val owner = ownerBefore(html, match.range.first) ?: continue
+            val target = result.getOrPut(owner.lowercase(Locale.ROOT)) { MutableWordPhonetic() }
+            val innerText = htmlToText(match.groupValues[4])
+            val elementAccents =
+                accentFromClass(match.groupValues[3]) + accentFromHtml(html, match.range.first)
+            val tokens = PHONETIC_TOKEN.findAll(innerText).toList()
+            if (tokens.isEmpty()) {
+                barePhonetic(innerText)?.let { value -> target.add(value, elementAccents) }
+            }
+            for (token in tokens) {
+                val value = (token.groups[1]?.value ?: token.groups[2]?.value)?.trim()
+                    ?.takeIf(::looksLikePhonetic) ?: continue
+                val before = innerText.substring(0, token.range.first).takeLast(LABEL_WINDOW)
+                val accents = accentFromText(before)?.let(::setOf) ?: elementAccents
+                target.add(value, accents)
+            }
+        }
+        return result.mapValues { (_, value) -> value.build() }
+    }
+
+    /**
+     * 音标元素前最近的归属词：title 前缀（Cambridge）优先，
+     * 其次是 headword / runon 标题类元素（没有 title 的词典）。
+     */
+    private fun ownerBefore(html: String, position: Int): String? {
+        val start = (position - OWNER_WINDOW).coerceAtLeast(0)
+        val window = html.substring(start, position)
+        val titleMatch = TITLE_ATTR.findAll(window).lastOrNull()
+        val headMatch = HEADWORD_ELEMENT.findAll(window)
+            .lastOrNull { HEADWORD_CLASS.containsMatchIn(it.groupValues[3]) }
+        return when {
+            titleMatch == null && headMatch == null -> null
+            headMatch == null -> titleOwner(titleMatch!!.groupValues[1])
+            titleMatch == null -> headwordText(headMatch)
+            titleMatch.range.first > headMatch.range.first -> titleOwner(titleMatch.groupValues[1])
+            else -> headwordText(headMatch)
+        }
+    }
+
+    private fun titleOwner(title: String): String? =
+        title.substringBefore(':').trim().takeIf { it.isNotEmpty() }
+
+    private fun headwordText(match: MatchResult): String? =
+        htmlToText(match.groupValues[4])
+            .lineSequence()
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
     /**
      * MDict 重定向词条的目标词：正文形如 `@@@LINK=目标词`。
@@ -274,13 +447,34 @@ internal object MdxArticleParser {
     private fun isCjk(char: Char): Boolean =
         char in '\u3400'..'\u4DBF' || char in '\u4E00'..'\u9FFF' || char in '\uF900'..'\uFAFF'
 
-    /** 例句只保留英文：去掉“英文 + 中文翻译”中的翻译；纯中文例句丢弃。 */
+    /**
+     * 例句只保留英文：去掉“英文 + 中文翻译”中的翻译；纯中文例句丢弃。
+     *
+     * 与 [splitMixedExample] 不同，这里不要求英文是完整整句：短语例句
+     * （`deferential treatment恭敬的对待`）也要保留英文部分。截断后若英文
+     * 不以句末标点结尾，则回退到最后一个句末标点（`...passengers.B甲板…`
+     * → `...passengers.`），避免把翻译开头的拉丁字母粘进例句。
+     */
     private fun englishExample(text: String): String? {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return null
-        val value = splitMixedExample(trimmed)?.first ?: trimmed
-        return value.takeIf { line -> line.any { it.isLetter() && it.code < 128 } }
+        var value = text.trim().trimStart('·', '•', '-').trim()
+        if (value.isEmpty()) return null
+        val firstCjk = value.indexOfFirst(::isCjk)
+        if (firstCjk >= 0) {
+            value = value.substring(0, firstCjk).trim()
+            if (value.isNotEmpty() && value.last() !in ".!?") {
+                val lastEnd = value.indexOfLast { it in ".!?" }
+                if (lastEnd >= 0 && value.substring(lastEnd + 1).trim().length <= 3) {
+                    value = value.substring(0, lastEnd + 1)
+                }
+            }
+        }
+        if (value.isEmpty() || value.any(::isCjk)) return null
+        return value.takeIf { line -> line.any { it.code < 128 && it.isLetter() } }
     }
+
+    /** 已清洗文本是否是可用英文例句：含 ASCII 字母且不含中文。 */
+    private fun validEnglish(text: String): Boolean =
+        text.any { it.code < 128 && it.isLetter() } && text.none(::isCjk)
 
     /**
      * “英文整句 + 中文翻译”混合行：返回（英文例句, 中文翻译）。
@@ -401,17 +595,21 @@ internal object MdxArticleParser {
     }
 
     /**
-     * 移除例句区块（class 含 example/examples/sentence/ex 的 ul/ol/dl/div/span/p/li）。
-     * 按同名标签配对删除整个元素，兼容例句列表内部嵌套标签。
+     * 按同名标签配对删除满足 [shouldRemove] 的元素，兼容元素内部嵌套标签。
+     * 返回删除后的 HTML；没有任何匹配时原样返回。
      */
-    private fun stripExampleSections(html: String): String {
+    private fun removeElements(
+        html: String,
+        shouldRemove: (tag: String, classValue: String?) -> Boolean,
+    ): String {
         val deletions = ArrayList<IntRange>()
         var searchFrom = 0
         while (searchFrom < html.length) {
-            val opening = OPENING_ELEMENT.find(html, searchFrom) ?: break
+            // 任意标签：翻译元素可能是 chn / xt / trans，不在 OPENING_ELEMENT 的列表里。
+            val opening = ANY_OPENING_TAG.find(html, searchFrom) ?: break
             val tag = opening.groupValues[1].lowercase()
             val classValue = CLASS_ATTR.find(opening.value)?.groupValues?.get(2)
-            if (classValue == null || !EXAMPLE_CLASS.containsMatchIn(classValue)) {
+            if (!shouldRemove(tag, classValue)) {
                 searchFrom = opening.range.last + 1
                 continue
             }
@@ -432,6 +630,153 @@ internal object MdxArticleParser {
         }
         if (cursor < html.length) builder.append(html, cursor, html.length)
         return builder.toString()
+    }
+
+    /**
+     * 移除例句区块（class 含 example/examples/sentence/ex 的 ul/ol/dl/div/span/p/li）。
+     * 按同名标签配对删除整个元素，兼容例句列表内部嵌套标签。
+     */
+    private fun stripExampleSections(html: String): String =
+        removeElements(html) { _, classValue ->
+            classValue != null && EXAMPLE_CLASS.containsMatchIn(classValue)
+        }
+
+    /** 移除例句里的中文翻译元素（chn/xt/trans/script 与 gloss/trans 等 class）。 */
+    private fun removeTranslationElements(html: String): String =
+        removeElements(html) { tag, classValue ->
+            tag in TRANSLATION_TAGS ||
+                (classValue != null && EXAMPLE_TRANSLATION_CLASS.containsMatchIn(classValue))
+        }
+
+    /** 按最窄例句单元提取清洗后的英文例句（卡片与音频映射共用）。 */
+    private fun exampleTexts(html: String): List<String> =
+        exampleRanges(html).flatMap { range -> unitTexts(html, range) }.distinct()
+
+    /**
+     * 例句单元范围：.x/.unx 最细；其次窄例句容器；最后宽容器（内部没有更窄容器时）。
+     * [ExampleRange.structured] 表示单元来自 OALDPE 风格的 .x/.unx 文本容器，
+     * 需要按它的精确清洗规则生成文本（与词典 JS 的 TTS 文件名 hash 一致）。
+     */
+    private fun exampleRanges(html: String): List<ExampleRange> {
+        val units = ArrayList<ExampleRange>()
+        extractElementRanges(html, X_CLASS).forEach { element ->
+            units += ExampleRange(element.start, element.contentStart, element.end, structured = true)
+        }
+        extractElementRanges(html, EXAMPLE_TEXT_CLASS).forEach { element ->
+            val content = html.substring(element.contentStart, element.end)
+            if (extractElementRanges(content, X_CLASS).isNotEmpty()) return@forEach
+            units += unitRanges(html, element, structured = false)
+        }
+        // 宽容器也保留：有些词典把喇叭放在窄容器外面（div.examp 包住 span.eg + 音频），
+        // 只靠窄容器拿不到音频。与窄容器重复的单元由 distinctBy 去掉。
+        extractElementRanges(html, EXAMPLE_CLASS).forEach { element ->
+            units += unitRanges(html, element, structured = false)
+        }
+        return units.distinctBy { it.contentStart }
+    }
+
+    /** 例句容器 → 单元：列表按 li 拆开，其余整块作为一个单元。 */
+    private fun unitRanges(
+        html: String,
+        element: ElementRange,
+        structured: Boolean,
+    ): List<ExampleRange> {
+        if (element.tag !in LIST_TAGS) {
+            return listOf(ExampleRange(element.start, element.contentStart, element.end, structured))
+        }
+        val units = ArrayList<ExampleRange>()
+        var searchFrom = element.contentStart
+        while (searchFrom < element.end) {
+            val opening = LIST_ITEM.find(html, searchFrom) ?: break
+            if (opening.range.first >= element.end) break
+            val end = findElementEnd(html, opening.range.last + 1, "li") ?: break
+            // li 内部已有 .x/.unx 时由更细的单元处理，避免生成空白不同的重复文本。
+            val content = html.substring(opening.range.last + 1, end)
+            if (!structured && extractElementRanges(content, X_CLASS).isNotEmpty()) {
+                searchFrom = end
+                continue
+            }
+            units += ExampleRange(
+                position = opening.range.first,
+                contentStart = opening.range.last + 1,
+                contentEnd = end,
+                structured = structured,
+            )
+            searchFrom = end
+        }
+        return units
+    }
+
+    /** 一个例句单元 → 清洗后的英文文本（可能多条）。 */
+    private fun unitTexts(html: String, range: ExampleRange): List<String> {
+        val raw = html.substring(range.contentStart, range.contentEnd)
+        if (range.structured) {
+            return listOfNotNull(oaldpeExampleText(raw).takeIf(::validEnglish))
+        }
+        return htmlToText(removeTranslationElements(raw)).lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull(::englishExample)
+            .distinct()
+            .toList()
+    }
+
+    /**
+     * OALDPE 的 .x/.unx 文本：与 oaldpex.js 的 cleanExampleText 完全一致
+     * （只移除 .gloss / chn / script，保留原始空白，再做同样的替换）。
+     * 残留中文时返回空串：既保证例句不显示中文，也不会生成错误的 TTS hash。
+     */
+    private fun oaldpeExampleText(html: String): String {
+        val withoutTranslations = removeElements(html) { tag, classValue ->
+            tag == "chn" || tag == "script" ||
+                (classValue != null && classHasToken(classValue, "gloss"))
+        }
+        var text = plainText(withoutTranslations)
+        text = text.replace("somebody/something", "somebody or something")
+            .replace("&", "and")
+            .replace("\u200B", "")
+        val match = SLASH_WORD.find(text)?.value
+        if (match != null) {
+            text = match.split('/')
+                .map { word -> text.replaceFirst(match, word) }
+                .joinToString("\nor ")
+        }
+        return if (text.any(::isCjk)) "" else text
+    }
+
+    /** 纯文本：保留原始空白（对应 jQuery .text()），不折叠、不插换行。 */
+    private fun plainText(html: String): String =
+        decodeEntities(HTML_TAG.replace(NON_CONTENT.replace(HTML_COMMENT.replace(html, ""), ""), ""))
+
+    /** class 属性里是否有某个完整 token（class 以空白分隔）。 */
+    private fun classHasToken(classValue: String, token: String): Boolean =
+        classValue.split(WHITESPACE_TOKEN).any { it.equals(token, ignoreCase = true) }
+
+    /**
+     * 例句单元前最近的词头/派生词标题：用于把 runon 例句排除在主词之外。
+     * 找不到返回 null（无法判断时保留）。
+     */
+    private fun exampleOwnerBefore(html: String, position: Int): String? {
+        val windowStart = (position - OWNER_WINDOW).coerceAtLeast(0)
+        val window = html.substring(windowStart, position)
+        // 只看开标签：整元素正则会被外层容器的惰性匹配吞掉嵌套的派生词标题。
+        var ownerStart = -1
+        var ownerTag = ""
+        ANY_OPENING_TAG.findAll(window).forEach { match ->
+            val classValue = CLASS_ATTR.find(match.value)?.groupValues?.get(2) ?: return@forEach
+            if (EXAMPLE_OWNER_CLASS.containsMatchIn(classValue)) {
+                ownerStart = windowStart + match.range.first
+                ownerTag = match.groupValues[1].lowercase()
+            }
+        }
+        if (ownerStart < 0) return null
+        val openingEnd = html.indexOf('>', ownerStart).takeIf { it >= 0 }?.plus(1) ?: return null
+        val end = findElementEnd(html, openingEnd, ownerTag) ?: return null
+        return htmlToText(html.substring(openingEnd, end))
+            .lineSequence()
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }
 
     /** 从 [from] 开始按同名标签配对，返回元素结束位置（含闭合标签）；找不到返回 null。 */
@@ -480,38 +825,14 @@ internal object MdxArticleParser {
             }
         }
 
-    /** 与 [extractByClass] 相同的扫描顺序，但返回每个匹配元素的内部 HTML。 */
-    private fun extractGroupsByClass(html: String, classPattern: Regex): List<String> {
-        val groups = mutableListOf<String>()
-        var searchFrom = 0
-        while (searchFrom < html.length) {
-            val opening = OPENING_ELEMENT.find(html, searchFrom) ?: break
-            val tag = opening.groupValues[1].lowercase()
-            val classValue = CLASS_ATTR.find(opening.value)?.groupValues?.get(2)
-            if (classValue == null || !classPattern.containsMatchIn(classValue)) {
-                searchFrom = opening.range.last + 1
-                continue
-            }
-            val end = findElementEnd(html, opening.range.last + 1, tag)
-            if (end == null) {
-                searchFrom = opening.range.last + 1
-                continue
-            }
-            groups += html.substring(opening.range.last + 1, end)
-            searchFrom = end
-        }
-        return groups
-    }
-
     /**
-     * 提取 class 匹配 [classPattern] 的元素文本。
+     * 匹配 class 的元素范围（按同名标签配对，扫描后跳过整个元素）。
      *
      * 逐个扫描开标签：class 不匹配时只前进一个标签，不用惰性正则整段吞掉内容，
      * 避免 `div.entry-body` 之类的包裹元素把嵌套的例句/释义区块排除在扫描之外。
-     * 匹配元素按同名标签配对取完整内容，随后跳过整个元素。
      */
-    private fun extractByClass(html: String, classPattern: Regex): List<String> {
-        val result = mutableListOf<String>()
+    private fun extractElementRanges(html: String, classPattern: Regex): List<ElementRange> {
+        val result = mutableListOf<ElementRange>()
         var searchFrom = 0
         while (searchFrom < html.length) {
             val opening = OPENING_ELEMENT.find(html, searchFrom) ?: break
@@ -526,15 +847,24 @@ internal object MdxArticleParser {
                 searchFrom = opening.range.last + 1
                 continue
             }
-            htmlToText(html.substring(opening.range.last + 1, end))
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .forEach(result::add)
+            result += ElementRange(opening.range.first, tag, opening.range.last + 1, end)
             searchFrom = end
         }
         return result
     }
+
+    /** 与 [extractByClass] 相同的扫描顺序，但返回每个匹配元素的内部 HTML。 */
+    private fun extractGroupsByClass(html: String, classPattern: Regex): List<String> =
+        extractElementRanges(html, classPattern).map { html.substring(it.contentStart, it.end) }
+
+    /** 提取 class 匹配 [classPattern] 的元素文本（逐行）。 */
+    private fun extractByClass(html: String, classPattern: Regex): List<String> =
+        extractGroupsByClass(html, classPattern).flatMap { group ->
+            htmlToText(group).lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+        }
 
     private fun decodeEntities(value: String): String {
         val named = value
@@ -557,6 +887,22 @@ internal object MdxArticleParser {
         return numeric.replace("&amp;", "&", ignoreCase = true)
     }
 
+    /** 带 class 的元素范围：[contentStart] 为开始标签之后，[end] 为闭合标签之后。 */
+    private data class ElementRange(
+        val start: Int,
+        val tag: String,
+        val contentStart: Int,
+        val end: Int,
+    )
+
+    /** 例句单元范围；[structured] 表示来自 .x/.unx 文本容器。 */
+    private data class ExampleRange(
+        val position: Int,
+        val contentStart: Int,
+        val contentEnd: Int,
+        val structured: Boolean,
+    )
+
     /** 音标候选及其口音线索（空集合表示尚未判定）。 */
     private data class PhoneticCandidate(
         val value: String,
@@ -564,6 +910,30 @@ internal object MdxArticleParser {
     )
 
     private enum class PhoneticAccent { UK, US }
+
+    /** 一个单词的书写音标（英/美；同一音标时两者相同）。 */
+    data class WordPhonetic(val uk: String?, val us: String?)
+
+    /** 音频归属：本词 / 别的词 / 无法判断。 */
+    enum class SoundOwnership { OWN, OTHER, UNKNOWN }
+
+    /** 收集一个单词的英/美音标：先到先得，重复的音标元素不覆盖。 */
+    private class MutableWordPhonetic {
+        private var uk: String? = null
+        private var us: String? = null
+
+        fun add(value: String, accents: Set<PhoneticAccent>) {
+            if (accents.isEmpty()) {
+                if (uk == null) uk = value
+                if (us == null) us = value
+                return
+            }
+            if (PhoneticAccent.UK in accents && uk == null) uk = value
+            if (PhoneticAccent.US in accents && us == null) us = value
+        }
+
+        fun build(): WordPhonetic = WordPhonetic(uk, us)
+    }
 
     private val HTML_COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
     private val NON_CONTENT = Regex(
@@ -574,6 +944,8 @@ internal object MdxArticleParser {
         "<(ul|ol|dl|div|span|p|li)\\b[^>]*>",
         RegexOption.IGNORE_CASE,
     )
+    /** 任意开始标签（归属词判断用，含 h1 等）。 */
+    private val ANY_OPENING_TAG = Regex("<([a-z][a-z0-9]*)\\b[^>]*>", RegexOption.IGNORE_CASE)
     private val CLASS_ATTR = Regex(
         "\\bclass\\s*=\\s*([\"'])([^\"']*)\\1",
         RegexOption.IGNORE_CASE,
@@ -643,6 +1015,22 @@ internal object MdxArticleParser {
     private val EXAMPLE_TEXT_CLASS = Regex(
         "(?i)(?:^|[\\s_-])(example|examples|sentence|eg|ex)(?:$|[\\s_-])",
     )
+    /** OALDPE 的例句文本容器 .x / .unx（要求完整 class token）。 */
+    private val X_CLASS = Regex("(?i)(?:^|\\s)(?:x|unx)(?:\\s|$)")
+    private val LIST_TAGS = setOf("ul", "ol", "dl")
+    private val LIST_ITEM = Regex("<li\\b[^>]*>", RegexOption.IGNORE_CASE)
+    /** 例句中的中文翻译元素：标签与 class。 */
+    private val TRANSLATION_TAGS = setOf("chn", "xt", "trans", "script")
+    private val EXAMPLE_TRANSLATION_CLASS = Regex(
+        "(?i)(?:^|[\\s_-])(?:gloss|trans|translation|chinese|chn|meaning)(?:$|[\\s_-])",
+    )
+    /** 例句归属词：主词头与派生词（runon）标题。 */
+    private val EXAMPLE_OWNER_CLASS = Regex(
+        "(?i)(?:^|[\\s_-])(?:headword|hw|hwd|runon-title|deriv)(?:$|[\\s_-])",
+    )
+    /** OALDPE cleanExampleText 的斜杠词展开。 */
+    private val SLASH_WORD = Regex("\\b(\\w+(?:/\\w+)+)\\b")
+    private val WHITESPACE_TOKEN = Regex("\\s+")
     private const val MIN_MIXED_EXAMPLE_LENGTH = 15
     private val POS_CLASS = Regex("(?i)(?:^|[\\s_-])(pos|part[-_]?of[-_]?speech|word[-_]?class|word[-_]?type)(?:$|[\\s_-])")
     private val EXAMPLE_LABEL = Regex("(?i)^(?:例句|examples?)\\s*[:：]")
@@ -650,6 +1038,21 @@ internal object MdxArticleParser {
         "(?i)^(?:(?:n|v|vt|vi|adj|adv|prep|pron|conj|num|art|int|abbr|aux|det)\\.\\s*)+$",
     )
     private val SOUND_REF = Regex("""sound://([^"'<>\s]+)""")
+    /** 带属性的开始标签：在其中找 sound:// 与 title。 */
+    private val SOUND_ANCHOR = Regex("<a\\b[^>]*>", RegexOption.IGNORE_CASE)
+    private val TITLE_ATTR = Regex("""title\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    /** 归属比较时切分引用路径与单词：非字母都算分隔。 */
+    private val NON_LETTER = Regex("[^\\p{L}]+")
+    /** 任意带 class 的元素（优先取 headword / runon 标题类）。 */
+    private val HEADWORD_ELEMENT = Regex(
+        "<([a-z][a-z0-9]*)\\b[^>]*\\bclass\\s*=\\s*([\"'])([^\"']*)\\2[^>]*>(.*?)</\\1\\s*>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val HEADWORD_CLASS = Regex(
+        "(?i)(?:^|[\\s_-])(?:headword|hw|runon-title|w)(?:$|[\\s_-])",
+    )
+    /** 在音标元素前多远范围内找归属词。 */
+    private const val OWNER_WINDOW = 2000
     private val REDIRECT_TARGET = Regex(
         "^\\s*(?:<[^>]+>\\s*)*@@@LINK\\s*=\\s*([^<\\r\\n]+)",
         RegexOption.IGNORE_CASE,

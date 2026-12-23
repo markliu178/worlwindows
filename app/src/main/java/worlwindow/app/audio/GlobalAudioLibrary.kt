@@ -35,30 +35,62 @@ internal class GlobalAudioLibrary(
 
     private val appContext = context.applicationContext
 
-    /** 按文件夹 URI 与口音解析出全局发音组；文件夹内没有可用词典时返回 null。 */
-    fun resolve(libraryUri: String, accent: Accent): GlobalAudioGroup? {
+    /**
+     * 按发音库文件夹列表与口音解析出全局发音组；没有任何可用词典时返回 null。
+     * 第一发音库的词典整体排在第二发音库之前。
+     */
+    fun resolve(
+        libraryUris: List<String>,
+        accent: Accent,
+    ): GlobalAudioGroup? {
+        val scanned = scanFolders(libraryUris)
+        if (scanned.isEmpty()) return null
+        val dictionaries = scanned.mapNotNull { dictionary ->
+            val selected = selectForAccent(dictionary.mdds, accent)
+            if (selected.isEmpty()) return@mapNotNull null
+            GlobalAudioDictionary(
+                name = dictionary.name,
+                mdxUri = dictionary.mdxUri,
+                provider = CompositeMddResourceProvider(
+                    selected.map { MddResourceProviderImpl(appContext, it.uri) },
+                ),
+            )
+        }
+        if (dictionaries.isEmpty()) return null
+        return GlobalAudioGroup(mdxParser, dictionaries)
+    }
+
+    /** 扫描全部发音库文件夹内的词典（不按口音筛选），供设置弹窗展示与排序。 */
+    fun scan(libraryUris: List<String>): List<GlobalAudioDictionaryInfo> {
+        val result = ArrayList<GlobalAudioDictionaryInfo>()
+        libraryUris.filter { it.isNotBlank() }.distinct().forEach { libraryUri ->
+            val root = treeRoot(libraryUri) ?: return@forEach
+            val scanned = ArrayList<ScannedDictionary>()
+            collectDictionaries(root, prefix = "", depth = 0, result = scanned)
+            scanned.forEach { result += it.info.copy(libraryUri = libraryUri) }
+        }
+        // 同一本词典出现在多个文件夹时只保留一次（按 MDX URI 去重）。
+        return result.distinctBy { it.key }.sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    /** 逐个文件夹收集词典；同一本词典出现在多个文件夹时只保留一次（按 MDX URI 去重）。 */
+    private fun scanFolders(libraryUris: List<String>): List<ScannedDictionary> {
+        val scanned = ArrayList<ScannedDictionary>()
+        libraryUris.filter { it.isNotBlank() }.distinct().forEach { libraryUri ->
+            val root = treeRoot(libraryUri) ?: return@forEach
+            val local = ArrayList<ScannedDictionary>()
+            collectDictionaries(root, prefix = "", depth = 0, result = local)
+            // 库内按名称排序，库与库之间保持“第一 → 第二”的优先级。
+            scanned += local.sortedBy { it.name.lowercase(Locale.ROOT) }
+        }
+        return scanned.distinctBy { it.key }
+    }
+
+    private fun treeRoot(libraryUri: String): DocumentFile? {
         val uri = runCatching { Uri.parse(libraryUri) }.getOrNull() ?: return null
         val root = runCatching { DocumentFile.fromTreeUri(appContext, uri) }.getOrNull()
             ?: return null
-        if (!root.isDirectory) return null
-        val scanned = ArrayList<ScannedDictionary>()
-        collectDictionaries(root, prefix = "", depth = 0, result = scanned)
-        if (scanned.isEmpty()) return null
-        val dictionaries = scanned
-            .sortedBy { it.name.lowercase(Locale.ROOT) }
-            .mapNotNull { dictionary ->
-                val selected = selectForAccent(dictionary.mdds, accent)
-                if (selected.isEmpty()) return@mapNotNull null
-                GlobalAudioDictionary(
-                    name = dictionary.name,
-                    mdxUri = dictionary.mdxUri,
-                    provider = CompositeMddResourceProvider(
-                        selected.map { MddResourceProviderImpl(appContext, it.uri) },
-                    ),
-                )
-            }
-        if (dictionaries.isEmpty()) return null
-        return GlobalAudioGroup(mdxParser, dictionaries)
+        return root.takeIf { it.isDirectory }
     }
 
     /** 递归收集每本词典：同一目录内的 MDX 与同名 MDD 配对。 */
@@ -86,6 +118,7 @@ internal class GlobalAudioLibrary(
             val paired = MddPairing.pair(name, mdds) { it.name }
             if (paired.isEmpty()) return@forEach
             result += ScannedDictionary(
+                key = file.uri.toString(),
                 name = name.dropLast(MDX_SUFFIX.length),
                 mdxUri = file.uri,
                 mdds = paired,
@@ -127,10 +160,14 @@ internal class GlobalAudioLibrary(
     private data class MddFile(val name: String, val relativePath: String, val uri: Uri)
 
     private data class ScannedDictionary(
+        /** MDX 文档 URI：跨文件夹唯一。 */
+        val key: String,
         val name: String,
         val mdxUri: Uri,
         val mdds: List<MddFile>,
-    )
+    ) {
+        val info: GlobalAudioDictionaryInfo get() = GlobalAudioDictionaryInfo(key, name)
+    }
 
     private companion object {
         const val MDX_SUFFIX = ".mdx"
@@ -140,6 +177,15 @@ internal class GlobalAudioLibrary(
         val WORD_BOUNDARY = Regex("[^a-z]+")
     }
 }
+
+/** 全局发音库中的一本词典（设置弹窗展示用）。 */
+data class GlobalAudioDictionaryInfo(
+    /** MDX 文档 URI，用于与“百家词典”匹配显示名和去重。 */
+    val key: String,
+    val name: String,
+    /** 该词典来自哪个发音库文件夹（弹窗按库分组显示名称）。 */
+    val libraryUri: String = "",
+)
 
 /**
  * 已解析的全局发音库：一组“用自己 MDX 词条定位、到自己 MDD 取音频”的词典。
@@ -154,38 +200,88 @@ internal class GlobalAudioGroup internal constructor(
     /**
      * 用 [wordKey] 在各词典自己的词条中查出发音引用，并在同名 MDD 中打开。
      * 命中返回 MDD 内文件名与音频流；全部落空返回 null（静音，不提示）。
+     *
+     * 跨库排序：明确属于本词的音频 > 无法判断的直接词条 > 无法判断的跳转词条 >
+     * 明确属于别的词的音频；同档保持“第一发音库优先”。第一本词典把 fornicate
+     * 的音频挂在 fornication 下时，不能盖过第二本词典真正的 fornication。
      */
     suspend fun findAudio(wordKey: String, accent: Accent): Pair<String, InputStream>? {
         val word = wordKey.trim().lowercase(Locale.ROOT)
         if (word.isEmpty()) return null
+        val owned = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
+        val direct = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
+        val redirected = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
+        val other = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
         for (dictionary in dictionaries) {
-            val refs = dictionary.soundRefs(mdxParser, word) ?: continue
-            AppLog.d(TAG, "全局发音 $word：词典=${dictionary.name} 引用=${refs.size}")
-            for (ref in AudioAccent.order(refs, accent)) {
-                val stream = try {
-                    dictionary.provider.openExact(ref)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    null
-                }
-                if (stream == null) {
-                    AppLog.d(TAG, "全局发音 $word：词典=${dictionary.name} 打不开 $ref")
-                    continue
-                }
-                AppLog.d(TAG, "全局发音 $word ($accent) 词典=${dictionary.name} 文件=$ref")
-                return ref to stream
+            val found = dictionary.soundRefs(mdxParser, word) ?: continue
+            AppLog.d(
+                TAG,
+                "全局发音 $word：词典=${dictionary.name} 引用=${found.refs.size} " +
+                    "归属=${found.ownership} 跳转=${found.redirected}",
+            )
+            when {
+                found.ownership == MdxArticleParser.SoundOwnership.OWN ->
+                    owned += dictionary to found.refs
+
+                found.ownership == MdxArticleParser.SoundOwnership.OTHER ->
+                    other += dictionary to found.refs
+
+                found.redirected -> redirected += dictionary to found.refs
+                else -> direct += dictionary to found.refs
+            }
+        }
+        for (group in listOf(owned, direct, redirected, other)) {
+            for ((dictionary, refs) in group) {
+                openFirst(dictionary, refs, word, accent)?.let { return it }
             }
         }
         return null
     }
 
-    /** 词条正文中的 sound:// 引用；跟随 `@@@LINK=` 重定向，找不到返回 null。 */
+    /** 按口音顺序逐个尝试引用，命中返回文件名与音频流。 */
+    private suspend fun openFirst(
+        dictionary: GlobalAudioDictionary,
+        refs: List<String>,
+        word: String,
+        accent: Accent,
+    ): Pair<String, InputStream>? {
+        for (ref in AudioAccent.order(refs, accent)) {
+            val stream = try {
+                dictionary.provider.openExact(ref)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                null
+            }
+            if (stream == null) {
+                AppLog.d(TAG, "全局发音 $word：词典=${dictionary.name} 打不开 $ref")
+                continue
+            }
+            AppLog.d(TAG, "全局发音 $word ($accent) 词典=${dictionary.name} 文件=$ref")
+            return ref to stream
+        }
+        return null
+    }
+
+    /** 词条取到的音频引用、归属判定与是否经过跳转。 */
+    private data class SoundRefs(
+        val refs: List<String>,
+        val ownership: MdxArticleParser.SoundOwnership,
+        val redirected: Boolean,
+    )
+
+    /**
+     * 词条正文中的 sound:// 引用；跟随 `@@@LINK=` 重定向，找不到返回 null。
+     *
+     * 同一词条里主词与派生词的音频混排时，只取查询词自己的（见
+     * [MdxArticleParser.soundRefsForWord]）；归属不明的跳转引用作为兜底。
+     */
     private suspend fun GlobalAudioDictionary.soundRefs(
         mdxParser: MdxParser,
         foldedWord: String,
-    ): List<String>? {
+    ): SoundRefs? {
         var target = foldedWord
+        var redirected = false
         val visited = HashSet<String>()
         repeat(MAX_REDIRECT_DEPTH) {
             if (!visited.add(target)) return null
@@ -206,11 +302,18 @@ internal class GlobalAudioGroup internal constructor(
             }
             var redirect: String? = null
             for (article in articles) {
-                val refs = MdxArticleParser.soundRefs(article)
-                if (refs.isNotEmpty()) return refs
+                val refs = MdxArticleParser.soundRefsForWord(article, foldedWord)
+                if (refs.isNotEmpty()) {
+                    return SoundRefs(
+                        refs = refs,
+                        ownership = MdxArticleParser.soundOwnership(article, foldedWord),
+                        redirected = redirected,
+                    )
+                }
                 if (redirect == null) redirect = MdxArticleParser.redirectTarget(article)
             }
             target = redirect?.trim()?.lowercase(Locale.ROOT) ?: return null
+            redirected = true
         }
         return null
     }

@@ -162,6 +162,28 @@ class DictionaryRepository(
         limit: Int = 20,
     ): List<EntryEntity> = withContent(entryDao.findExact(dictionaryId, wordFolded, limit))
 
+    /**
+     * 跨词典批量取词（词表、例句学习），按需解析正文。
+     *
+     * [words] 与 [dictionaryIds] 都会分批，避免超出 SQLite 变量上限；
+     * 返回顺序不保证，调用方按 (wordFolded, dictionaryId) 自行分组。
+     */
+    suspend fun findEntriesWithContent(
+        words: Collection<String>,
+        dictionaryIds: Collection<String>,
+    ): List<EntryEntity> {
+        val wordList = words.map(WordKey::of).filter { it.isNotEmpty() }.distinct()
+        val dictionaryList = dictionaryIds.filter { it.isNotBlank() }.distinct()
+        if (wordList.isEmpty() || dictionaryList.isEmpty()) return emptyList()
+        val entries = mutableListOf<EntryEntity>()
+        wordList.chunked(BATCH_QUERY_WORDS).forEach { wordChunk ->
+            dictionaryList.chunked(BATCH_QUERY_DICTIONARIES).forEach { dictionaryChunk ->
+                entries += entryDao.findExactByWordsInDictionaries(wordChunk, dictionaryChunk)
+            }
+        }
+        return withContent(entries)
+    }
+
     /** 前缀（[prefixOnly] = true）或包含匹配，结果含正文派生字段。 */
     suspend fun findLikeEntriesWithContent(
         dictionaryId: String,
@@ -268,10 +290,26 @@ class DictionaryRepository(
     // -------------------------------------------------------- 正文按需解析
 
     /**
-     * 带回正文的查询入口：先按需解析，再跟随 `@@@LINK=` 重定向。
+     * 带回正文的查询入口：先按需解析，同一词头只读有正文的词条，再跟随 `@@@LINK=` 重定向。
      */
     private suspend fun withContent(entries: List<EntryEntity>): List<EntryEntity> =
-        resolveRedirects(parsePendingContent(entries))
+        resolveRedirects(preferContentEntries(parsePendingContent(entries)))
+
+    /**
+     * 同一词头有多条词条时筛除纯跳转词条：只要有一条普通词条（无跳转目标），
+     * 就只读它。该词头全部是跳转时全部保留，由 [resolveRedirects] 跟随目标。
+     */
+    private fun preferContentEntries(entries: List<EntryEntity>): List<EntryEntity> {
+        if (entries.size < 2) return entries
+        val contentWords = entries
+            .filter { it.redirectTarget.isNullOrBlank() }
+            .mapTo(HashSet()) { it.dictionaryId to it.wordFolded }
+        if (contentWords.isEmpty()) return entries
+        return entries.filter { entry ->
+            entry.redirectTarget.isNullOrBlank() ||
+                (entry.dictionaryId to entry.wordFolded) !in contentWords
+        }
+    }
 
     /**
      * 对尚未解析正文的词条回读 MDX 并写回；解析失败的条目原样返回（卡片显示“无”），
@@ -420,6 +458,12 @@ class DictionaryRepository(
     private companion object {
         /** @@@LINK 链最大跟随深度（防止异常数据导致无限跳转）。 */
         const val MAX_REDIRECT_DEPTH = 5
+
+        /** 批量查询时每批单词数：为词典 id 列表留出 SQLite 变量余量。 */
+        const val BATCH_QUERY_WORDS = 200
+
+        /** 批量查询时每批词典数。 */
+        const val BATCH_QUERY_DICTIONARIES = 100
 
         /** 游标遍历时每 1024 行检查一次协程取消。 */
         const val CANCELLATION_CHECK_MASK = 1023

@@ -49,6 +49,8 @@ class FolderResourceProvider(
 
     override suspend fun open(name: String): InputStream? {
         val key = normalizeName(name) ?: return null
+        // 先按路径逐级直接查找：不建全量索引，首张图片/首个脚本不再等待整棵目录。
+        directEntry(key)?.let { return openEntry(it) }
         val index = requireIndex()
         val entry = index[key] ?: findSimilar(key, index) ?: return null
         return openEntry(entry)
@@ -56,14 +58,58 @@ class FolderResourceProvider(
 
     override suspend fun openExact(name: String): InputStream? {
         val key = normalizeName(name) ?: return null
+        directEntry(key)?.let { return openEntry(it) }
         val entry = requireIndex()[key] ?: return null
         return openEntry(entry)
+    }
+
+    /**
+     * 唯一后缀匹配：多个候选时返回 null。
+     * 索引尚未建立时直接放弃，不为一次猜测遍历整个文件夹。
+     */
+    override suspend fun findUniqueSuffix(suffix: String): String? {
+        val normalized = normalizeName(suffix) ?: return null
+        val index = cachedIndex ?: return null
+        val matches = index.keys.filter { key ->
+            key == normalized || key.endsWith("/$normalized")
+        }
+        return matches.singleOrNull()
+    }
+
+    /** 按路径逐级查找文件；不构建全量索引。 */
+    private suspend fun directEntry(key: String): Entry? = withContext(Dispatchers.IO) {
+        var current = DocumentFile.fromTreeUri(appContext, treeUri) ?: return@withContext null
+        if (!current.isDirectory) return@withContext null
+        var relative = ""
+        for (segment in key.split('/')) {
+            val children = runCatching { current.listFiles() }.getOrNull()
+                ?: return@withContext null
+            val child = children.firstOrNull {
+                it.name?.lowercase(Locale.ROOT) == segment
+            } ?: return@withContext null
+            current = child
+            relative = if (relative.isEmpty()) {
+                child.name ?: segment
+            } else {
+                "$relative/${child.name ?: segment}"
+            }
+        }
+        if (!current.isFile) return@withContext null
+        Entry(relative, current.uri)
     }
 
     override suspend fun openApproximate(name: String): InputStream? {
         val key = normalizeName(name) ?: return null
         val entry = findSimilar(key, requireIndex()) ?: return null
         return openEntry(entry)
+    }
+
+    override suspend fun existing(names: Collection<String>): Set<String> {
+        val index = requireIndex()
+        return names.filterTo(LinkedHashSet()) { name ->
+            val key = normalizeName(name) ?: return@filterTo false
+            index.containsKey(key)
+        }
     }
 
     private suspend fun openEntry(entry: Entry): InputStream? = withContext(Dispatchers.IO) {
@@ -74,13 +120,10 @@ class FolderResourceProvider(
      * 引用名与实际文件名不一致时的兜底：
      * 1. 找同名但位于子目录的文件（如引用 `style.css`，实际在 `css/style.css`）；
      * 2. 词干前缀相同、后缀只是版本号（`.`/`_`/`-` 与数字组成）的文件，
-     *    如引用 `CECSD_01.03.12.css`、实际为 `CECSD.css`；
-     * 3. 返回同扩展名的文件：多个时优先目录层级最浅、再按字母序第一个，
-     *    使那些引用名和实际文件名完全不同的词典仍能加载到一个合理的 CSS / JS。
+     *    如引用 `CECSD_01.03.12.css`、实际为 `CECSD.css`。
      *
-     * 注意：第 2 步不再使用“词干互相包含”这种过宽规则——否则请求 `oaldpex_sen.js`
-     * 会被文件夹里唯一的 `oaldpex.js` 命中，从而挡住 MDD 里真实存在的
-     * `oaldpex_sen.js`（例句脚本），导致例句喇叭/发音失效。
+     * 不再“随便取一个同扩展名文件”：那会把无关图片/脚本当成目标。
+     * 更不确定的情况交给上层 [findUniqueSuffix] 做唯一后缀匹配，多个候选时放弃。
      */
     private fun findSimilar(key: String, index: Map<String, Entry>): Entry? {
         val fileName = key.substringAfterLast('/')
@@ -93,18 +136,14 @@ class FolderResourceProvider(
             candidate.substringAfterLast('/') == fileName
         }?.let { return it.value }
 
-        val candidates = index.entries.filter { (candidate, _) ->
-            candidate.substringAfterLast('/').substringAfterLast('.', "") == extension
-        }
-        candidates.firstOrNull { (candidate, _) ->
+        return index.entries.firstOrNull { (candidate, _) ->
+            if (candidate.substringAfterLast('/').substringAfterLast('.', "") != extension) {
+                return@firstOrNull false
+            }
             val candidateStem = candidate.substringAfterLast('/').substringBeforeLast('.', "")
             isVersionSuffixOf(shorter = candidateStem, longer = stem) ||
                 isVersionSuffixOf(shorter = stem, longer = candidateStem)
-        }?.let { return it.value }
-
-        return candidates.minWithOrNull(
-            compareBy({ it.key.count { c -> c == '/' } }, { it.key }),
-        )?.value
+        }?.value
     }
 
     /** [longer] 是否等于 [shorter] 加上一段纯版本号后缀（数字与 `.`/`_`/`-`）。 */

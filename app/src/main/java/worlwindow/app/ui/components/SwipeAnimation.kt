@@ -67,6 +67,7 @@ private val ReturnSpring = spring<Offset>(dampingRatio = 1f, stiffness = 700f)
  *   （原地复用旧图层曾在 120Hz 设备上复现“旧卡闪回一帧”）；
  * - 主卡由 [card] 与预览接管卡按展示序号直接推导，不经过 LaunchedEffect；
  * - 同一个单词再次出现时不叠第二张纸，只原地更新内容；
+ * - 队列学完（[queueFinished]）时兜底回中不再执行：最后一张卡抛出后不会飞回来；
  * - 容器裁切到自身范围，卡片不会画到卡片区域之外。
  */
 @Composable
@@ -77,6 +78,7 @@ fun SwipeableStudyCard(
     modifier: Modifier = Modifier,
     allowedDirections: Set<SwipeDirection> = SwipeDirection.entries.toSet(),
     peekCard: ((SwipeDirection) -> CardContent?)? = null,
+    queueFinished: Boolean = false,
     content: @Composable (CardContent) -> Unit,
 ) {
     /** 预览卡接管后的主卡；正式镜像到达前优先显示它。 */
@@ -111,6 +113,8 @@ fun SwipeableStudyCard(
     // pointerInput 不会因 shown 变化而重启：手势处理器必须读最新值，
     // 否则第二次滑动起会把第一张卡当成“当前卡”（旧卡重现 / 主卡不跟手）。
     val latestShown by rememberUpdatedState(shown)
+    // 兜底回中在 700ms 后才执行：届时读最新值，队列已学完就不再拉回卡片。
+    val latestQueueFinished by rememberUpdatedState(queueFinished)
 
     LaunchedEffect(shown?.presentationId) {
         val target = shown ?: return@LaunchedEffect
@@ -147,6 +151,8 @@ fun SwipeableStudyCard(
         resetJob?.cancel()
         resetJob = scope.launch {
             delay(SWIPE_RESET_TIMEOUT_MS)
+            // 队列学完时最后一张卡不该再回来：完成弹窗已经出现，回中会从弹窗后面飞回。
+            if (latestQueueFinished) return@launch
             motionJob?.cancel()
             val animation = Animatable(mainOffset, Offset.VectorConverter)
             animation.animateTo(Offset.Zero, ReturnSpring) {

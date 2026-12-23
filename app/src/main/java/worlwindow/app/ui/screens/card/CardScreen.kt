@@ -35,13 +35,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -50,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +62,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -70,6 +70,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.os.Build
@@ -130,20 +132,38 @@ fun CardScreen(
         }
     }
 
-    // 离开卡片页（进入详情/退出）时清掉未消费的下滑事件，返回后不会再次自动跳转。
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.drainDetailEvents() }
+    // 快速学习状态屏幕常亮；开关关闭或离开卡片页时自动清除。
+    val view = LocalView.current
+    DisposableEffect(ui.quickLearnEnabled) {
+        view.keepScreenOn = ui.quickLearnEnabled
+        onDispose { view.keepScreenOn = false }
     }
 
-    // 返回键退出学习：立即缓存队列与当前卡（需求 六.8）。
-    BackHandler {
-        viewModel.onExit()
-        onBack()
+    // 离开卡片页（进入详情/退出）时清掉未消费的下滑事件，返回后不会再次自动跳转；
+    // 快速学习同时暂停，返回卡片页后由 onCardScreenShown 重新计时恢复。
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.onCardScreenHidden()
+            viewModel.drainDetailEvents()
+        }
+    }
+    LaunchedEffect(Unit) { viewModel.onCardScreenShown() }
+
+    // 返回键：请求退出。等在途操作落库、保存位置后，由 exitToStudy 事件通知界面弹栈。
+    BackHandler { viewModel.requestExit() }
+    LaunchedEffect(viewModel) {
+        viewModel.exitToStudy.collect { onBack() }
     }
 
     // 摇一摇（加速度传感器，无需权限）：等同左滑撤回。
+    // 锁屏且未开启背屏模式时不生效：页面已不可见，摇动不应产生撤回与音效。
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     ShakeEffect(
         sensitivity = ui.shakeSensitivity,
+        isActive = {
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                viewModel.isBackScreenMode()
+        },
         onShake = { viewModel.onShake() },
     )
 
@@ -166,17 +186,11 @@ fun CardScreen(
         )
     }
 
-    // 达成每日目标：固定文案弹窗，仅一次（需求 六.5）。
-    if (ui.showCompletionDialog) {
-        AlertDialog(
-            onDismissRequest = viewModel::onCompletionDialogDismissed,
-            confirmButton = {
-                TextButton(onClick = viewModel::onCompletionDialogDismissed) {
-                    Text(stringResource(R.string.dialog_confirm))
-                }
-            },
-            title = { Text(stringResource(R.string.card_goal_done_title)) },
-            text = { Text(stringResource(R.string.card_goal_done_message)) },
+    // 学完队列：带彩条装饰的完成提示，7 秒后自动关闭并返回学习页。
+    ui.completion?.let { completion ->
+        StudyCompletionDialog(
+            completion = completion,
+            onDismiss = viewModel::onCompletionDismissed,
         )
     }
 }
@@ -276,12 +290,6 @@ private fun CardScreenPortrait(
                 ui.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
-                ui.emptyQueue -> CardMessage(
-                    text = stringResource(R.string.card_empty_queue),
-                )
-                ui.exhausted -> CardMessage(
-                    text = stringResource(R.string.card_queue_done),
-                )
                 else -> {
                     // 卡片占满中部空区（需求：内容多少不影响卡片大小）；裁切到区域内，
                     // 滑出动画不会画到顶部搜索框与底部按钮上。手指按住屏幕暂停快速学习（需求 八.9）。
@@ -301,6 +309,7 @@ private fun CardScreenPortrait(
                             gestureAngleDegrees = ui.gestureAngleDegrees,
                             onSwipe = viewModel::onSwipe,
                             peekCard = viewModel::peekCard,
+                            queueFinished = ui.queueFinished,
                             modifier = Modifier.fillMaxSize(),
                         ) { content ->
                             WordCard(
@@ -543,7 +552,7 @@ private fun CardSearchOverlay(
     }
 }
 
-/** 空队列 / 完成后的占位提示。 */
+/** 居中的占位提示（横屏详情无内容 / 解析失败等）。 */
 @Composable
 internal fun CardMessage(text: String) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -574,15 +583,20 @@ internal fun Modifier.holdToPauseQuickLearn(
  * - 灵敏度 0 = 关闭（不注册传感器）；1 = 非常灵敏；
  * - 阈值随灵敏度线性降低（30 → 6 m/s²），整段范围都能明显改变触发难度；
  * - 要求在 [SHAKE_WINDOW_MS] 内出现 [SHAKE_MIN_SPIKES] 次超阈值冲击才判定为摇一摇，
- *   走路、轻放手机等单次抖动不会误触发撤回。
+ *   走路、轻放手机等单次抖动不会误触发撤回；
+ * - [isActive] 在每次传感器事件时实时判断（如锁屏且非背屏模式时摇一摇不生效），
+ *   不放进 DisposableEffect 的 key，避免组合状态变化导致传感器反复注册。
  */
 @Composable
 internal fun ShakeEffect(
     sensitivity: Float,
     onShake: () -> Unit,
+    isActive: () -> Boolean = { true },
 ) {
     val context = LocalContext.current
     val shake = sensitivity.coerceIn(0f, 1f)
+    // 传感器回调在主线程：每次事件读取最新判断，不依赖可能已冻结的组合状态。
+    val latestIsActive by rememberUpdatedState(isActive)
     DisposableEffect(context, shake) {
         if (shake <= 0.01f) return@DisposableEffect onDispose {}
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -594,6 +608,7 @@ internal fun ShakeEffect(
         val threshold = SHAKE_MAX_THRESHOLD - (SHAKE_MAX_THRESHOLD - SHAKE_MIN_THRESHOLD) * shake
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
+                if (!latestIsActive()) return
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastShakeAt < SHAKE_COOLDOWN_MS) return
                 val x = event.values.getOrNull(0) ?: return

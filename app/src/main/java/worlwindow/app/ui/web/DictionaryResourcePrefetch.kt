@@ -14,14 +14,17 @@ private val RESOURCE_URL = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-/** 只预取初始化阶段就要用的资源类型；图片/音频留给实际渲染。 */
-private val PREFETCH_EXTENSIONS = setOf("js", "css", "json", "woff", "woff2", "ttf", "otf")
+/** 只预取初始化阶段就要用的资源类型；脚本/样式/字体优先，图片随后。 */
+private val PREFETCH_EXTENSIONS = setOf(
+    "js", "css", "json", "woff", "woff2", "ttf", "otf",
+    "png", "jpg", "jpeg", "gif", "webp", "svg",
+)
 
 private const val MAX_PREFETCH = 32
 private const val PREFETCH_PARALLELISM = 4
 
 /**
- * 预取词条 HTML 引用的本地脚本/样式。
+ * 预取词条 HTML 引用的本地脚本/样式/字体/图片。
  *
  * 在 WebView 开始请求前并发打开一次，内容进入 MDD 资源缓存；随后 WebView 的拦截器
  * 直接命中缓存，实现“进入详情页 JS 功能即可用”。只读当前词典的本地资源（不联网），
@@ -35,6 +38,10 @@ suspend fun prefetchDictionaryResources(html: String, provider: MddResourceProvi
             extension in PREFETCH_EXTENSIONS
         }
         .distinct()
+        // 稳定排序：脚本/样式/字体先取，图片不挤占初始化资源。
+        .sortedBy { name ->
+            if (isImageResourceName(name)) 1 else 0
+        }
         .take(MAX_PREFETCH)
         .toList()
     if (names.isEmpty()) return
@@ -45,7 +52,14 @@ suspend fun prefetchDictionaryResources(html: String, provider: MddResourceProvi
         names.forEach { name ->
             async {
                 semaphore.withPermit {
-                    runCatching { provider.open(name)?.close() }
+                    runCatching {
+                        if (isImageResourceName(name)) {
+                            // 图片按主名候选一次查找：每个来源只打开一次文件。
+                            provider.openFirst(imagePrimaryNames(name))?.second?.close()
+                        } else {
+                            provider.open(name)?.close()
+                        }
+                    }
                 }
             }
         }

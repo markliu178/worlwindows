@@ -263,8 +263,6 @@ fun CardScreenLandscape(
                         ui.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         }
-                        ui.emptyQueue -> CardMessage(text = stringResource(R.string.card_empty_queue))
-                        ui.exhausted -> CardMessage(text = stringResource(R.string.card_queue_done))
                         else -> {
                             SwipeableStudyCard(
                                 card = card,
@@ -272,6 +270,7 @@ fun CardScreenLandscape(
                                 onSwipe = viewModel::onSwipe,
                                 allowedDirections = HORIZONTAL_SWIPE_ONLY,
                                 peekCard = viewModel::peekCard,
+                                queueFinished = ui.queueFinished,
                                 modifier = Modifier.fillMaxSize(),
                             ) { content ->
                                 WordCard(

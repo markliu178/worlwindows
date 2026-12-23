@@ -3,6 +3,8 @@ package worlwindow.app.parser.mdd
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,6 +37,9 @@ class MddResourceProviderImpl(
 ) : MddResourceProvider {
     private val appContext = context.applicationContext
     private val reader = worlwindow.app.parser.mdx.MdxReader()
+
+    /** 唯一后缀匹配缓存：空串表示已确认没有唯一匹配。 */
+    private val suffixCache = ConcurrentHashMap<String, String>()
 
     override suspend fun listFiles(): List<String> = requireIndex().listFiles()
 
@@ -180,6 +185,8 @@ class MddResourceProviderImpl(
                 val cached = cachedIndex(uri.toString())?.takeIf { it.fileSize == fileSize }
                 val structure = cached?.index?.structure ?: structureFor(channel)
                 for (name in names) {
+                    // 外层可能已超时取消：在候选之间检查，尽快结束而不是读完所有名字。
+                    currentCoroutineContext().ensureActive()
                     val normalized = MddIndex.normalizeName(name)
                     val cacheKey = "${uri}|$normalized"
                     resourceCache.get(cacheKey)?.let { bytes ->
@@ -227,6 +234,81 @@ class MddResourceProviderImpl(
                 throw error
             }
         }
+
+    /**
+     * 批量存在性检查：一次打开文件，逐个名字在索引上查找，不读取资源内容。
+     * 例句音频后台校验用，避免每条例句都重新打开 MDD。
+     */
+    override suspend fun existing(names: Collection<String>): Set<String> =
+        withContext(Dispatchers.IO) {
+            if (names.isEmpty()) return@withContext emptySet()
+            val input = openMdictInput(appContext, uri)
+            try {
+                val channel = input.channel
+                val fileSize = channel.size()
+                val cached = cachedIndex(uri.toString())?.takeIf { it.fileSize == fileSize }
+                val structure = cached?.index?.structure ?: structureFor(channel)
+                val result = LinkedHashSet<String>()
+                for (name in names) {
+                    val normalized = MddIndex.normalizeName(name)
+                    val found = if (cached != null) {
+                        cached.index.find(normalized) != null
+                    } else {
+                        // Unknown 按存在处理：宁可播放时失败跳过，也不误删有效音频。
+                        val lookup = MddIndex.findResource(channel, reader, structure, normalized)
+                        !(lookup is ResourceLookup.Missing)
+                    }
+                    if (found) result += name
+                }
+                result
+            } finally {
+                input.close()
+            }
+        }
+
+    /**
+     * 唯一后缀匹配：流式扫描键块，不保留全量索引。
+     * 命中多个不同键时返回 null（不猜）；结果（含无匹配）缓存。
+     */
+    override suspend fun findUniqueSuffix(suffix: String): String? = withContext(Dispatchers.IO) {
+        val normalizedSuffix = MddIndex.normalizeName(suffix)
+        if (normalizedSuffix.isEmpty()) return@withContext null
+        suffixCache[normalizedSuffix]?.let { return@withContext it.ifEmpty { null } }
+        val input = openMdictInput(appContext, uri)
+        try {
+            val channel = input.channel
+            val structure = structureFor(channel)
+            var match: String? = null
+            val deadline = System.currentTimeMillis() + SUFFIX_SCAN_TIMEOUT_MS
+            for (block in structure.keyBlocks) {
+                // 大 MDD 上不无限扫描：超时就放弃（不缓存，下次可重试）。
+                if (System.currentTimeMillis() > deadline) {
+                    AppLog.d("MDD", "后缀扫描超时 $normalizedSuffix @${uri.lastPathSegment}")
+                    return@withContext null
+                }
+                val records = reader.parseKeyBlock(
+                    reader.readKeyBlock(channel, block),
+                    structure,
+                )
+                for (record in records) {
+                    val key = MddIndex.normalizeName(record.word)
+                    if (key != normalizedSuffix && !key.endsWith("\\$normalizedSuffix")) {
+                        continue
+                    }
+                    if (match == null) {
+                        match = record.word
+                    } else if (!match.equals(record.word, ignoreCase = true)) {
+                        suffixCache[normalizedSuffix] = ""
+                        return@withContext null
+                    }
+                }
+            }
+            suffixCache[normalizedSuffix] = match.orEmpty()
+            match
+        } finally {
+            input.close()
+        }
+    }
 
     private fun isApproximateResource(name: String): Boolean {
         val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -347,6 +429,9 @@ class MddResourceProviderImpl(
         /** 超过该耗时的资源打开才写日志。 */
         private const val SLOW_RESOURCE_MS = 80L
 
+        /** 唯一后缀扫描的单次时间上限：大 MDD 不无限扫描。 */
+        private const val SUFFIX_SCAN_TIMEOUT_MS = 1_000L
+
         /** 只有图片走完整索引近似兜底：喇叭等图标都是图片，字体/CSS 缺失不致命。 */
         private val APPROXIMATE_EXTENSIONS = setOf(
             "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp",
@@ -449,5 +534,29 @@ class CompositeMddResourceProvider(
             provider.openFirst(names)?.let { return it }
         }
         return null
+    }
+
+    /** 批量存在性检查：每个来源只打开一次文件。 */
+    override suspend fun existing(names: Collection<String>): Set<String> {
+        if (names.isEmpty()) return emptySet()
+        val result = LinkedHashSet<String>()
+        providers.forEach { provider -> result += provider.existing(names) }
+        return result
+    }
+
+    /** 严格近似匹配：按来源顺序，每个来源内按候选顺序。 */
+    override suspend fun openApproximateFirst(names: List<String>): Pair<String, InputStream>? {
+        providers.forEach { provider ->
+            provider.openApproximateFirst(names)?.let { return it }
+        }
+        return null
+    }
+
+    /** 唯一后缀匹配：所有来源命中的不同键恰好一个时才返回。 */
+    override suspend fun findUniqueSuffix(suffix: String): String? {
+        val hits = providers.mapNotNull { provider -> provider.findUniqueSuffix(suffix) }
+            .map { name -> MddIndex.normalizeName(name) }
+            .distinct()
+        return hits.singleOrNull()
     }
 }

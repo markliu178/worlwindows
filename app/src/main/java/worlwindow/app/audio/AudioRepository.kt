@@ -11,6 +11,7 @@ import worlwindow.app.data.settings.Accent
 import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.MdxParser
 import worlwindow.app.parser.mdd.CompositeMddResourceProvider
+import worlwindow.app.parser.mdd.FolderResourceProvider
 import worlwindow.app.parser.mdd.MddResourceProviderImpl
 import worlwindow.app.util.AppLog
 import java.util.Locale
@@ -127,6 +128,63 @@ class AudioRepository(
     suspend fun playResource(provider: MddResourceProvider, name: String): Long =
         playFrom(provider, name)
 
+    /**
+     * 播放某本词典中的例句音频（例句页）：资源名来自该词条例句节点的 sound:// 引用。
+     * [speed] 同时作为后续音频的默认速度。
+     */
+    suspend fun playExampleAudio(dictionaryId: String, soundRef: String, speed: Float): Long {
+        mddPlayer.setSpeed(speed)
+        val provider = dictionaryProvider(dictionaryId) ?: return 0L
+        // 例句音频必须精确命中：文件夹的近似名兜底不能把别的 mp3 当成这条例句。
+        val stream = try {
+            withContext(Dispatchers.IO) { provider.openExact(soundRef) }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        } ?: return 0L
+        return mddPlayer.play(stream)
+    }
+
+    /** 例句页：暂停 / 继续 / 倍速 / 停止当前音频。 */
+    fun pausePlayback() = mddPlayer.pause()
+
+    fun resumePlayback() = mddPlayer.resume()
+
+    fun setPlaybackSpeed(speed: Float) = mddPlayer.setSpeed(speed)
+
+    fun stopPlayback() = mddPlayer.stop()
+
+    /** 按当前口音排序同一例句的多个音频引用。 */
+    fun orderSoundRefs(refs: List<String>, accent: Accent): List<String> =
+        AudioAccent.order(refs, accent)
+
+    /**
+     * 同一音频的候选名，目标口音优先。
+     * 只识别预生成 TTS 与 OALDPE 例句命名，其它词典原样返回。
+     */
+    fun preferAccent(name: String, accent: Accent): List<String> =
+        AudioAccent.prefer(name, accent)
+
+    /**
+     * 依次尝试多个资源名并播放第一个存在的（英音优先、缺失回退美音）。
+     * 返回实际播放的资源名与时长；全部不存在时返回 null。
+     */
+    suspend fun playFirstResource(
+        provider: MddResourceProvider,
+        names: List<String>,
+    ): Pair<String, Long>? {
+        if (names.isEmpty()) return null
+        val hit = try {
+            withContext(Dispatchers.IO) { provider.openFirst(names) }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        } ?: return null
+        return hit.first to mddPlayer.play(hit.second)
+    }
+
     /** 等待当前已开始的单词发音自然播放完毕（不打断已开始的播放）。 */
     suspend fun awaitPlaybackFinished() {
         mddPlayer.awaitIdle()
@@ -141,16 +199,25 @@ class AudioRepository(
      * 预热全局发音库（只扫描文件夹与 MDX/MDD 配对，不建索引）。
      * 进入学习页时后台调用，首次点击喇叭不再等待 SAF 扫描。
      */
-    suspend fun prewarmGlobalLibrary(libraryUri: String?, accent: Accent) {
-        if (libraryUri == null) return
+    suspend fun prewarmGlobalLibrary(
+        libraryUris: List<String>,
+        accent: Accent,
+    ) {
+        if (libraryUris.isEmpty()) return
         try {
-            globalGroup(libraryUri, accent)
+            globalGroup(libraryUris, accent)
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
             // 预热失败不影响后续点击时的正常重试。
         }
     }
+
+    /** 扫描发音库文件夹内的全部词典（设置弹窗展示与排序用）。 */
+    suspend fun scanGlobalDictionaries(
+        libraryUris: List<String>,
+    ): List<GlobalAudioDictionaryInfo> =
+        withContext(Dispatchers.IO) { globalLibrary.scan(libraryUris) }
 
     /**
      * 底部发音按钮：只用全局发音库（需求 十.4），不查当前词典。
@@ -162,18 +229,18 @@ class AudioRepository(
     suspend fun playGlobalPronunciation(
         wordKeys: List<String>,
         accent: Accent,
-        globalLibraryUri: String?,
+        globalLibraryUris: List<String>,
     ): Long {
         val words = wordKeys
             .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() }
             .distinct()
         if (words.isEmpty()) return 0L
-        if (globalLibraryUri == null) {
+        if (globalLibraryUris.isEmpty()) {
             AppLog.d("AUDIO", "全局发音 ${words.first()}：未设置全局发音库")
             return 0L
         }
-        val group = globalGroup(globalLibraryUri, accent)
+        val group = globalGroup(globalLibraryUris, accent)
         if (group == null) {
             AppLog.d("AUDIO", "全局发音 ${words.first()}：发音库中没有可用词典")
             return 0L
@@ -267,7 +334,7 @@ class AudioRepository(
 
     private suspend fun playFrom(provider: MddResourceProvider, name: String): Long {
         val stream = try {
-            provider.open(name)
+            withContext(Dispatchers.IO) { provider.open(name) }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -278,35 +345,44 @@ class AudioRepository(
 
     private suspend fun dictionaryProvider(dictionaryId: String): MddResourceProvider? {
         val dictionary = dictionaryRepository.findById(dictionaryId) ?: return null
-        if (dictionary.mddUris.isBlank()) return null
+        val cacheKey = dictionary.mddUris + "\n" + dictionary.resourceFolderUri
         val cached = dictionaryProviders[dictionaryId]
-        if (cached != null && cached.first == dictionary.mddUris) {
+        if (cached != null && cached.first == cacheKey) {
             return cached.second
         }
-        // 同名多卷 MDD 按顺序合并查找（与详情页资源拦截一致）。
-        val provider: MddResourceProvider = CompositeMddResourceProvider(
-            dictionary.mddUris.lines()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .map { uri -> MddResourceProviderImpl(appContext, Uri.parse(uri)) },
-        )
-        dictionaryProviders[dictionaryId] = dictionary.mddUris to provider
+        // 与详情页一致：词典文件夹散文件优先，其次同名多卷 MDD 按顺序合并。
+        val providers = buildList {
+            dictionary.resourceFolderUri
+                .trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let { uri -> add(FolderResourceProvider(appContext, Uri.parse(uri))) }
+            addAll(
+                dictionary.mddUris.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .map { uri -> MddResourceProviderImpl(appContext, Uri.parse(uri)) },
+            )
+        }
+        if (providers.isEmpty()) return null
+        val provider: MddResourceProvider = CompositeMddResourceProvider(providers)
+        dictionaryProviders[dictionaryId] = cacheKey to provider
         return provider
     }
 
     /**
      * 全局发音组：扫描词典文件夹并配对 MDX/MDD，按口音筛选；
      * 扫描在 IO 线程执行，避免首次点击发音时阻塞主线程。
+     * 词典顺序参与缓存 key：调整顺序后不会命中旧的发音组。
      */
     private suspend fun globalGroup(
-        libraryUri: String,
+        libraryUris: List<String>,
         accent: Accent,
     ): GlobalAudioGroup? {
-        val key = "$libraryUri|${accent.name}"
+        val key = "${libraryUris.joinToString("|")}|${accent.name}"
         globalGroups[key]?.let { return it }
         val group = withContext(Dispatchers.IO) {
             try {
-                globalLibrary.resolve(libraryUri, accent)
+                globalLibrary.resolve(libraryUris, accent)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {

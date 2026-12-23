@@ -53,6 +53,15 @@ class ProgressRepository(
 
     suspend fun find(wordKey: String): GlobalWordProgressEntity? = progressDao.find(wordKey)
 
+    /** 批量读取进度（快照/清理前确认用）。 */
+    suspend fun findByKeys(wordKeys: Collection<String>): List<GlobalWordProgressEntity> =
+        wordKeys.distinct().chunked(500).flatMap { chunk -> progressDao.findByKeys(chunk) }
+
+    /** 批量删除进度（筛选器收紧后不再符合条件的单词）。 */
+    suspend fun deleteByKeys(wordKeys: Collection<String>) {
+        wordKeys.distinct().chunked(500).forEach { chunk -> progressDao.deleteByKeys(chunk) }
+    }
+
     suspend fun dueOn(epochDay: Long): List<GlobalWordProgressEntity> = progressDao.dueOn(epochDay)
 
     suspend fun upsert(progress: GlobalWordProgressEntity) = progressDao.upsert(progress)

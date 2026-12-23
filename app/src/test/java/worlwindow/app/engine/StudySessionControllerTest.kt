@@ -402,6 +402,32 @@ class StudySessionControllerTest {
     }
 
     @Test
+    fun `临时复习固定队列且每张卡只记第一次操作`() = runBlocking {
+        val f = fixture("apple", "banana")
+        val state = f.controller.start(
+            session = f.session,
+            mode = StudyMode.CONTENT_REVIEW,
+            queueWords = listOf("apple", "banana"),
+            allowReappearance = false,
+            rateOnce = true,
+        )
+        assertEquals(2, state.cards.size)
+
+        f.controller.perform(StudyAction.UNKNOWN, 1000)
+        val familiarity = f.progress.data["apple"]!!.familiarity
+        // 固定队列：不认识也不追加重现卡。
+        assertEquals(2, f.controller.state.cards.size)
+
+        f.controller.moveTo(0)
+        assertEquals(0, f.controller.state.currentIndex)
+        val again = f.controller.perform(StudyAction.KNOWN, 2000)
+        // 同一张卡第二次操作只前进，不再更新熟悉度。
+        assertEquals(familiarity, f.progress.data["apple"]!!.familiarity)
+        assertEquals(1, again.currentIndex)
+        assertEquals(2, again.cards.size)
+    }
+
+    @Test
     fun `当前卡操作后复习日期按最后一次操作熟悉度重排`() = runBlocking {
         val f = fixture("apple")
         f.start()

@@ -169,6 +169,13 @@ object BackupHtmlCodec {
         .put("lastRating", word.lastRating ?: JSONObject.NULL)
         .put("lastReviewedAt", word.lastReviewedAt)
 
+    /**
+     * 被筛除进度删除前的快照（与备份 words 数组同格式）。
+     * 写入应用目录，用户需要时可以手工恢复。
+     */
+    fun encodeWordProgressSnapshot(words: List<BackupWordProgress>): String =
+        JSONArray().also { array -> words.forEach { array.put(wordJson(it)) } }.toString()
+
     private fun sessionJson(session: BackupDailySession): JSONObject = JSONObject()
         .put("dateEpochDay", session.dateEpochDay)
         .put("newTarget", session.newTarget)

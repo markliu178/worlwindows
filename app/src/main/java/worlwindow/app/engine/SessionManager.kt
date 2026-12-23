@@ -22,6 +22,8 @@ class SessionManager(
      * 00:00 未完成的会话自动结算，不可补学：
      * - 昨日已操作但未完成的目标卡：复习日期提前到次日，次日作为复习优先处理，
      *   不占次日新学目标；
+     * - 已完成的目标卡（如已标记“很熟悉”、当日重现已清空）：保持 SM-2 排期不变，
+     *   不能因为整场会话没学完就被拉回次日；
      * - 完全未操作的目标卡：不产生进度，仍算“从未学过”，继续进入新学池。
      *
      * 无后台权限时，由 UI 在前台到点或下次打开应用时调用（需求 六.6）。
@@ -32,8 +34,9 @@ class SessionManager(
         val progressByWord = data.allProgress().associateBy { it.wordKey }
         for (session in unsettled) {
             val operatedWords = session.goalWords.filter { word ->
-                val snapshot = progressByWord[word]
-                snapshot != null && snapshot.lastActionEpochDay == session.dateEpochDay
+                val snapshot = progressByWord[word] ?: return@filter false
+                snapshot.lastActionEpochDay == session.dateEpochDay &&
+                    !DailyGoalEvaluator.isWordCompleted(snapshot, session.dateEpochDay)
             }
             if (operatedWords.isNotEmpty()) {
                 data.pullReviewForward(operatedWords, session.dateEpochDay + 1)
@@ -104,15 +107,40 @@ class SessionManager(
         return updated
     }
 
+    /**
+     * 筛选器收紧后从当日目标队列移除被删除进度的单词，并重算完成数。
+     * 词表/进度的删除由调用方完成；这里只保证会话快照不再引用它们。
+     */
+    suspend fun removeWordsFromToday(
+        todayEpochDay: Long,
+        wordKeys: Collection<String>,
+    ): SessionSnapshot? {
+        val session = sessions.findSession(todayEpochDay) ?: return null
+        if (wordKeys.isEmpty()) return session
+        val removed = wordKeys.toSet()
+        val goalWords = session.goalWords.filterNot { it in removed }
+        if (goalWords.size == session.goalWords.size) return session
+        val updated = session.copy(goalWords = goalWords, plannedTotal = goalWords.size)
+        sessions.saveSession(updated)
+        return refreshCompletion(updated, todayEpochDay)
+    }
+
     /** 每日目标是否完成（需求 六.4）。 */
     suspend fun isGoalCompleted(snapshot: SessionSnapshot, todayEpochDay: Long): Boolean {
         val progress = data.allProgress().associateBy { it.wordKey }
         return DailyGoalEvaluator.isGoalCompleted(snapshot.goalWords, progress, todayEpochDay)
     }
 
-    /** 标记完成弹窗已展示（仅一次，需求 六.5）。 */
-    suspend fun markCelebrated(snapshot: SessionSnapshot): SessionSnapshot {
-        val updated = snapshot.copy(completionCelebrated = true)
+    /**
+     * 标记完成弹窗已展示（仅一次，需求 六.5）。
+     *
+     * 基于库里最新的会话只改这一个标记：调用方手里的快照可能已过期（如卡片页进入时
+     * 缓存的那份），整行保存会把学习过程中写入的卡片进度 a/b 冲回旧值。
+     */
+    suspend fun markCelebrated(epochDay: Long): SessionSnapshot? {
+        val latest = sessions.findSession(epochDay) ?: return null
+        if (latest.completionCelebrated) return latest
+        val updated = latest.copy(completionCelebrated = true)
         sessions.saveSession(updated)
         return updated
     }
@@ -137,6 +165,65 @@ class SessionManager(
         val updated = snapshot.copy(extraCount = snapshot.extraCount + batch.size)
         sessions.saveSession(updated)
         return updated to batch
+    }
+
+    /**
+     * 设置里的新学数量即时作用于今天的队列。
+     *
+     * - 调大：按筛选条件补入未学新词，追加到目标队列末尾；
+     * - 调小：从队尾移除尚未开始（没有任何进度）的新词，已学过的词不动；
+     * - 目标已完成时只同步 [SessionSnapshot.newTarget]，不重新打开已完成的每日目标。
+     *
+     * 返回实际增删的目标词，调用方据此同步当天学习缓存；null 表示数量未变化。
+     */
+    suspend fun adjustTodayNewTarget(
+        session: SessionSnapshot,
+        requestedTarget: Int,
+        filter: SmartFilter,
+        order: StudyOrder,
+        random: Random,
+    ): NewTargetAdjustment? {
+        if (session.newTarget == requestedTarget) return null
+        val progress = data.allProgress().associateBy { it.wordKey }
+        if (DailyGoalEvaluator.isGoalCompleted(session.goalWords, progress, session.dateEpochDay)) {
+            val updated = session.copy(newTarget = requestedTarget)
+            sessions.saveSession(updated)
+            return NewTargetAdjustment(updated)
+        }
+
+        val goalWords = session.goalWords.toMutableList()
+        val added = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        val delta = requestedTarget - session.newTarget
+        if (delta > 0) {
+            val dictionaryId = session.sourceDictionaryId ?: return null
+            val words = data.dictionaryWordKeys(dictionaryId)
+            // 与“再学一些”同一选词规则：筛选通过、全局未学、且不在目标队列中。
+            added += queueEngine.buildExtraQueue(
+                words, progress, goalWords, delta, filter, order, random,
+            )
+            goalWords += added
+        } else {
+            var remaining = -delta
+            for (index in goalWords.indices.reversed()) {
+                if (remaining == 0) break
+                val word = goalWords[index]
+                if (progress[word] == null) {
+                    removed += word
+                    goalWords.removeAt(index)
+                    remaining--
+                }
+            }
+        }
+
+        val updated = session.copy(
+            goalWords = goalWords,
+            newTarget = requestedTarget,
+            // 还没进过卡片页时顶部 b 用实际队列长度。
+            plannedTotal = goalWords.size,
+        )
+        sessions.saveSession(updated)
+        return NewTargetAdjustment(updated, added, removed)
     }
 
     /**
@@ -168,3 +255,10 @@ class SessionManager(
     ): List<Pair<DictionaryRef, DictionaryStudyStats>> =
         data.readyDictionaries().map { ref -> ref to studyStats(ref.id, filter) }
 }
+
+/** 新学数量调整结果：更新后的会话与实际增删的目标词（用于同步学习缓存）。 */
+data class NewTargetAdjustment(
+    val session: SessionSnapshot,
+    val added: List<String> = emptyList(),
+    val removed: List<String> = emptyList(),
+)
