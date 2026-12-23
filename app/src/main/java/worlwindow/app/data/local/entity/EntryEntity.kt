@@ -76,4 +76,23 @@ data class EntryEntity(
      * 解析后的内存副本也用该字段携带最终目标词，供发音查询（不写回）。
      */
     val redirectTarget: String? = null,
+    /**
+     * 内容检查结论位图（[EntryContentFlags]）：0 = 未检查。
+     *
+     * 与 [contentParsed] 独立：检查只判断“是否纯跳转 / 是否含中文”等结论，
+     * 不提取释义，因此不会让数据库保存整篇正文。
+     */
+    val contentFlags: Int = 0,
 )
+
+/** [EntryEntity.contentFlags] 的位定义。 */
+object EntryContentFlags {
+    /** 已检查过正文（结论有效）。 */
+    const val CHECKED = 1
+
+    /** 纯跳转：没有独立正文，只有 `@@@LINK=` 或“参见 X”一类引用。 */
+    const val REDIRECT = 2
+
+    /** 正文含中文（预留给“无中文”筛选）。 */
+    const val HAS_CHINESE = 4
+}

@@ -25,17 +25,14 @@ import java.util.concurrent.ConcurrentHashMap
  * 普通模式绝不调用系统 TTS（需求 一.7）；无音频时静音，不提示、不发音。
  *
  * 发音规则：
- * - 音标点击 / 自动发音 / 背屏英文：只用当前学习词典（词条内 sound:// 引用优先，
- *   其次该词典 MDD 内的同名音频）；
+ * - 音标点击 / 自动发音 / 背屏英文：只用当前学习词典（词条内 sound:// 引用，
+ *   按口音排序后逐个尝试）；
  * - 底部发音按钮：只使用全局发音库（需求 十.4），口音按设置，不查当前词典。
  *   全局库是用户选择的词典文件夹：用单词在库内词典自己的 MDX 词条中查出发音
  *   引用，再到同名 MDD 取音频，不依赖不同词典之间的音频命名规则是否一致。
  *
- * 当前词典内按单词猜 MDD 文件名为兜底启发式（真实词典差异大）：
- * 1. 归一化文件名（去路径、去扩展名、小写）与 wordKey 完全一致；
- * 2. 路径或文件名中的口音标记（us/ame/ga 为美式，uk/bre/br/rp/gb 为英式）
- *    与请求口音一致者优先，无标记的同名文件作为通用回退；
- * 3. 形如 word_key.us、word@us 的后缀标记按口音匹配。
+ * 不按文件名猜音频：真实词典的命名差异太大（如 `hwd/bre/6/ld41limey.mp3`），
+ * 猜测既命中不了又白等数百毫秒；没有词条内引用时直接交给全局发音库。
  */
 class AudioRepository(
     context: Context,
@@ -63,9 +60,8 @@ class AudioRepository(
      * 当前学习词典内发音（音标点击、自动发音、背屏英文朗读）：找到第一段可打开的音频，
      * 不播放。
      *
-     * 优先级与播放路径一致：
-     * 1. 词条 HTML 中 sound:// 引用（目标口音优先，无标记其次）；
-     * 2. 当前词典 MDD 内的同名音频。
+     * 只使用词条 HTML 中的 sound:// 引用（目标口音优先，无标记其次）；
+     * 不按文件名猜音频，没有引用时返回 null，由调用方回退全局发音库。
      *
      * @param soundRefs 词条 HTML 中 sound:// 引用（可空）。
      * @return null 表示没有音频（静音，不提示）。
@@ -80,8 +76,8 @@ class AudioRepository(
         if (w.isEmpty()) return null
         val startedAt = System.currentTimeMillis()
 
-        // 1. 词条内 sound:// 引用：带目标口音标记的优先，无标记的其次。
-        //    这是详情页发音的同一路径（精确路径，懒查找，毫秒级）。
+        // 词条内 sound:// 引用：带目标口音标记的优先，无标记的其次。
+        // 这是详情页发音的同一路径（精确路径，懒查找，毫秒级）。
         if (dictionaryId != null && soundRefs.isNotEmpty()) {
             val provider = dictionaryProvider(dictionaryId)
             if (provider != null) {
@@ -97,22 +93,6 @@ class AudioRepository(
                     openFrom(provider, ref)?.let { stream ->
                         return ResolvedPronunciation(
                             w, accent, "soundRef", ref,
-                            System.currentTimeMillis() - startedAt, stream,
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. 当前词典 MDD 的同名音频（候选名逐个懒查找，不建全量索引）。
-        if (dictionaryId != null) {
-            val provider = dictionaryProvider(dictionaryId)
-            if (provider != null) {
-                val name = withContext(Dispatchers.IO) { findAudioName(provider, w, accent) }
-                if (name != null) {
-                    openFrom(provider, name)?.let { stream ->
-                        return ResolvedPronunciation(
-                            w, accent, "词典", name,
                             System.currentTimeMillis() - startedAt, stream,
                         )
                     }
@@ -466,85 +446,10 @@ class AudioRepository(
         globalGroups[key] = group
         return group
     }
-
-    // -------------------------------------------------------- 音频名匹配
-
-    /**
-     * 在当前词典 MDD 中找 [wordKey] 的音频文件名；找不到返回 null。
-     *
-     * 不建立全量文件索引：按“常见目录 + 文件名 + 口音标记”生成候选名，
-     * 交给 [MddResourceProvider.openFirst] 在词块索引上逐个懒查找
-     * （与普通查词完全相同的检索方式，通常只解压 1–2 个词块）。
-     */
-    private suspend fun findAudioName(
-        provider: MddResourceProvider,
-        wordKey: String,
-        accent: Accent,
-    ): String? {
-        val candidates = candidateAudioNames(wordKey, accent)
-        if (candidates.isEmpty()) return null
-        val startedAt = System.currentTimeMillis()
-        val hit = try {
-            provider.openFirst(candidates)
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            null
-        }
-        val name = hit?.let { (matched, stream) ->
-            runCatching { stream.close() }
-            matched
-        }
-        val elapsed = System.currentTimeMillis() - startedAt
-        if (name != null || elapsed >= SLOW_AUDIO_LOOKUP_MS) {
-            AppLog.d(
-                "AUDIO",
-                "查找 $wordKey ($accent) → ${name ?: "无"}，候选 ${candidates.size} 个，${elapsed}ms",
-            )
-        }
-        return name
-    }
-
-    /**
-     * 候选音频名：常见目录 × 文件名（含口音标记）× 扩展名，按命中概率排序。
-     * 只是“猜路径”，猜不中不会建索引，代价很小。
-     */
-    private fun candidateAudioNames(word: String, accent: Accent): List<String> {
-        val extensions = listOf("mp3", "wav")
-        val markers = AudioAccent.markers(accent).toList()
-        val directories = buildList {
-            add("")
-            add("sound/")
-            add("audio/")
-            add("media/")
-            markers.forEach { add("$it/") }
-            markers.forEach { add("sound/$it/") }
-        }
-        val stems = buildList {
-            add(word)
-            markers.forEach { add("${word}_$it") }
-            markers.forEach { add("$word.$it") }
-        }
-        val result = LinkedHashSet<String>()
-        directories.forEach { directory ->
-            stems.forEach { stem ->
-                extensions.forEach { extension -> result += "$directory$stem.$extension" }
-            }
-        }
-        return result.take(MAX_AUDIO_CANDIDATES)
-    }
-
-    private companion object {
-        /** 单次发音最多尝试的候选文件名数量。 */
-        const val MAX_AUDIO_CANDIDATES = 30
-
-        /** 超过该耗时的发音查找才写日志。 */
-        const val SLOW_AUDIO_LOOKUP_MS = 80L
-    }
 }
 
 /**
- * 已解析、待播放的发音：来源（soundRef/词典/全局）、资源名与已打开的音频流。
+ * 已解析、待播放的发音：来源（soundRef/全局）、资源名与已打开的音频流。
  *
  * 解析与播放分离，是为了让“找音频”（冷缓存时可达数百毫秒）与切卡动画、
  * 上一段发音并行。调用方必须用 [AudioRepository.playResolved] 播放，

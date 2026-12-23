@@ -157,6 +157,63 @@ interface EntryDao {
     )
     suspend fun getDistinctWordKeys(dictionaryId: String): List<String>
 
+    // -------------------------------------------------- 内容检查（跳转词筛选）
+
+    /**
+     * 待检查的一页词条：已解析过的词条（可直接用库内 redirectTarget）
+     * 或足够短、可能只是跳转的词条（跳转别名通常只有十几个字符）。
+     * 未检查的长词条不读 MDX，避免为极少数跳转别名扫描整本词典。
+     */
+    @Query(
+        "SELECT * FROM entries WHERE dictionaryId = :dictionaryId AND contentFlags = 0 " +
+            "AND (contentParsed = 1 OR articleLength <= :maxArticleLength) ORDER BY id LIMIT :limit",
+    )
+    suspend fun getEntriesPendingContentCheck(
+        dictionaryId: String,
+        maxArticleLength: Int,
+        limit: Int,
+    ): List<EntryEntity>
+
+    /** 待检查词条数（进度显示）。 */
+    @Query(
+        "SELECT COUNT(*) FROM entries WHERE dictionaryId = :dictionaryId AND contentFlags = 0 " +
+            "AND (contentParsed = 1 OR articleLength <= :maxArticleLength)",
+    )
+    suspend fun countEntriesPendingContentCheck(
+        dictionaryId: String,
+        maxArticleLength: Int,
+    ): Int
+
+    /** 本词典参与内容检查的词条总数（含已检查）。 */
+    @Query(
+        "SELECT COUNT(*) FROM entries WHERE dictionaryId = :dictionaryId " +
+            "AND (contentParsed = 1 OR articleLength <= :maxArticleLength)",
+    )
+    suspend fun countContentCheckCandidates(
+        dictionaryId: String,
+        maxArticleLength: Int,
+    ): Int
+
+    /** 已检查词条数（筛选统计缓存版本）。 */
+    @Query("SELECT COUNT(*) FROM entries WHERE contentFlags != 0")
+    suspend fun countCheckedEntries(): Int
+
+    /** 批量写回内容检查结论（同一结论的词条一次更新）。 */
+    @Query("UPDATE entries SET contentFlags = :flags WHERE id IN (:ids)")
+    suspend fun updateContentFlags(ids: List<Long>, flags: Int)
+
+    /**
+     * 纯跳转单词：该词头的全部词条都已检查且都是跳转。
+     * 还有未检查词条、或任意一条词条有正文时都不算。
+     */
+    @Query(
+        "SELECT wordFolded FROM entries WHERE dictionaryId = :dictionaryId " +
+            "GROUP BY wordFolded " +
+            "HAVING SUM(CASE WHEN contentFlags & 1 = 0 THEN 1 ELSE 0 END) = 0 " +
+            "AND SUM(CASE WHEN contentFlags & 2 != 0 THEN 1 ELSE 0 END) = COUNT(*)",
+    )
+    suspend fun getRedirectOnlyWordKeys(dictionaryId: String): List<String>
+
     @Query("DELETE FROM entries WHERE dictionaryId = :dictionaryId")
     suspend fun deleteByDictionary(dictionaryId: String)
 }

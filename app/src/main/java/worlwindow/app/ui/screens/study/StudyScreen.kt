@@ -23,6 +23,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -97,6 +98,7 @@ fun StudyScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val prunePrompt by viewModel.prunePrompt.collectAsStateWithLifecycle()
+    val contentCheck by viewModel.contentCheck.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showDictionaryPicker by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
@@ -138,7 +140,8 @@ fun StudyScreen(
     if (showFilterDialog) {
         SmartFilterDialog(
             filter = settings.smartFilter,
-            stats = state.filterStats,
+            currentStat = state.currentFilterStat,
+            contentCheck = contentCheck,
             onUpdate = viewModel::setSmartFilter,
             onRefreshStats = viewModel::refreshFilterStats,
             onDismiss = {
@@ -278,7 +281,7 @@ fun StudyScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("筛选器（字符 / 长度 / 开头结尾 / 熟悉度）")
+                    Text("筛选器（字符 / 长度 / 开头结尾 / 熟悉度 / 跳转词）")
                 }
                 SliderRow(
                     label = "自动推进间隔",
@@ -986,7 +989,8 @@ private fun TokenExclusionRow(
 @Composable
 private fun SmartFilterDialog(
     filter: SmartFilterSettings,
-    stats: List<DictionaryFilterStat>,
+    currentStat: DictionaryFilterStat?,
+    contentCheck: ContentCheckState,
     onUpdate: (SmartFilterSettings) -> Unit,
     onRefreshStats: () -> Unit,
     onDismiss: () -> Unit,
@@ -1097,6 +1101,38 @@ private fun SmartFilterDialog(
                         onCommit = { onUpdate(filter.copy(excludedSuffixes = it)) },
                     )
 
+                    Text("内容筛选（需检查词条正文）", style = MaterialTheme.typography.titleSmall)
+                    SwitchRow(
+                        label = "筛除跳转单词（只有跳转、没有正文）",
+                        checked = filter.excludeRedirectWords,
+                        onChange = { onUpdate(filter.copy(excludeRedirectWords = it)) },
+                    )
+                    if (filter.excludeRedirectWords) {
+                        val total = contentCheck.total
+                        val fraction = if (total > 0) {
+                            contentCheck.checked.toFloat() / total
+                        } else {
+                            0f
+                        }
+                        Text(
+                            text = when {
+                                contentCheck.running ->
+                                    "正在检查当前词典：${contentCheck.checked} / $total 条词条"
+                                total > 0 && contentCheck.checked >= total ->
+                                    "内容检查已完成：共 $total 条词条"
+                                total > 0 ->
+                                    "内容检查：${contentCheck.checked} / $total 条（暂停中，回到学习页继续）"
+                                else -> "内容检查：等待开始（只读短词条，大词典可能需要一会儿）"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
                     Text("熟悉度区间", style = MaterialTheme.typography.titleSmall)
                     StepperRow(
                         label = "熟悉度下限",
@@ -1113,20 +1149,20 @@ private fun SmartFilterDialog(
                         onChange = { onUpdate(filter.copy(maxFamiliarity = it)) },
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    if (currentStat != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "筛选结果（剩余为应用筛选后的单词数）",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRefreshStats) { Text("重新统计") }
+                        }
                         Text(
-                            text = "筛选结果（剩余为应用筛选后的单词数）",
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRefreshStats) { Text("重新统计") }
-                    }
-                    stats.forEach { stat ->
-                        Text(
-                            text = "${stat.name}：剩余 ${stat.remaining} / 共 ${stat.total}",
+                            text = "${currentStat.name}：剩余 ${currentStat.remaining} / 共 ${currentStat.total}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

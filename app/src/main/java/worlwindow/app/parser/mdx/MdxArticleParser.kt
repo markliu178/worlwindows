@@ -334,6 +334,20 @@ internal object MdxArticleParser {
         ?.groupValues?.get(1)?.trim()
         ?.takeIf { it.isNotEmpty() }
 
+    /**
+     * 词条是否是纯跳转：`@@@LINK=` 重定向，或只有引用（`Refer to X` / `参见 X` / `entry://X`）。
+     *
+     * 返回目标词；null 表示普通词条。引用式跳转需要提取释义才能确认，
+     * 只对短词条尝试：整本词典检查时，长词条不做无谓的完整解析。
+     */
+    fun jumpTarget(word: String, html: String): String? {
+        redirectTarget(html)?.let { return it }
+        if (html.length > MAX_JUMP_INSPECT_LENGTH) return null
+        if (!REFERENCE_HINT.containsMatchIn(html)) return null
+        val parsed = parse(word, html, 0, html.length)
+        return referenceTarget(word, parsed.definitions, html)
+    }
+
     fun htmlToText(html: String): String {
         val withoutComments = removeComments(html)
         val withoutNonContent = removeNonContent(withoutComments)
@@ -1349,5 +1363,13 @@ internal object MdxArticleParser {
     private val REDIRECT_TARGET = Regex(
         "^\\s*(?:<[^>]+>\\s*)*@@@LINK\\s*=\\s*([^<\\r\\n]+)",
         RegexOption.IGNORE_CASE,
+    )
+
+    /** 引用式跳转检查的长度上限：引用词条都很短，长词条不做无谓解析。 */
+    private const val MAX_JUMP_INSPECT_LENGTH = 400
+
+    /** 可能是引用式跳转的廉价线索；命中后才做完整解析确认。 */
+    private val REFERENCE_HINT = Regex(
+        "(?i)entry://|bword://|\\brefer|\\bsee\\b|\\bcf\\b|compare|参见|参看|另见|转见|详见|→|->",
     )
 }

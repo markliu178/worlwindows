@@ -32,6 +32,7 @@ import worlwindow.app.engine.DictionaryRef
 import worlwindow.app.engine.QuickLearnController
 import worlwindow.app.engine.SessionManager
 import worlwindow.app.engine.ShakeRecoveryPolicy
+import worlwindow.app.engine.SmartFilter
 import worlwindow.app.engine.StudyDataProvider
 import worlwindow.app.engine.StudyQueueEngine
 import worlwindow.app.engine.StudySessionController
@@ -329,8 +330,14 @@ private class RepositoryStudyDataProvider(
     override suspend fun readyDictionaries(): List<DictionaryRef> =
         dictionaries.getReadyDictionaries().map { DictionaryRef(it.id, it.name) }
 
-    override suspend fun dictionaryWordKeys(dictionaryId: String): List<String> =
-        dictionaries.getDictionaryWordKeys(dictionaryId)
+    override suspend fun dictionaryWordKeys(dictionaryId: String, filter: SmartFilter): List<String> {
+        val words = dictionaries.getDictionaryWordKeys(dictionaryId)
+        if (!filter.excludeRedirectWords) return words
+        val excluded = dictionaries.getRedirectOnlyWordKeys(dictionaryId)
+        return if (excluded.isEmpty()) words else words.filterNot { it in excluded }
+    }
+
+    override suspend fun contentRevision(): String = dictionaries.contentRevision()
 
     override suspend fun allProgress(): List<WordProgressSnapshot> =
         progress.getAll().map { it.toSnapshot() }

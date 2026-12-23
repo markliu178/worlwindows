@@ -210,6 +210,37 @@ class MdxArticleParserTest {
     }
 
     @Test
+    fun `jumpTarget 识别重定向与引用式跳转`() {
+        assertEquals(
+            "ironic",
+            MdxArticleParser.jumpTarget("ironically", "<div>@@@LINK=ironic</div>"),
+        )
+        assertEquals(
+            "aimless",
+            MdxArticleParser.jumpTarget(
+                "aimlessly",
+                """<div>Refer to <a href="entry://aimless">aimless</a></div>""",
+            ),
+        )
+        assertEquals(
+            "aimless",
+            MdxArticleParser.jumpTarget("aimlessly", "<div>参见 aimless</div>"),
+        )
+    }
+
+    @Test
+    fun `jumpTarget 不把普通词条当跳转`() {
+        assertNull(
+            MdxArticleParser.jumpTarget(
+                "apple",
+                """<div class="definition">苹果</div><div class="example">An apple a day.</div>""",
+            ),
+        )
+        // 带实质释义的 see also 不是纯跳转。
+        assertNull(MdxArticleParser.jumpTarget("big", "<div>大的</div><div>See also large</div>"))
+    }
+
+    @Test
     fun `分行 refer to 合并为关联目标`() {
         assertEquals(
             "ironic",

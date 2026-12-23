@@ -93,6 +93,10 @@ class SettingsRepository(
         put(SettingsKeys.FILTER_MAX_FAMILIARITY, normalized.maxFamiliarity.toString())
         put(SettingsKeys.FILTER_EXCLUDED_PREFIXES, normalized.excludedPrefixes)
         put(SettingsKeys.FILTER_EXCLUDED_SUFFIXES, normalized.excludedSuffixes)
+        put(
+            SettingsKeys.FILTER_EXCLUDE_REDIRECT_WORDS,
+            normalized.excludeRedirectWords.toString(),
+        )
     }
 
     // ------------------------------------------------------------ 快速学习
@@ -367,6 +371,10 @@ class SettingsRepository(
                 ?.filter { it.isNotEmpty() && it != "\r" }
                 ?.joinToString("'")
                 ?: defaultFilter.excludedSuffixes,
+            excludeRedirectWords = values.boolean(
+                SettingsKeys.FILTER_EXCLUDE_REDIRECT_WORDS,
+                defaultFilter.excludeRedirectWords,
+            ),
         )
 
         return AppSettings(

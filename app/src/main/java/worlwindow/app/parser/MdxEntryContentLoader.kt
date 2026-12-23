@@ -4,6 +4,7 @@ import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
+import worlwindow.app.data.local.entity.EntryContentFlags
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.repository.EntryContentLoader
 import worlwindow.app.parser.mdx.MdxArticleParser
@@ -101,6 +102,60 @@ class MdxEntryContentLoader(
             // rawHtml 只在内存副本中填充：详情页据此渲染，不落库。
             entry.copy(rawHtml = article, redirectTarget = redirect)
         }
+    }
+
+    /**
+     * 内容检查：只给词条打上“已检查 / 纯跳转”结论，不提取释义、不写回数据库。
+     *
+     * - 已解析过的词条直接使用库内 redirectTarget（权威结论），不再读 MDX；
+     * - 其余词条按记录位置批量读取原文后检查；读不到的词条保持未检查，下次再试。
+     */
+    override suspend fun inspect(mdxUri: String, entries: List<EntryEntity>): List<EntryEntity> {
+        if (entries.isEmpty()) return emptyList()
+        // 只有“未解析且没有原文”的词条需要读 MDX（旧版本导入的数据可能还留着原文）。
+        val pendingIndices = entries.indices.filter {
+            !entries[it].contentParsed && entries[it].rawHtml.isBlank()
+        }
+        val articles: Map<Int, String> = if (pendingIndices.isEmpty()) {
+            emptyMap()
+        } else {
+            val read = try {
+                parser.readArticles(
+                    Uri.parse(mdxUri),
+                    pendingIndices.map { index ->
+                        val entry = entries[index]
+                        MdxKeyLocation(entry.word, entry.articleOffset, entry.articleLength)
+                    },
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // 文件不可读等整体性失败：整批保持未检查，下次再试。
+                emptyList()
+            }
+            pendingIndices.mapIndexedNotNull { position, index ->
+                read.getOrNull(position)?.let { index to it }
+            }.toMap()
+        }
+        return entries.mapIndexed { index, entry ->
+            if (entry.contentParsed) {
+                // 已解析词条的跳转结论已在库里；保留其它已检查位（如中文）。
+                entry.copy(
+                    contentFlags = (entry.contentFlags and EntryContentFlags.HAS_CHINESE) or
+                        EntryContentFlags.CHECKED or
+                        (if (entry.redirectTarget.isNullOrBlank()) 0 else EntryContentFlags.REDIRECT),
+                )
+            } else {
+                val article = articles[index] ?: entry.rawHtml.takeIf { it.isNotBlank() }
+                if (article == null) entry else entry.copy(contentFlags = inspectFlags(entry.word, article))
+            }
+        }
+    }
+
+    /** 检查一条原文：是否纯跳转（引用式跳转只对短词条完整确认，见 [MdxArticleParser.jumpTarget]）。 */
+    private fun inspectFlags(word: String, article: String): Int {
+        val redirect = MdxArticleParser.jumpTarget(word, article) != null
+        return EntryContentFlags.CHECKED or (if (redirect) EntryContentFlags.REDIRECT else 0)
     }
 
     private fun EntryEntity.withParsedArticle(article: String): EntryEntity {

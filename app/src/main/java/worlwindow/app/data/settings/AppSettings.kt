@@ -121,6 +121,12 @@ data class SmartFilterSettings(
     val excludedPrefixes: String = "",
     /** 屏蔽结尾；英文单引号分隔，匹配时大小写不敏感。 */
     val excludedSuffixes: String = "",
+    /**
+     * 筛除纯跳转词条（没有正文，只有 `@@@LINK=` 或“参见 X”一类引用）的单词。
+     *
+     * 需要先做一次词条内容检查（检查结论按词条缓存），未检查的词条默认保留。
+     */
+    val excludeRedirectWords: Boolean = false,
 ) {
     companion object {
         /** 字符出现次数上限的可调范围。 */
@@ -151,6 +157,7 @@ fun SmartFilterSettings.toEngineFilter(): worlwindow.app.engine.SmartFilter {
         maxLength = maxLength,
         excludedPrefixes = SmartFilterSettings.splitTokens(excludedPrefixes),
         excludedSuffixes = SmartFilterSettings.splitTokens(excludedSuffixes).toSet(),
+        excludeRedirectWords = excludeRedirectWords,
         familiarityMin = minFamiliarity,
         familiarityMax = maxFamiliarity,
     )

@@ -447,7 +447,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
      * 卡片发音解析（不播放）：先当前学习词典，再全局发音库。
      *
      * 词典内优先用卡片词自己的 soundRefs（已按单词归属排序：跳转别名或派生词
-     * 自己的音频在最前），其次才猜目标词的文件名；都没有才查全局库
+     * 自己的音频在最前）；没有可播放的引用时查全局库
      * （先别名，后跳转目标词），未配置全局库才静音。
      */
     private suspend fun resolveCardPronunciation(

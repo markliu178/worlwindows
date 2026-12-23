@@ -46,6 +46,7 @@ import worlwindow.app.R
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.ui.screens.card.CardContent
+import kotlin.math.roundToInt
 
 /**
  * 学习卡片内容（第 7 层竖屏、第 8 层横屏共用，需求 七 竖屏布局 2–6、十二.4）。
@@ -105,109 +106,118 @@ fun WordCard(
             // 在 BoxWithConstraints 作用域内先取出宽度：嵌套的 @Composable lambda
             // 不能隐式访问布局作用域的 maxWidth。
             val contentMaxWidth = maxWidth
-            FittingColumn(modifier = Modifier.fillMaxSize()) {
-                Spacer(Modifier.height(topAnchor))
-
-                // 上半区：熟悉度、单词、音标（整体居中）。
-                val titleBlock: @Composable () -> Unit = {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+            // 上半区：熟悉度、单词、音标（整体居中）。
+            val titleBlock: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        // 徽标行整体上移一点，与单词主体拉开呼吸感。
+                        modifier = Modifier.offset(y = (-11).dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            // 徽标行整体上移一点，与单词主体拉开呼吸感。
-                            modifier = Modifier.offset(y = (-11).dp),
-                        ) {
-                            FamiliarityBadge(
-                                familiarity = content.familiarity,
-                                intervalDays = content.intervalDays,
-                                errorCount = content.errorCount,
-                            )
-                            if (content.reappearance) {
-                                Spacer(Modifier.width(8.dp))
-                                ReappearanceBadge()
-                            }
+                        FamiliarityBadge(
+                            familiarity = content.familiarity,
+                            intervalDays = content.intervalDays,
+                            errorCount = content.errorCount,
+                        )
+                        if (content.reappearance) {
+                            Spacer(Modifier.width(8.dp))
+                            ReappearanceBadge()
                         }
-                        Spacer(Modifier.height(BADGE_WORD_GAP))
-                        val wordStyle = MaterialTheme.typography.headlineLarge.copy(
-                            fontSize = wordFontSizeSp.sp,
-                            lineHeight = (wordFontSizeSp * WORD_LINE_HEIGHT_FACTOR).sp,
-                        )
-                        val wordSpacingEm = rememberCompressedLetterSpacing(
-                            word = content.displayWord,
-                            style = wordStyle,
-                            baseSpacingEm = letterSpacingEm,
-                            availableWidthDp = (contentMaxWidth - WORD_SIDE_MARGIN * 2)
-                                .coerceAtLeast(0.dp),
-                        )
+                    }
+                    Spacer(Modifier.height(BADGE_WORD_GAP))
+                    val wordStyle = MaterialTheme.typography.headlineLarge.copy(
+                        fontSize = wordFontSizeSp.sp,
+                        lineHeight = (wordFontSizeSp * WORD_LINE_HEIGHT_FACTOR).sp,
+                    )
+                    val wordSpacingEm = rememberCompressedLetterSpacing(
+                        word = content.displayWord,
+                        style = wordStyle,
+                        baseSpacingEm = letterSpacingEm,
+                        availableWidthDp = (contentMaxWidth - WORD_SIDE_MARGIN * 2)
+                            .coerceAtLeast(0.dp),
+                    )
+                    Text(
+                        text = content.displayWord,
+                        style = wordStyle,
+                        color = wordColor ?: MaterialTheme.colorScheme.onSurface,
+                        letterSpacing = wordSpacingEm.em,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = WORD_SIDE_MARGIN)
+                            .offset(y = 3.dp),
+                    )
+                    Spacer(Modifier.height(WORD_PHONETIC_GAP))
+                    PhoneticRow(
+                        phoneticUk = content.phoneticUk?.takeUnless { it.isBlank() },
+                        phoneticUs = content.phoneticUs?.takeUnless { it.isBlank() },
+                        onPronounceUk = onPronounceUk,
+                        onPronounceUs = onPronounceUs,
+                    )
+                }
+            }
+            // 下半区：逐条释义与例句各自成块，放不下的整块丢弃（不露半行）。
+            val bodyBlock: @Composable () -> Unit = {
+                if (!content.placeholder) {
+                    SectionLabel(text = stringResource(R.string.card_definition_label))
+                    Spacer(Modifier.height(8.dp))
+                    content.definitions.forEachIndexed { index, definition ->
                         Text(
-                            text = content.displayWord,
-                            style = wordStyle,
-                            color = wordColor ?: MaterialTheme.colorScheme.onSurface,
-                            letterSpacing = wordSpacingEm.em,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = WORD_SIDE_MARGIN)
-                                .offset(y = 3.dp),
+                            text = definition,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                textIndent = TextIndent(firstLine = 1.em),
+                            ),
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        Spacer(Modifier.height(WORD_PHONETIC_GAP))
-                        PhoneticRow(
-                            phoneticUk = content.phoneticUk?.takeUnless { it.isBlank() },
-                            phoneticUs = content.phoneticUs?.takeUnless { it.isBlank() },
-                            onPronounceUk = onPronounceUk,
-                            onPronounceUs = onPronounceUs,
+                        if (index != content.definitions.lastIndex) {
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    }
+                    if (showExample && content.example != null) {
+                        // 与释义之间留出一行半正文的间隔。
+                        Spacer(Modifier.height(32.dp))
+                        Text(
+                            text = content.example,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                textIndent = TextIndent(firstLine = 1.em),
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            // 例句独立使用紧凑字距，不跟随单词标题的可调字距。
+                            letterSpacing = 0.em,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
-                // 下半区：逐条释义与例句各自成块，放不下的整块丢弃（不露半行）。
-                val bodyBlock: @Composable () -> Unit = {
-                    if (!content.placeholder) {
-                        SectionLabel(text = stringResource(R.string.card_definition_label))
-                        Spacer(Modifier.height(8.dp))
-                        content.definitions.forEachIndexed { index, definition ->
-                            Text(
-                                text = definition,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    textIndent = TextIndent(firstLine = 1.em),
-                                ),
-                                textAlign = TextAlign.Start,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (index != content.definitions.lastIndex) {
-                                Spacer(Modifier.height(4.dp))
-                            }
-                        }
-                        if (showExample && content.example != null) {
-                            // 与释义之间留出一行半正文的间隔。
-                            Spacer(Modifier.height(32.dp))
-                            Text(
-                                text = content.example,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    textIndent = TextIndent(firstLine = 1.em),
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                // 例句独立使用紧凑字距，不跟随单词标题的可调字距。
-                                letterSpacing = 0.em,
-                                textAlign = TextAlign.Start,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
+            }
 
-                if (contentOrder == ContentOrder.TITLE_FIRST) {
+            if (contentOrder == ContentOrder.TITLE_FIRST) {
+                FittingColumn(modifier = Modifier.fillMaxSize()) {
+                    Spacer(Modifier.height(topAnchor))
                     titleBlock()
                     Spacer(Modifier.height(TITLE_BODY_GAP))
                     bodyBlock()
-                } else {
-                    bodyBlock()
-                    Spacer(Modifier.height(TITLE_BODY_GAP))
-                    titleBlock()
                 }
+            } else {
+                // 解释在上：单词固定在中下部，释义只占上方空间；
+                // 放不下时截断并显示居中的隔断行，单词永远不会被挤出屏幕。
+                SwappedCardLayout(
+                    topAnchor = topAnchor,
+                    modifier = Modifier.fillMaxSize(),
+                    title = titleBlock,
+                    body = {
+                        // 解释 + 例句块：放不下的整块丢弃，与单词块保持 17dp。
+                        FittingColumn(modifier = Modifier.fillMaxWidth()) {
+                            bodyBlock()
+                        }
+                    },
+                )
             }
         }
     }
@@ -342,6 +352,47 @@ private fun FittingColumn(
     }
 }
 
+/**
+ * “解释在上”时的两段式布局：标题块固定在中下部锚点，释义固定在顶部锚点。
+ *
+ * 先测量标题块再测量释义，所以释义再长也不会把单词挤出屏幕；
+ * 释义区与标题块之间固定留 [BODY_TITLE_GAP]。
+ */
+@Composable
+private fun SwappedCardLayout(
+    topAnchor: Dp,
+    modifier: Modifier = Modifier,
+    title: @Composable () -> Unit,
+    body: @Composable () -> Unit,
+) {
+    Layout(
+        contents = listOf(title, body),
+        modifier = modifier,
+    ) { (titleMeasurables, bodyMeasurables), constraints ->
+        val titlePlaceable = titleMeasurables.firstOrNull()?.measure(
+            constraints.copy(minHeight = 0),
+        )
+        val maxHeight = constraints.maxHeight
+        val topAnchorPx = topAnchor.roundToPx()
+        val titleHeight = titlePlaceable?.height ?: 0
+        // 标题块整体居中在锚点：单词落在卡片中下部（参照截图的单词高度）。
+        val maxTitleTop = (maxHeight - titleHeight).coerceAtLeast(0)
+        val titleTop = ((maxHeight * BODY_FIRST_TITLE_ANCHOR_FRACTION).roundToInt() -
+            titleHeight / 2)
+            .coerceIn(minOf(topAnchorPx, maxTitleTop), maxTitleTop)
+        val bodyMaxHeight = (titleTop - topAnchorPx - BODY_TITLE_GAP.roundToPx())
+            .coerceAtLeast(0)
+        val bodyPlaceable = bodyMeasurables.firstOrNull()?.measure(
+            constraints.copy(minHeight = 0, maxHeight = bodyMaxHeight),
+        )
+        layout(constraints.maxWidth, maxHeight) {
+            titlePlaceable?.place(0, titleTop)
+            // 释义从顶部锚点开始固定排布：内容多少都不移动它。
+            bodyPlaceable?.place(0, topAnchorPx)
+        }
+    }
+}
+
 /** 分区小标题：圆点 + 文字（参考图中“解释”标签样式）。 */
 @Composable
 private fun SectionLabel(text: String) {
@@ -385,6 +436,16 @@ private val WORD_SIDE_MARGIN = 11.dp
 
 /** 标题块与“解释”正文之间的距离。 */
 private val TITLE_BODY_GAP = 27.dp
+
+/**
+ * “解释在上”时标题块中心的锚点（占卡片内容区高度）。
+ *
+ * 参照正常卡片里单词的高度：单词落在中下部约 58% 处，标题块整体中心略高于它。
+ */
+private const val BODY_FIRST_TITLE_ANCHOR_FRACTION = 0.55f
+
+/** “解释在上”时释义块与徽标行之间的距离。 */
+private val BODY_TITLE_GAP = 17.dp
 
 /** 自动压缩字距时的下限（再窄就交给省略号）。 */
 private const val MIN_COMPRESSED_LETTER_SPACING_EM = -0.06f

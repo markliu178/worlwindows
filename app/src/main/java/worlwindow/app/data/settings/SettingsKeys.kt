@@ -37,6 +37,8 @@ object SettingsKeys {
     const val FILTER_MAX_FAMILIARITY = "filter.max_familiarity"
     const val FILTER_EXCLUDED_PREFIXES = "filter.excluded_prefixes"
     const val FILTER_EXCLUDED_SUFFIXES = "filter.excluded_suffixes"
+    /** 筛除纯跳转词条（需要先做词条内容检查）。 */
+    const val FILTER_EXCLUDE_REDIRECT_WORDS = "filter.exclude_redirect_words"
 
     /** 旧版开关：新版本不再写入，只在升级读取时迁移为次数上限。 */
     const val FILTER_EXCLUDE_NUMBERS = "filter.exclude_numbers"

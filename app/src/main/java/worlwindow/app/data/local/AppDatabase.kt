@@ -53,6 +53,8 @@ import worlwindow.app.data.local.entity.SettingEntity
  *          旧词条标记为未解析，按需回读 MDX 补齐。
  * 例句提取规则更新：version = 16，表结构不变；例句改为按最窄单元提取、
  *          中文翻译按结构移除、音频只归属同一单元，旧词条标记为未解析。
+ * 内容筛选（跳转词 / 无中文）：version = 17，entries 增加 contentFlags
+ *          （已检查 / 跳转 / 含中文）；旧词条默认为未检查，按需分批检查。
  */
 @Database(
     entities = [
@@ -62,7 +64,7 @@ import worlwindow.app.data.local.entity.SettingEntity
         DailySessionEntity::class,
         SettingEntity::class,
     ],
-    version = 16,
+    version = 17,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -269,6 +271,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 内容筛选：词条增加检查结论位图（已检查 / 跳转 / 含中文）。
+         * 旧词条默认未检查，由学习页按需分批检查并写回。
+         */
+        private val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE entries ADD COLUMN contentFlags INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         private val MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -285,6 +299,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_13_14,
             MIGRATION_14_15,
             MIGRATION_15_16,
+            MIGRATION_16_17,
         )
 
         @Volatile

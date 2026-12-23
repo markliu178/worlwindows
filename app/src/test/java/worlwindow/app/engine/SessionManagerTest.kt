@@ -17,13 +17,22 @@ class SessionManagerTest {
         var dictionaryWords: Map<String, List<String>> = emptyMap(),
         var progress: List<WordProgressSnapshot> = emptyList(),
         var dueWords: Set<String> = emptySet(),
+        /** 模拟内容检查出的纯跳转词（只在筛选器开启时生效）。 */
+        var redirectOnlyWords: Map<String, Set<String>> = emptyMap(),
     ) : StudyDataProvider {
         val pulledForward = mutableListOf<Pair<Collection<String>, Long>>()
 
         override suspend fun readyDictionaries(): List<DictionaryRef> = dictionaries
 
-        override suspend fun dictionaryWordKeys(dictionaryId: String): List<String> =
-            dictionaryWords[dictionaryId] ?: emptyList()
+        override suspend fun dictionaryWordKeys(
+            dictionaryId: String,
+            filter: SmartFilter,
+        ): List<String> {
+            val words = dictionaryWords[dictionaryId] ?: emptyList()
+            if (!filter.excludeRedirectWords) return words
+            val excluded = redirectOnlyWords[dictionaryId] ?: return words
+            return words.filterNot { it in excluded }
+        }
 
         override suspend fun allProgress(): List<WordProgressSnapshot> = progress
 
@@ -127,6 +136,34 @@ class SessionManagerTest {
         val switched = manager.ensureTodayPlan(100, "d2", 2, filter, StudyOrder.DICTIONARY_ORDER, random)
         assertEquals("d2", switched.sourceDictionaryId)
         assertEquals(listOf("zebra"), switched.goalWords)
+    }
+
+    @Test
+    fun `筛除跳转词后队列与统计都不含这些词`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaries = listOf(DictionaryRef("d1", "词典一")),
+            dictionaryWords = mapOf("d1" to listOf("alias", "apple", "banana")),
+            redirectOnlyWords = mapOf("d1" to setOf("alias")),
+        )
+        val manager = manager(data, InMemorySessionStore())
+        val redirectFilter = filter.copy(excludeRedirectWords = true)
+
+        // 关闭时不剔除。
+        assertEquals(3, manager.studyStats("d1", filter).totalWords)
+        // 开启后词表与统计都只剩两个。
+        val stats = manager.studyStats("d1", redirectFilter)
+        assertEquals(2, stats.totalWords)
+        assertEquals(2, stats.remainingWords)
+
+        val plan = manager.ensureTodayPlan(
+            todayEpochDay = 100,
+            dictionaryId = "d1",
+            newTarget = 2,
+            filter = redirectFilter,
+            order = StudyOrder.DICTIONARY_ORDER,
+            random = random,
+        )
+        assertEquals(listOf("apple", "banana"), plan.goalWords)
     }
 
     // ------------------------------------------------------------ 00:00 结算
@@ -355,7 +392,7 @@ class SessionManagerTest {
     // ------------------------------------------------------------ x/y 统计
 
     @Test
-    fun `词典统计与全词典筛选统计`() = runBlocking {
+    fun `词典统计只针对当前学习词典且各词典互不影响`() = runBlocking {
         val data = FakeDataProvider(
             dictionaries = listOf(DictionaryRef("d1", "词典一"), DictionaryRef("d2", "词典二")),
             dictionaryWords = mapOf(
@@ -374,13 +411,10 @@ class SessionManagerTest {
         assertEquals(1, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
 
-        val all = manager.filterStatsForAll(filter)
-        assertEquals(2, all.size)
-        assertEquals("词典一", all[0].first.name)
-        assertEquals(1, all[0].second.remainingWords)
-        assertEquals(2, all[0].second.totalWords)
+        // 另一本词典单独查询：只看自己的单词，不受 d1 的筛选影响。
+        val second = manager.studyStats("d2", filter)
+        assertEquals(2, second.totalWords)
         // dog42 含数字被剔除
-        assertEquals(1, all[1].second.remainingWords)
-        assertEquals(2, all[1].second.totalWords)
+        assertEquals(1, second.remainingWords)
     }
 }

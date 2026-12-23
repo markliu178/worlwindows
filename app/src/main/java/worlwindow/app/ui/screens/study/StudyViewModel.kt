@@ -44,6 +44,13 @@ import kotlin.random.Random
 /** 筛选器结构条件收紧后，待用户确认删除进度的单词。 */
 data class PrunePrompt(val words: List<String>)
 
+/** 跳转词内容检查进度（当前学习词典）。 */
+data class ContentCheckState(
+    val running: Boolean = false,
+    val checked: Int = 0,
+    val total: Int = 0,
+)
+
 /** 筛选后的单本词典“剩余 X / 共 Y”统计（需求 五.5）。 */
 data class DictionaryFilterStat(
     val id: String,
@@ -74,7 +81,8 @@ data class StudyUiState(
     val studyDay: Int = 0,
     val goalCompleted: Boolean = false,
     val goalWordsEmpty: Boolean = true,
-    val filterStats: List<DictionaryFilterStat> = emptyList(),
+    /** 当前学习词典的筛选统计（筛选器弹窗预览）；未选择词典时为 null。 */
+    val currentFilterStat: DictionaryFilterStat? = null,
 )
 
 /** 词表排序：字母顺序 / 学习先后（最近学习时间从晚到早）。 */
@@ -133,11 +141,19 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val _prunePrompt = MutableStateFlow<PrunePrompt?>(null)
     val prunePrompt: StateFlow<PrunePrompt?> = _prunePrompt.asStateFlow()
 
+    /** 用户已选择“保留”的被筛除单词：同一筛选条件下不重复提示。 */
+    private val pruneDismissedWords = HashSet<String>()
+
     /** 打开筛选器弹窗时的筛选条件：关闭时比较净变化，避免逐项调整时反复删除。 */
     private var filterAtDialogOpen: SmartFilterSettings? = null
 
     /** 最近一次生效的筛选器：设置流是异步的，比较时同步维护。 */
     private var currentFilter: SmartFilterSettings? = null
+
+    /** 跳转词内容检查（当前学习词典）：后台分批检查，标记落库、断点续查。 */
+    private val _contentCheck = MutableStateFlow(ContentCheckState())
+    val contentCheck: StateFlow<ContentCheckState> = _contentCheck.asStateFlow()
+    private var contentCheckJob: kotlinx.coroutines.Job? = null
 
     /** 进入卡片学习页的一次性导航事件。 */
     // CONFLATED：页面不在前台时最多积压一次导航，返回后不会连续叠加多个卡片页。
@@ -183,6 +199,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 恢复到学习 Tab（含首次进入）时调用：结算检查 + 退出补充学习提示。 */
     fun onScreenResumed() {
+        contentCheckPaused = false
         viewModelScope.launch {
             val batch = extraBatchWords
             if (extraBatchActive) {
@@ -246,27 +263,39 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 筛选器弹窗关闭：只有结构条件发生净变化时才计算被筛除的单词。
+     * 筛选器弹窗关闭：结构条件或内容条件发生净变化时，计算被筛除的单词。
      * 熟悉度区间不参与比较，也不参与删除判定。
      */
     fun onFilterDialogClosed() {
         val before = filterAtDialogOpen ?: return
         filterAtDialogOpen = null
         val after = currentFilter ?: latestSettings.smartFilter
-        if (structuralSignature(before) == structuralSignature(after)) return
+        val structuralChanged = structuralSignature(before) != structuralSignature(after)
+        val contentChanged = before.excludeRedirectWords != after.excludeRedirectWords
+        if (!structuralChanged && !contentChanged) return
+        if (contentChanged) pruneDismissedWords.clear()
         viewModelScope.launch {
-            val excluded = withContext(Dispatchers.IO) {
+            val excluded = LinkedHashSet<String>()
+            if (structuralChanged) {
                 val engineFilter = after.toEngineFilter()
-                container.progressRepository.getAll()
-                    .filterNot { SmartFilterEvaluator.matchesStructure(it.wordKey, engineFilter) }
-                    .map { it.wordKey }
+                withContext(Dispatchers.IO) {
+                    container.progressRepository.getAll()
+                        .map { it.wordKey }
+                        .filterNot { SmartFilterEvaluator.matchesStructure(it, engineFilter) }
+                }.forEach { excluded += it }
             }
-            if (excluded.isNotEmpty()) _prunePrompt.value = PrunePrompt(excluded)
+            if (excluded.isNotEmpty()) {
+                val existing = _prunePrompt.value?.words.orEmpty()
+                _prunePrompt.value = PrunePrompt((existing + excluded).distinct())
+            }
+            // 内容条件只提示已检查出的跳转词；检查全部结束后会再次提示。
+            if (contentChanged) promptRedirectPrune(after)
         }
     }
 
     /** 保留被筛除单词的进度。 */
     fun dismissPrune() {
+        pruneDismissedWords += _prunePrompt.value?.words.orEmpty()
         _prunePrompt.value = null
     }
 
@@ -310,7 +339,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 筛选器结构条件签名：不含熟悉度区间。 */
+    /** 筛选器结构条件签名：不含熟悉度区间与内容条件。 */
     private fun structuralSignature(filter: SmartFilterSettings): String = listOf(
         filter.maxSpaces,
         filter.maxHyphens,
@@ -322,6 +351,80 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         filter.excludedPrefixes,
         filter.excludedSuffixes,
     ).joinToString("|")
+
+    // ------------------------------------------------------- 内容检查（跳转词筛选）
+
+    /** 卡片学习期间暂停内容检查（避免与卡片正文读取抢 IO），回到学习页继续。 */
+    private var contentCheckPaused = false
+
+    /**
+     * 同步内容检查任务：开启“筛除跳转单词”后，在后台分批检查当前学习词典。
+     *
+     * 已检查的标记落库、断点续查；检查完成后刷新统计并提示删除被筛除词的进度。
+     */
+    private fun syncContentCheck(enabled: Boolean, dictionaryId: String?) {
+        if (!enabled || dictionaryId == null) {
+            contentCheckJob?.cancel()
+            contentCheckJob = null
+            _contentCheck.value = ContentCheckState()
+            return
+        }
+        if (contentCheckPaused) return
+        if (contentCheckJob?.isActive == true) return
+        contentCheckJob = viewModelScope.launch {
+            var worked = false
+            try {
+                worked = withContext(Dispatchers.IO) {
+                    dictionaryRepository.checkEntryContents(dictionaryId) { progress ->
+                        _contentCheck.value = ContentCheckState(
+                            running = true,
+                            checked = progress.checked,
+                            total = progress.total,
+                        )
+                    }
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                AppLog.e("StudyViewModel", "内容检查失败", error)
+            } finally {
+                _contentCheck.value = _contentCheck.value.copy(running = false)
+                contentCheckJob = null
+            }
+            if (!worked) return@launch
+            // 检查出新结论：统计数字与可能被筛除的已学单词都需要刷新。
+            forceStatsRefresh = true
+            val dicts = dictionaryRepository.getAll().map { it.toSummary() }
+            refresh(latestSettings, dicts)
+            promptRedirectPrune(currentFilter ?: latestSettings.smartFilter)
+        }
+    }
+
+    /** 卡片学习期间暂停内容检查（回到学习页由 [onScreenResumed] 恢复）。 */
+    private fun pauseContentCheck() {
+        contentCheckPaused = true
+        contentCheckJob?.cancel()
+        contentCheckJob = null
+    }
+
+    /** 提示删除“被跳转筛选排除且已有进度”的单词（与结构筛选共用同一个确认弹窗）。 */
+    private suspend fun promptRedirectPrune(filter: SmartFilterSettings) {
+        if (!filter.excludeRedirectWords) return
+        val dictionaryId = latestSettings.studyDictionaryId ?: return
+        val words = withContext(Dispatchers.IO) {
+            val excluded = dictionaryRepository.getRedirectOnlyWordKeys(dictionaryId)
+            if (excluded.isEmpty()) {
+                emptyList()
+            } else {
+                container.progressRepository.getAll()
+                    .map { it.wordKey }
+                    .filter { it in excluded && it !in pruneDismissedWords }
+            }
+        }
+        if (words.isEmpty()) return
+        val existing = _prunePrompt.value?.words.orEmpty()
+        _prunePrompt.value = PrunePrompt((existing + words).distinct())
+    }
 
     // ------------------------------------------------------------ 例句学习设置
 
@@ -484,6 +587,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
      * 否则以当日目标队列建立缓存（需求 六.8–6.9）。
      */
     fun startGoalStudy() {
+        pauseContentCheck()
         container.temporaryReviewHolder.clear()
         viewModelScope.launch {
             val today = TimeUtils.todayEpochDay()
@@ -511,6 +615,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
      * 有未完成的复习缓存时接着上次继续，不重复已学的卡片。
      */
     fun startContentReview() {
+        pauseContentCheck()
         container.temporaryReviewHolder.clear()
         viewModelScope.launch {
             val today = TimeUtils.todayEpochDay()
@@ -538,6 +643,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
      * 有未完成的补充学习缓存时先继续该批次，完成后再点击才生成新的一批。
      */
     fun startExtraStudy() {
+        pauseContentCheck()
         container.temporaryReviewHolder.clear()
         viewModelScope.launch {
             val today = TimeUtils.todayEpochDay()
@@ -792,25 +898,28 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         latestSession = refreshed
 
         val completed = refreshed?.let { sessionManager.isGoalCompleted(it, today) } ?: false
-        // 筛选统计需要对每本词典全量单词 + 进度做过滤，大词典时很慢。
-        // 签名（筛选设置 + 词典集合）一致时直接用持久化缓存，不重复计算；
-        // 只有改了筛选条目、导入/删除词典或手动“重新统计”才重新过滤。
+        // 筛选统计只针对当前学习词典：其他词典不参与筛选，也不需要预览。
+        // 签名（筛选设置 + 当前词典 + 进度/内容检查版本）一致时直接用持久化缓存，
+        // 只有改了筛选条目、切换词典或手动“重新统计”才重新过滤。
+        val studyDictionary = selected.takeIf { ready }
         val statsSignature = filterStatsSignature(
             settings = settings,
-            dicts = dicts,
+            dictionary = studyDictionary,
             progressRevision = sessionManager.progressRevision(),
+            contentRevision = sessionManager.contentRevision(),
         )
         val cachedStats = if (forceStatsRefresh) {
             null
         } else {
             filterStatsCache.read()?.takeIf { it.signature == statsSignature }
         }
-        val allStats: List<CachedDictionaryStats> = if (cachedStats != null) {
-            cachedStats.stats
-        } else {
-            val fresh = sessionManager.filterStatsForAll(filter).map { (ref, stat) ->
-                CachedDictionaryStats(
-                    dictionaryId = ref.id,
+        val selectedStats: CachedDictionaryStats? = when {
+            studyDictionary == null -> null
+            cachedStats != null -> cachedStats.stat
+            else -> {
+                val stat = sessionManager.studyStats(studyDictionary.id, filter)
+                val fresh = CachedDictionaryStats(
+                    dictionaryId = studyDictionary.id,
                     remaining = stat.remainingWords,
                     total = stat.totalWords,
                     everVeryFamiliar = stat.everVeryFamiliarCount,
@@ -818,18 +927,18 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     mastered = stat.masteredWords,
                     filteredUnlearned = stat.filteredUnlearnedWords,
                 )
+                filterStatsCache.save(statsSignature, fresh)
+                forceStatsRefresh = false
+                fresh
             }
-            filterStatsCache.save(statsSignature, fresh)
-            forceStatsRefresh = false
-            fresh
         }
-        val selectedStats = studyDictionaryId?.let { id ->
-            allStats.firstOrNull { it.dictionaryId == id }
-        }
-        val filterStats = allStats.mapNotNull { stat ->
-            val dictionary = dicts.firstOrNull { it.id == stat.dictionaryId }
-                ?: return@mapNotNull null
-            DictionaryFilterStat(dictionary.id, dictionary.name, stat.remaining, stat.total)
+        val currentFilterStat = selectedStats?.let { stat ->
+            DictionaryFilterStat(
+                id = stat.dictionaryId,
+                name = studyDictionary?.name.orEmpty(),
+                remaining = stat.remaining,
+                total = stat.total,
+            )
         }
 
         val studyDay = runCatching {
@@ -851,8 +960,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             b = refreshed?.cardTotal?.takeIf { it > 0 } ?: refreshed?.plannedTotal ?: 0,
             goalCompleted = completed,
             goalWordsEmpty = refreshed?.goalWords?.isEmpty() ?: true,
-            filterStats = filterStats,
+            currentFilterStat = currentFilterStat,
         )
+        syncContentCheck(settings.smartFilter.excludeRedirectWords, studyDictionaryId)
     }
 
     /**
@@ -882,21 +992,24 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 筛选统计缓存签名：筛选设置 + 词典集合 + 学习进度版本；任一变化即失效。 */
+    /** 筛选统计缓存签名：筛选设置 + 当前学习词典 + 学习进度 / 内容检查版本；任一变化即失效。 */
     private fun filterStatsSignature(
         settings: AppSettings,
-        dicts: List<DictionarySummary>,
+        dictionary: DictionarySummary?,
         progressRevision: String,
+        contentRevision: String,
     ): String = buildString {
-        append("v4|")
+        append("v6|")
         append(settings.smartFilter)
         append('|')
         append(progressRevision)
         append('|')
-        dicts.forEach { dictionary ->
+        append(contentRevision)
+        append('|')
+        if (dictionary != null) {
             append(dictionary.id).append(':')
                 .append(dictionary.entryCount).append(':')
-                .append(dictionary.status.name).append(',')
+                .append(dictionary.status.name)
         }
     }
 

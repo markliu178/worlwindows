@@ -68,7 +68,7 @@ class SessionManager(
         if (existing != null && existing.sourceDictionaryId == dictionaryId && !forceRegenerate) {
             return existing
         }
-        val words = data.dictionaryWordKeys(dictionaryId)
+        val words = data.dictionaryWordKeys(dictionaryId, filter)
         val progress = data.allProgress().associateBy { it.wordKey }
         val due = data.dueWordKeys(todayEpochDay).toHashSet()
         val plan = queueEngine.buildDayPlan(
@@ -157,7 +157,7 @@ class SessionManager(
         order: StudyOrder,
         random: Random,
     ): Pair<SessionSnapshot, List<String>> {
-        val words = data.dictionaryWordKeys(dictionaryId)
+        val words = data.dictionaryWordKeys(dictionaryId, filter)
         val progress = data.allProgress().associateBy { it.wordKey }
         val batch = queueEngine.buildExtraQueue(
             words, progress, snapshot.goalWords, count, filter, order, random,
@@ -197,7 +197,7 @@ class SessionManager(
         val delta = requestedTarget - session.newTarget
         if (delta > 0) {
             val dictionaryId = session.sourceDictionaryId ?: return null
-            val words = data.dictionaryWordKeys(dictionaryId)
+            val words = data.dictionaryWordKeys(dictionaryId, filter)
             // 与“再学一些”同一选词规则：筛选通过、全局未学、且不在目标队列中。
             added += queueEngine.buildExtraQueue(
                 words, progress, goalWords, delta, filter, order, random,
@@ -241,7 +241,7 @@ class SessionManager(
 
     /** 当前词典 x/y 统计（需求 三.5、十六.6）。 */
     suspend fun studyStats(dictionaryId: String, filter: SmartFilter): DictionaryStudyStats {
-        val words = data.dictionaryWordKeys(dictionaryId)
+        val words = data.dictionaryWordKeys(dictionaryId, filter)
         val progress = data.allProgress().associateBy { it.wordKey }
         return queueEngine.evaluateStats(words, progress, filter)
     }
@@ -249,11 +249,8 @@ class SessionManager(
     /** 学习进度版本：筛选统计缓存据此失效（学习后数字立即更新）。 */
     suspend fun progressRevision(): String = data.progressRevision()
 
-    /** 每本词典的“剩余 X / 共 Y”统计（需求 五.5、十六.10）。 */
-    suspend fun filterStatsForAll(
-        filter: SmartFilter,
-    ): List<Pair<DictionaryRef, DictionaryStudyStats>> =
-        data.readyDictionaries().map { ref -> ref to studyStats(ref.id, filter) }
+    /** 内容检查版本：筛选统计缓存据此失效（检查出新跳转词后数字立即更新）。 */
+    suspend fun contentRevision(): String = data.contentRevision()
 }
 
 /** 新学数量调整结果：更新后的会话与实际增删的目标词（用于同步学习缓存）。 */

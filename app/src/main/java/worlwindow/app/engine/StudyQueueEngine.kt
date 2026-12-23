@@ -27,6 +27,7 @@ enum class StudyMixOrder {
  * - 空格 / 连字符 / 单引号 / 其它字符 / 数字的出现次数不得超过各自上限；
  * - 有效长度（不含空格、连字符、单引号）在 [minLength]..[maxLength]；
  * - 不以 [excludedPrefixes] 开头、不以 [excludedSuffixes] 结尾（大小写不敏感）；
+ * - [excludeRedirectWords] 开启时，纯跳转词条由数据层从词表中剔除（未检查的保留）；
  * - 熟悉度在 [familiarityMin]..[familiarityMax] 内（最后判定）。
  */
 data class SmartFilter(
@@ -45,6 +46,13 @@ data class SmartFilter(
     val excludedPrefixes: List<String> = emptyList(),
     /** 以这些后缀结尾的单词剔除（大小写不敏感）。 */
     val excludedSuffixes: Set<String> = emptySet(),
+    /**
+     * 筛除纯跳转词条（没有正文，只有 `@@@LINK=` 或“参见 X”一类引用）的单词。
+     *
+     * 词表由数据层按词条内容检查结论过滤（未检查的词条默认保留），
+     * 本字段只决定是否启用该过滤。
+     */
+    val excludeRedirectWords: Boolean = false,
     /** 熟悉度下限默认 -3（熟悉度最低值），不排除“不认识”的词。 */
     val familiarityMin: Int = -3,
     val familiarityMax: Int = 19,

@@ -88,8 +88,12 @@ interface StudyDataProvider {
     /** 全部已就绪（READY）词典。 */
     suspend fun readyDictionaries(): List<DictionaryRef>
 
-    /** 词典全部单词（wordKey，词典原顺序，按单词去重）。 */
-    suspend fun dictionaryWordKeys(dictionaryId: String): List<String>
+    /**
+     * 词典全部单词（wordKey，词典原顺序，按单词去重）。
+     *
+     * [filter] 的内容类条件（如筛除跳转词）在数据层生效：未检查的词条默认保留。
+     */
+    suspend fun dictionaryWordKeys(dictionaryId: String, filter: SmartFilter): List<String>
 
     /** 全部全局单词进度。 */
     suspend fun allProgress(): List<WordProgressSnapshot>
@@ -102,6 +106,9 @@ interface StudyDataProvider {
      * 任何一次学习、撤回、导入都会得到新值，供筛选统计等缓存失效。
      */
     suspend fun progressRevision(): String
+
+    /** 内容检查版本（已检查词条数）；标记位变化时筛选统计缓存据此失效。 */
+    suspend fun contentRevision(): String = ""
 
     /**
      * 结算专用：把 [wordKeys] 的复习日期提前到 [epochDay]
