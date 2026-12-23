@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import worlwindow.app.audio.AudioRepository
@@ -63,6 +64,12 @@ class AppContainer(context: Context) {
      * （学习会话缓存持久化等）不随页面取消；与 ViewModel 生命周期解耦。
      */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * 系统内存压力事件（[android.content.ComponentCallbacks2] 常量）。
+     * 一次性事件而不是状态：UI 收到后收缩 WebView 预热池，不残留旧压力值。
+     */
+    val memoryPressure = MutableSharedFlow<Int>(extraBufferCapacity = 1)
 
     val database: AppDatabase = AppDatabase.get(appContext)
 

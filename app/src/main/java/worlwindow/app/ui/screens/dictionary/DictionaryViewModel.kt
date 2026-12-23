@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import worlwindow.app.R
 import worlwindow.app.WorlWindowApplication
@@ -364,11 +366,19 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    /** 扫描文件夹：导入新词典、重试失败词典；已就绪词典跳过。 */
+    /** 扫描串行化：启动自动扫描与用户手动扫描不会并发，后到的排队执行。 */
+    private val scanMutex = Mutex()
+
+    /**
+     * 扫描文件夹：导入新词典、重试失败词典；已就绪词典跳过。
+     *
+     * 扫描阶段不置 [_importing]：启动时的自动扫描不应让界面按钮变灰；
+     * 只有真正开始导入词典时才进入“导入中”。
+     */
     private fun scanFolder(treeUri: Uri, userInitiated: Boolean) {
         if (_importing.value) return
         viewModelScope.launch {
-            _importing.value = true
+            scanMutex.lock()
             _message.value = null
             try {
                 val scanned = withContext(Dispatchers.IO) {
@@ -416,50 +426,57 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     return@launch
                 }
-                var totalEntries = 0L
-                var failedCount = 0
-                var firstFailureReason: String? = null
-                pending.forEach { scannedDict ->
-                    when (
-                        val result = container.dictionaryImporter.import(
-                            mdxUri = scannedDict.mdxUri,
-                            mddUris = scannedDict.mddUris,
-                            resourceFolderUri = scannedDict.resourceFolderUri,
-                        ) { update ->
-                            _progress.value = _progress.value +
-                                (update.dictionaryId to update.percent)
-                            clearEntryPreview(update.dictionaryId)
-                        }
-                    ) {
-                        is ImportResult.Success -> {
-                            totalEntries += result.entryCount
-                            clearEntryPreview(result.dictionaryId)
-                        }
+                _importing.value = true
+                try {
+                    var totalEntries = 0L
+                    var failedCount = 0
+                    var firstFailureReason: String? = null
+                    pending.forEach { scannedDict ->
+                        when (
+                            val result = container.dictionaryImporter.import(
+                                mdxUri = scannedDict.mdxUri,
+                                mddUris = scannedDict.mddUris,
+                                resourceFolderUri = scannedDict.resourceFolderUri,
+                            ) { update ->
+                                _progress.value = _progress.value +
+                                    (update.dictionaryId to update.percent)
+                                clearEntryPreview(update.dictionaryId)
+                            }
+                        ) {
+                            is ImportResult.Success -> {
+                                totalEntries += result.entryCount
+                                clearEntryPreview(result.dictionaryId)
+                            }
 
-                        is ImportResult.Failure -> {
-                            failedCount += 1
-                            if (firstFailureReason.isNullOrBlank()) firstFailureReason = result.message
-                            result.dictionaryId?.let(::clearEntryPreview)
+                            is ImportResult.Failure -> {
+                                failedCount += 1
+                                if (firstFailureReason.isNullOrBlank()) {
+                                    firstFailureReason = result.message
+                                }
+                                result.dictionaryId?.let(::clearEntryPreview)
+                            }
                         }
                     }
-                }
-                _message.value = when {
-                    failedCount == 0 ->
-                        "导入完成 ${pending.size} 本，共 $totalEntries 条词条"
+                    _message.value = when {
+                        failedCount == 0 ->
+                            "导入完成 ${pending.size} 本，共 $totalEntries 条词条"
 
-                    firstFailureReason.isNullOrBlank() ->
-                        "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败"
+                        firstFailureReason.isNullOrBlank() ->
+                            "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败"
 
-                    else ->
-                        "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败：$firstFailureReason"
+                        else ->
+                            "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败：$firstFailureReason"
+                    }
+                } finally {
+                    _importing.value = false
+                    _progress.value = emptyMap()
                 }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 AppLog.e("DICT", "文件夹扫描/导入失败", error)
                 _message.value = "文件夹扫描失败，请重新选择词典文件夹"
             } finally {
-                _importing.value = false
-                _progress.value = emptyMap()
+                scanMutex.unlock()
             }
         }
     }

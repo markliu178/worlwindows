@@ -95,6 +95,37 @@ class MddIndexTest {
     }
 
     @Test
+    fun `批量查找多个资源名与单名查找结果一致且每个词块只读一次`() {
+        val resources = (1..8).map { index -> "\\dir\\file$index.bin" to ByteArray(index) }
+        val bytes = MdictFixture.createMdd(
+            resources = resources,
+            entriesPerKeyBlock = 4,
+            recordChunkSize = 5,
+        )
+        MdictFixture.withChannel(bytes) { channel ->
+            val structure = MddIndex.read(channel).structure
+            val reader = MdxReader()
+            val readsByBlock = HashMap<Long, Int>()
+            val names = resources.map { it.first } + "\\dir\\missing.bin"
+            val results = MddIndex.findResources(channel, reader, structure, names) { block ->
+                readsByBlock[block.compressedOffset] =
+                    (readsByBlock[block.compressedOffset] ?: 0) + 1
+                reader.readKeyBlock(channel, block)
+            }
+            // 顺序与输入一致。
+            assertEquals(names, results.keys.toList())
+            resources.forEach { (name, _) ->
+                assertTrue("未找到 $name: ${results[name]}", results[name] is ResourceLookup.Found)
+                // 与单名版本结果完全相同（同一段实现，批量只做去重）。
+                assertEquals(MddIndex.findResource(channel, reader, structure, name), results[name])
+            }
+            assertEquals(ResourceLookup.Missing, results["\\dir\\missing.bin"])
+            // 每个词块最多读取一次：批量查找不会为每个候选重复解压同一块。
+            assertTrue(readsByBlock.values.all { it == 1 })
+        }
+    }
+
+    @Test
     fun `同名 base 与数字分卷按顺序配对`() {
         val candidates = listOf("demo.2.mdd", "other.mdd", "demo.1.mdd", "demo.mdd", "demo.txt")
         assertEquals(

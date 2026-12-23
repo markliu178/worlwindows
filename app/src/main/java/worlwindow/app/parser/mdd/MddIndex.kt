@@ -1,5 +1,6 @@
 package worlwindow.app.parser.mdd
 
+import worlwindow.app.parser.mdx.KeyBlockInfo
 import worlwindow.app.parser.mdx.MdxKeyRecord
 import worlwindow.app.parser.mdx.MdxParseException
 import worlwindow.app.parser.mdx.MdxReader
@@ -137,27 +138,101 @@ class MddIndex internal constructor(
          * - 名字落在词典首尾范围之外，或检查相邻词块后仍不存在 → [ResourceLookup.Missing]
          *   （调用方不再为“这本 MDD 里没有这个文件”而建立全量索引）；
          * - 词块缺少首尾词（索引损坏后的兜底扫描）→ [ResourceLookup.Unknown]，回退全量索引。
+         *
+         * [readKeyBlock] 允许调用方缓存解压后的词块（发音查找会对同一文件做大量
+         * 相邻的二分查找）；缺省直接从 [channel] 读取。
          */
         internal fun findResource(
             channel: SeekableByteChannel,
             reader: MdxReader,
             structure: MdxStructure,
             name: String,
-        ): ResourceLookup {
-            val target = normalizeName(name)
+            readKeyBlock: (KeyBlockInfo) -> ByteArray = { reader.readKeyBlock(channel, it) },
+        ): ResourceLookup =
+            findResources(channel, reader, structure, listOf(name), readKeyBlock)[name]
+                ?: ResourceLookup.Missing
+
+        /**
+         * [findResource] 的批量版本：一次定位多个资源名。
+         *
+         * 30 个发音候选往往只落在少数几个词块上：这里按词块分组，每个词块只读取、
+         * 只解析一次（单名版本会为每个候选重复解析同一词块）。返回“原始 name → 结果”，
+         * 顺序与输入一致；同名重复项只查一次。
+         */
+        internal fun findResources(
+            channel: SeekableByteChannel,
+            reader: MdxReader,
+            structure: MdxStructure,
+            names: Collection<String>,
+            readKeyBlock: (KeyBlockInfo) -> ByteArray = { reader.readKeyBlock(channel, it) },
+        ): Map<String, ResourceLookup> {
+            if (names.isEmpty()) return emptyMap()
             val blocks = structure.keyBlocks
-            if (target.isEmpty() || blocks.isEmpty()) return ResourceLookup.Unknown
-            if (blocks.any { it.firstKey.isEmpty() || it.lastKey.isEmpty() }) {
-                return ResourceLookup.Unknown
-            }
-            if (target < normalizeName(blocks.first().firstKey) ||
-                target > normalizeName(blocks.last().lastKey)
-            ) {
-                return ResourceLookup.Missing
+            val results = LinkedHashMap<String, ResourceLookup>(names.size)
+            val rangesKnown = blocks.isNotEmpty() &&
+                blocks.none { it.firstKey.isEmpty() || it.lastKey.isEmpty() }
+            val firstKey = if (rangesKnown) normalizeName(blocks.first().firstKey) else ""
+            val lastKey = if (rangesKnown) normalizeName(blocks.last().lastKey) else ""
+
+            // 原始名字 → 二分得到的起始词块；同一目标词只登记一次。
+            val positionByTarget = LinkedHashMap<String, Int>()
+            names.forEach { raw ->
+                val target = normalizeName(raw)
+                when {
+                    target.isEmpty() || !rangesKnown -> results[raw] = ResourceLookup.Unknown
+                    target < firstKey || target > lastKey -> results[raw] = ResourceLookup.Missing
+                    else -> positionByTarget[target] = blockPosition(blocks, target)
+                }
             }
 
+            // 词块按需读取并解析：每个词块最多一次。
+            val parsedBlocks = HashMap<Int, List<MdxKeyRecord>>()
+            fun records(index: Int): List<MdxKeyRecord>? {
+                if (index > blocks.lastIndex) return null
+                parsedBlocks[index]?.let { return it }
+                return reader.parseKeyBlock(readKeyBlock(blocks[index]), structure)
+                    .also { parsedBlocks[index] = it }
+            }
 
-            // 第一个“末词 ≥ target”的词块；排序规则若有细微差异，目标也可能落在相邻块。
+            val locatedByTarget = HashMap<String, ResourceLookup>(positionByTarget.size)
+            positionByTarget.forEach { (target, position) ->
+                var located: ResourceLookup = ResourceLookup.Missing
+                if (position <= blocks.lastIndex) {
+                    // 排序规则若有细微差异，目标也可能落在相邻块。
+                    for (candidate in position..minOf(position + 1, blocks.lastIndex)) {
+                        val records = records(candidate) ?: continue
+                        val matchIndex = records.indexOfFirst { normalizeName(it.word) == target }
+                        if (matchIndex < 0) continue
+                        val offset = records[matchIndex].offset
+                        // 同一正文可能被多个名字共享：长度到“之后”第一个不同 offset 为止。
+                        val nextOffset = records.drop(matchIndex + 1)
+                            .firstOrNull { it.offset != offset }
+                            ?.offset
+                            ?: records(candidate + 1)?.firstOrNull()?.offset
+                            ?: structure.totalRecordsSize
+                        located = if (nextOffset < offset) {
+                            ResourceLookup.Unknown
+                        } else {
+                            ResourceLookup.Found(ResourceLocation(offset, nextOffset - offset))
+                        }
+                        break
+                    }
+                }
+                locatedByTarget[target] = located
+            }
+
+            // 按输入顺序返回：范围外/未命中的名字也保持原位。
+            val ordered = LinkedHashMap<String, ResourceLookup>(names.size)
+            names.forEach { raw ->
+                ordered[raw] = results[raw]
+                    ?: locatedByTarget[normalizeName(raw)]
+                    ?: ResourceLookup.Missing
+            }
+            return ordered
+        }
+
+        /** 第一个“末词 ≥ [target]”的词块下标；不存在时返回词块数。 */
+        private fun blockPosition(blocks: List<KeyBlockInfo>, target: String): Int {
             var low = 0
             var high = blocks.lastIndex
             var position = blocks.size
@@ -170,38 +245,7 @@ class MddIndex internal constructor(
                     high = middle - 1
                 }
             }
-            if (position > blocks.lastIndex) return ResourceLookup.Missing
-
-            for (candidate in position..minOf(position + 1, blocks.lastIndex)) {
-                val records = reader.parseKeyBlock(
-                    reader.readKeyBlock(channel, blocks[candidate]),
-                    structure,
-                )
-                val matchIndex = records.indexOfFirst { normalizeName(it.word) == target }
-                if (matchIndex < 0) continue
-                val offset = records[matchIndex].offset
-                // 同一条正文可能被多个名字共享（offset 相同）：长度到“之后”第一个不同 offset 为止。
-                val nextOffset = records.drop(matchIndex + 1)
-                    .firstOrNull { it.offset != offset }
-                    ?.offset
-                    ?: firstOffsetOfBlock(channel, reader, structure, candidate + 1)
-                    ?: structure.totalRecordsSize
-                if (nextOffset < offset) return ResourceLookup.Unknown
-                return ResourceLookup.Found(ResourceLocation(offset, nextOffset - offset))
-            }
-            return ResourceLookup.Missing
-        }
-
-        private fun firstOffsetOfBlock(
-            channel: SeekableByteChannel,
-            reader: MdxReader,
-            structure: MdxStructure,
-            index: Int,
-        ): Long? {
-            val block = structure.keyBlocks.getOrNull(index) ?: return null
-            return reader.parseKeyBlock(reader.readKeyBlock(channel, block), structure)
-                .firstOrNull()
-                ?.offset
+            return position
         }
 
         fun normalizeName(name: String): String = name

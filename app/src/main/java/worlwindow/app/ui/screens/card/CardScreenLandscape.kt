@@ -16,22 +16,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import worlwindow.app.R
+import worlwindow.app.WorlWindowApplication
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.QuickButton
 import worlwindow.app.domain.search.SearchEntry
-import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.ui.components.ArticleTitleBar
 import worlwindow.app.ui.components.QuickButtonOrientation
 import worlwindow.app.ui.components.SearchResultOverlay
@@ -41,7 +40,10 @@ import worlwindow.app.ui.components.TitleBarDictionary
 import worlwindow.app.ui.components.VerticalSearchBox
 import worlwindow.app.ui.components.VerticalSearchBoxPlaceholder
 import worlwindow.app.ui.components.WordCard
-import worlwindow.app.ui.web.ArticleWebView
+import worlwindow.app.ui.web.DEFAULT_MAX_WARM
+import worlwindow.app.ui.web.WarmArticleHost
+import worlwindow.app.ui.web.WarmArticleSection
+import worlwindow.app.ui.web.rememberTrimTick
 import worlwindow.app.util.AppLog
 
 /** 横屏搜索结果点击后详情栏指向的目标（单词 + 词典）。 */
@@ -81,14 +83,20 @@ fun CardScreenLandscape(
 
     var article by remember { mutableStateOf<CardViewModel.LandscapeArticle?>(null) }
     var articleLoading by remember { mutableStateOf(true) }
-    var articleProvider by remember { mutableStateOf<MddResourceProvider?>(null) }
     var selectedArticleDictionaryId by remember { mutableStateOf<String?>(null) }
-    var selectionRequest by remember { mutableStateOf(0) }
-    val articleScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val appContainer = remember(context) {
+        (context.applicationContext as? WorlWindowApplication)?.container
+    }
+    // WebView 预热池在系统内存紧张时收缩。
+    val trimTick = rememberTrimTick(appContainer?.memoryPressure)
 
-    // 稳定回调，避免 ArticleWebView 因 lambda 每次重组而重建。
-    val onPlaySound = remember(viewModel, selectedArticleDictionaryId) {
-        { url: String -> viewModel.playArticleSound(url, selectedArticleDictionaryId) }
+    // 稳定回调：每个预热 WebView 持有自己的词典 id，切换选中不重建。
+    val onPlaySound: (String, String) -> Unit = remember(viewModel) {
+        { url: String, dictionaryId: String ->
+            viewModel.playArticleSound(url, dictionaryId)
+            Unit
+        }
     }
 
     LaunchedEffect(detailWord, detailDictionaryId) {
@@ -105,22 +113,12 @@ fun CardScreenLandscape(
         // 默认选中：搜索目标/当前学习词典优先，否则按 priority 第一本。
         val initialId = sections.firstOrNull { it.dictionaryId == detailDictionaryId }?.dictionaryId
             ?: sections.firstOrNull()?.dictionaryId
-        AppLog.d(
+        AppLog.v(
             "CardScreenLandscape",
             "详情加载完成 sections=${sections.size} selected=$initialId " +
                 "命中=${sections.joinToString { it.dictionaryName }}",
         )
-        val provider = try {
-            viewModel.mddProviderFor(initialId)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            AppLog.e("CardScreenLandscape", "创建资源提供者失败: $initialId", error)
-            null
-        }
-        // 无挂起点地一起写入：选中态与资源提供者只触发一次重组，WebView 不闪。
         article = loaded
-        articleProvider = provider
         selectedArticleDictionaryId = initialId
         articleLoading = false
     }
@@ -180,26 +178,8 @@ fun CardScreenLandscape(
                             TitleBarDictionary(it.dictionaryId, it.dictionaryName)
                         },
                         selectedDictionaryId = selectedArticleDictionaryId,
-                        onSelectDictionary = { id ->
-                            if (id != selectedArticleDictionaryId) {
-                                val request = ++selectionRequest
-                                articleScope.launch {
-                                    val provider = try {
-                                        viewModel.mddProviderFor(id)
-                                    } catch (error: CancellationException) {
-                                        throw error
-                                    } catch (error: Throwable) {
-                                        AppLog.e("CardScreenLandscape", "创建资源提供者失败: $id", error)
-                                        null
-                                    }
-                                    // 连点时只应用最后一次选择；同一快照内更新只重建一次 WebView。
-                                    if (request == selectionRequest) {
-                                        articleProvider = provider
-                                        selectedArticleDictionaryId = id
-                                    }
-                                }
-                            }
-                        },
+                        // 每个词典的 WebView 已常驻：切换只改可见性，不重建。
+                        onSelectDictionary = { id -> selectedArticleDictionaryId = id },
                     )
                     // 正文区独立裁剪：即使 WebView 的绘制层位置异常，也不可能覆盖到 Title 栏。
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
@@ -207,9 +187,18 @@ fun CardScreenLandscape(
                             articleLoading -> Box(
                                 Modifier.fillMaxSize(), contentAlignment = Alignment.Center,
                             ) { CircularProgressIndicator() }
-                            selectedSection != null -> ArticleWebView(
-                                html = selectedSection.html,
-                                provider = articleProvider,
+                            sections.isNotEmpty() -> WarmArticleHost(
+                                sections = sections.map { section ->
+                                    WarmArticleSection(
+                                        dictionaryId = section.dictionaryId,
+                                        html = section.html,
+                                        provider = section.provider,
+                                        dictionaryName = section.dictionaryName,
+                                    )
+                                },
+                                selectedDictionaryId = selectedArticleDictionaryId,
+                                maxWarm = DEFAULT_MAX_WARM,
+                                trimTick = trimTick,
                                 onPlaySound = onPlaySound,
                                 // 词条内跳转：详情栏显示目标词，下一次换卡回到当前卡。
                                 onOpenWord = { word -> detailTarget = DetailTarget(word, null) },

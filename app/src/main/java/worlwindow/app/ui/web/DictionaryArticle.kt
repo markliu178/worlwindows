@@ -16,7 +16,8 @@ import java.util.Locale
  * - 自动注入文件夹内未引用的依赖库（jquery 等）与词典脚本：
  *   - 依赖库插到第一个现有 script 之前，保证词典脚本执行时 `$` 已存在；
  *   - 词典脚本插到 </body> 之前，保证伪页脚等占位模板已进入 DOM；
- * - 已在 HTML 中通过可用相对路径引用的脚本不重复注入。
+ * - 已在 HTML 中通过可用相对路径引用的脚本不重复注入；
+ * - 文件夹根层唯一的 CSS 无条件注入到末尾（覆盖词条里的旧引用）。
  */
 fun enhanceDictionaryArticle(
     html: String,
@@ -24,20 +25,34 @@ fun enhanceDictionaryArticle(
     mddUris: String,
     folderFiles: List<String>,
     preferBritishExamples: Boolean = true,
+    /**
+     * 无名字匹配时是否允许回退到子目录里的脚本。
+     *
+     * MDX 直接位于资源文件夹根层时，该文件夹可能是多本词典共享的父目录
+     * （例如 `词典/` 下放着多本词典的子目录），此时必须为 false，
+     * 否则会把别的词典的 JS 注入进来。
+     */
+    allowNestedScriptFallback: Boolean = true,
 ): String {
     val withPrelude = injectDictionaryPrelude(html, mddUris, preferBritishExamples)
-    val scripts = selectDictionaryScriptsToInject(folderFiles, dictionaryName, html)
-    if (scripts.isEmpty()) return withPrelude
-    val dependencies = scripts.filter(::isDependencyScript)
-    val mainScripts = scripts.filterNot(::isDependencyScript)
+    val scripts = selectDictionaryScriptsToInject(
+        folderFiles,
+        dictionaryName,
+        html,
+        allowNestedScriptFallback = allowNestedScriptFallback,
+    )
     var enhanced = withPrelude
-    if (dependencies.isNotEmpty()) {
-        enhanced = injectBeforeFirstScriptOrStart(enhanced, scriptTags(dependencies))
+    if (scripts.isNotEmpty()) {
+        val dependencies = scripts.filter(::isDependencyScript)
+        val mainScripts = scripts.filterNot(::isDependencyScript)
+        if (dependencies.isNotEmpty()) {
+            enhanced = injectBeforeFirstScriptOrStart(enhanced, scriptTags(dependencies))
+        }
+        if (mainScripts.isNotEmpty()) {
+            enhanced = insertBeforeBodyEnd(enhanced, "\n" + scriptTags(mainScripts) + "\n")
+        }
     }
-    if (mainScripts.isNotEmpty()) {
-        enhanced = insertBeforeBodyEnd(enhanced, "\n" + scriptTags(mainScripts) + "\n")
-    }
-    return enhanced
+    return injectFolderStylesheet(enhanced, html, folderFiles)
 }
 
 /**
@@ -49,6 +64,7 @@ fun selectDictionaryScriptsToInject(
     folderFiles: List<String>,
     dictionaryName: String,
     html: String,
+    allowNestedScriptFallback: Boolean = true,
 ): List<String> {
     val scripts = folderFiles
         .map { it.replace('\\', '/').trimStart('/') }
@@ -82,7 +98,13 @@ fun selectDictionaryScriptsToInject(
     }
     if (unreferenced.isEmpty()) return emptyList()
 
-    val dependencies = unreferenced.filter(::isDependencyScript)
+    // 共享父目录时只信根层脚本：子目录里的 JS 属于别的词典，不能拿来兜底。
+    val fallbackPool = if (allowNestedScriptFallback) {
+        unreferenced
+    } else {
+        unreferenced.filter { '/' !in it }
+    }
+    val dependencies = fallbackPool.filter(::isDependencyScript)
     val dictionary = dictionaryName.lowercase(Locale.ROOT)
     val dictTokens = dictionary
         .split(NON_ALNUM)
@@ -95,7 +117,7 @@ fun selectDictionaryScriptsToInject(
             token.contains(stem) || stem.contains(token)
         }
     }
-    val others = unreferenced.filterNot(::isDependencyScript)
+    val others = fallbackPool.filterNot(::isDependencyScript)
     return (dependencies + matched.ifEmpty { others }).distinct()
 }
 
@@ -103,6 +125,71 @@ private fun isDependencyScript(script: String): Boolean {
     val fileName = script.substringAfterLast('/')
     val stem = fileName.substringBeforeLast('.', fileName).lowercase(Locale.ROOT)
     return DEPENDENCY_SCRIPT.matches(stem) || stem.contains("jquery") || stem == "zepto"
+}
+
+/**
+ * MDX 是否直接位于资源文件夹根层。
+ *
+ * 是：该文件夹可能是多本词典共享的父目录（如 `词典/` 下放着各词典子目录），
+ * 脚本兜底必须限制在根层；否：MDX 在自己的子目录里，可以用该子目录下的脚本。
+ */
+fun isMdxAtResourceFolderRoot(mdxUri: String, resourceFolderUri: String): Boolean {
+    if (resourceFolderUri.isBlank()) return false
+    val mdxPath = dictionaryPath(mdxUri) ?: return false
+    val folderPath = dictionaryPath(resourceFolderUri) ?: return false
+    val parent = mdxPath.substringBeforeLast('/', "")
+    return parent.isNotEmpty() && parent.equals(folderPath, ignoreCase = true)
+}
+
+/**
+ * SAF URI 里的词典内路径（如 `primary:词典/牛津中阶/牛津中阶.mdx`）。
+ *
+ * 纯 Kotlin 解码，便于单元测试；`+` 在文件名里是普通字符，保留不转空格。
+ */
+private fun dictionaryPath(uri: String): String? {
+    val raw = uri.substringBefore('?').substringBefore('#')
+    val decoded = runCatching {
+        java.net.URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
+    }.getOrDefault(raw).replace('\\', '/')
+    val marker = when {
+        "/document/" in decoded -> "/document/"
+        "/tree/" in decoded -> "/tree/"
+        else -> return decoded.trimEnd('/').takeIf { it.isNotEmpty() }
+    }
+    return decoded.substringAfter(marker).trimEnd('/').takeIf { it.isNotEmpty() }
+}
+
+/**
+ * 文件夹根层唯一的 CSS（不递归子目录）：多个同扩展名文件时返回 null，绝不猜。
+ *
+ * 只取 mdx 所在目录这一层，共享父目录时不会误拿其它词典子目录里的样式。
+ */
+internal fun uniqueRootStylesheet(folderFiles: List<String>): String? = folderFiles
+    .map { it.replace('\\', '/').trimStart('/') }
+    .filter { '/' !in it && it.endsWith(".css", ignoreCase = true) }
+    .distinctBy { it.lowercase(Locale.ROOT) }
+    .singleOrNull()
+
+/**
+ * 无条件注入文件夹根层唯一的 CSS。
+ *
+ * 词条常引用打包时的旧名字（如 `CECSD_01.03.12.css`），而实际文件按词典名命名，
+ * 精确/近似查找都会 MISS；唯一时直接使用，插到 `</body>` 前以覆盖旧样式。
+ * 词条已经引用同一个文件时不重复注入。
+ */
+private fun injectFolderStylesheet(
+    document: String,
+    html: String,
+    folderFiles: List<String>,
+): String {
+    val stylesheet = uniqueRootStylesheet(folderFiles) ?: return document
+    val encodedPath = stylesheet.split('/').joinToString("/") { segment -> Uri.encode(segment) }
+    if (html.contains(stylesheet, ignoreCase = true) ||
+        html.contains(encodedPath, ignoreCase = true)
+    ) {
+        return document
+    }
+    return insertBeforeBodyEnd(document, "\n<link rel=\"stylesheet\" href=\"$encodedPath\">\n")
 }
 
 /**

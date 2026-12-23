@@ -85,10 +85,9 @@ internal fun prepareSpeakerIcons(html: String): String {
 private fun transformSpeakerIcons(html: String): String {
     if (html.isEmpty()) return html
 
-    val insideLinks = ANCHOR.replace(html) { match ->
-        val block = match.value
-        val opening = ANCHOR_OPENING.find(block)?.value ?: return@replace block
-        if (!SOUND_TARGET.containsMatchIn(opening)) return@replace block
+    val insideLinks = replaceAnchors(html) { block ->
+        val opening = ANCHOR_OPENING.find(block)?.value ?: return@replaceAnchors block
+        if (!SOUND_TARGET.containsMatchIn(opening)) return@replaceAnchors block
 
         var icons = 0
         var replaced = IMG_ELEMENT.replace(block) { image ->
@@ -116,6 +115,35 @@ private fun transformSpeakerIcons(html: String): String {
             speakerSpan(source)
         }
     }
+}
+
+/**
+ * 线性替换 `<a ...>…</a>` 区块。
+ *
+ * 不用惰性正则 `.*?`：真实词典里大量未闭合的 `<a>` 会让每个起点都扫到文末
+ * （26 万字实测 3 秒）。这里每个字符最多扫描一次；找不到闭合标签时保留剩余原文。
+ */
+private fun replaceAnchors(html: String, transform: (String) -> String): String {
+    if (!html.contains("<a", ignoreCase = true)) return html
+    val builder = StringBuilder(html.length)
+    var copied = 0
+    var from = 0
+    while (from < html.length) {
+        val opening = ANCHOR_OPENING.find(html, from) ?: break
+        val closeStart = html.indexOf("</a", opening.range.last + 1, ignoreCase = true)
+        if (closeStart < 0) break
+        val closeEnd = html.indexOf('>', closeStart)
+            .let { if (it < 0) html.length else it + 1 }
+        if (opening.range.first > copied) {
+            builder.append(html, copied, opening.range.first)
+        }
+        builder.append(transform(html.substring(opening.range.first, closeEnd)))
+        copied = closeEnd
+        from = closeEnd
+    }
+    if (copied == 0) return html
+    if (copied < html.length) builder.append(html, copied, html.length)
+    return builder.toString()
 }
 
 /**
@@ -202,8 +230,9 @@ private val UK_HINTS = Regex("""(pron-uk|uk_pron|_gb_|/gb/|\bbre\b|british)""")
 
 private val US_HINTS = Regex("""(pron-us|us_pron|_us_|/us/|\bame\b|american)""")
 
+// 回退内容有界：未闭合的 <audio> 不应让惰性匹配一路扫到文末。
 private val AUDIO_TAG = Regex(
-    """<\s*audio\b([^>]*)>(.*?)<\s*/\s*audio\s*>""",
+    """<\s*audio\b([^>]*)>(.{0,20000}?)<\s*/\s*audio\s*>""",
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
 )
 
@@ -221,12 +250,6 @@ private val IMG_ELEMENT = Regex("""<img\b(?:[^>"']|"[^"]*"|'[^']*')*>""", RegexO
 private val SRC_VALUE = Regex("""\bsrc\s*=\s*(["'])([^"']+)\1""", RegexOption.IGNORE_CASE)
 
 private val SPEAKER_NAME = Regex("""(spkr|speaker|pron|audio)""", RegexOption.IGNORE_CASE)
-
-/** 引号感知的 `<a ...>...</a>`。 */
-private val ANCHOR = Regex(
-    """<a\b(?:[^>"']|"[^"]*"|'[^']*')*>.*?</a>""",
-    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-)
 
 private val ANCHOR_OPENING = Regex(
     """<a\b(?:[^>"']|"[^"]*"|'[^']*')*>""",

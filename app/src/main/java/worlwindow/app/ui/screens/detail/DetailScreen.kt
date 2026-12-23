@@ -11,6 +11,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -37,7 +38,12 @@ import worlwindow.app.ui.components.ArticleTitleBar
 import worlwindow.app.ui.components.TitleBarDictionary
 import worlwindow.app.ui.screens.card.CardGestureClassifier
 import worlwindow.app.ui.screens.card.SwipeDirection
-import worlwindow.app.ui.web.ArticleWebView
+import worlwindow.app.ui.web.DEFAULT_MAX_WARM
+import worlwindow.app.ui.web.DictionaryPrefetchStats
+import worlwindow.app.ui.web.WarmArticleHost
+import worlwindow.app.ui.web.WarmArticleSection
+import worlwindow.app.ui.web.rememberTrimTick
+import worlwindow.app.util.MemoryProbe
 
 /**
  * 单词详情页（需求 十一、十六.16）。
@@ -73,6 +79,26 @@ fun DetailScreen(
     val studyGestures = origin == worlwindow.app.ui.navigation.Routes.ORIGIN_STUDY
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appContainer = remember(context) {
+        (context.applicationContext as? WorlWindowApplication)?.container
+    }
+    // WebView 预热池在系统内存紧张时收缩（见 WorlWindowApplication.onTrimMemory）。
+    val trimTick = rememberTrimTick(appContainer?.memoryPressure)
+
+    // 查词会话很短：只在详情打开期间采样，退出时汇总一行峰值，
+    // 用来判断“并发预热 6 本”是否真的需要收缩。学习页不采样，避免长期占用。
+    val memoryProbe = remember(context) { MemoryProbe(context) }
+    DisposableEffect(memoryProbe) {
+        memoryProbe.start()
+        onDispose {
+            val prefetchPeak = DictionaryPrefetchStats.peak()
+            DictionaryPrefetchStats.resetPeak()
+            memoryProbe.stopAndLog(
+                "查词详情",
+                "预热上限=$DEFAULT_MAX_WARM, 预取并发峰值=$prefetchPeak",
+            )
+        }
+    }
     val gestureModifier = if (studyGestures) {
         Modifier.swipeFromStudyGesture(
             onSwipeLeft = {
@@ -107,30 +133,30 @@ fun DetailScreen(
         Modifier
     }
 
-    // 回调必须稳定：ArticleWebView 用它作为 key，重建 WebView 会导致页面闪动。
-    val onPlaySound = remember(viewModel, selectedSection?.dictionaryId) {
-        val soundDictionaryId = selectedSection?.dictionaryId
-        { url: String ->
-            if (soundDictionaryId != null) {
-                scope.launch {
-                    try {
-                        viewModel.playSound(url, soundDictionaryId)
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Throwable) {
-                        AppLog.e("DetailScreen", "播放词条发音失败 $url", error)
-                    }
+    // 回调必须稳定：每个预热 WebView 都持有自己的词典 id，切换选中不重建。
+    val onPlaySound: (String, String) -> Unit = remember(viewModel) {
+        { url: String, dictionaryId: String ->
+            scope.launch {
+                try {
+                    viewModel.playSound(url, dictionaryId)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    AppLog.e("DetailScreen", "播放词条发音失败 $url", error)
                 }
             }
+            Unit
         }
     }
 
     // 词典切换回调保持稳定：Title 栏不随正文状态变化而重建。
     val selectDictionary = remember(viewModel) { viewModel::select }
+    // 预热队列按优先级回调：只为真正开始加载的词典预取资源。
+    val prefetchSection = remember(viewModel) { viewModel::prefetch }
 
     // 诊断：Title 栏数据变化时记录一次（复现问题时对照日志用）。
     LaunchedEffect(content?.sections?.size, content?.selectedDictionaryId) {
-        AppLog.d(
+        AppLog.v(
             "DetailScreen",
             "TitleBar 数据 sections=${content?.sections?.size ?: 0} " +
                 "selected=${content?.selectedDictionaryId} " +
@@ -155,7 +181,7 @@ fun DetailScreen(
                 if (size.width != lastTitleBarSize[0] || size.height != lastTitleBarSize[1]) {
                     lastTitleBarSize[0] = size.width
                     lastTitleBarSize[1] = size.height
-                    AppLog.d(
+                    AppLog.v(
                         "DetailScreen",
                         "TitleBar 布局 ${size.width}x${size.height}px " +
                             "pos=${coordinates.positionInWindow()}",
@@ -195,18 +221,23 @@ fun DetailScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
-                is DetailUiState.Content -> {
-                    val section = current.sections.firstOrNull {
-                        it.dictionaryId == current.selectedDictionaryId
-                    } ?: current.sections.first()
-                    ArticleWebView(
-                        html = section.html,
-                        provider = viewModel.mddProvider(section.dictionaryId),
-                        onPlaySound = onPlaySound,
-                        onOpenWord = onOpenWord,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                is DetailUiState.Content -> WarmArticleHost(
+                    sections = current.sections.map { section ->
+                        WarmArticleSection(
+                            dictionaryId = section.dictionaryId,
+                            html = section.html,
+                            provider = viewModel.mddProvider(section.dictionaryId),
+                            dictionaryName = section.dictionaryName,
+                        )
+                    },
+                    selectedDictionaryId = current.selectedDictionaryId,
+                    maxWarm = DEFAULT_MAX_WARM,
+                    trimTick = trimTick,
+                    onPlaySound = onPlaySound,
+                    onOpenWord = onOpenWord,
+                    onSectionWarm = prefetchSection,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
     }

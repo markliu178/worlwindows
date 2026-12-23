@@ -2,6 +2,7 @@ package worlwindow.app.ui.web
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -23,9 +24,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +53,8 @@ fun ArticleWebView(
     html: String,
     provider: MddResourceProvider?,
     modifier: Modifier = Modifier,
+    /** 词典名：只用于资源诊断日志（详情页同时渲染多本词典）。 */
+    dictionaryName: String = "",
     // 第 12 层：详情配色跟随主题（自定义底色与亮暗模式）。
     backgroundColor: Color = MaterialTheme.colorScheme.background,
     textColor: Color = MaterialTheme.colorScheme.onBackground,
@@ -57,35 +63,55 @@ fun ArticleWebView(
     onPlaySound: ((String) -> Unit)? = null,
     /** 点击词条内 entry:// / bword:// 链接时的回调（目标单词）；null 表示不跳转。 */
     onOpenWord: ((String) -> Unit)? = null,
+    /**
+     * 是否显示。false 时 WebView 设为 INVISIBLE：仍参与测量、加载与布局，
+     * 只是不绘制、不接收触摸，供详情页预热其它词典的 WebView。
+     */
+    visible: Boolean = true,
+    /** 页面加载完成回调：预热队列据此保证一次只加载一本词典。 */
+    onPageFinished: (() -> Unit)? = null,
 ) {
     // 深色模式与全局主题读取同一个结果（由主题背景亮度判断，自定义底色也正确）。
     val darkMode = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val document = remember(html, backgroundColor, textColor, linkColor, darkMode) {
-        // 先修复转换器生成的 <audio>/<video> 标记，再单遍替换发音图标，
-        // 最后包成完整文档：不依赖图片加载结果，也没有二次正则扫描。
-        var document = prepareSpeakerIcons(rewriteMediaTags(html))
-        document = buildArticleDocument(document, backgroundColor, textColor, linkColor, darkMode)
-        document = injectBaseStyle(document, backgroundColor, textColor, darkMode)
-        document = injectSoundBridge(document)
-        if (darkMode) document = injectDarkModeFix(document, backgroundColor)
-        document
+    // 文档拼装是多遍大字符串正则：放到后台线程，避免切换词典/进入详情时卡主线程。
+    val document by produceState<String?>(
+        initialValue = null,
+        html,
+        backgroundColor,
+        textColor,
+        linkColor,
+        darkMode,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            // 先修复转换器生成的 <audio>/<video> 标记，再单遍替换发音图标，
+            // 最后包成完整文档：不依赖图片加载结果，也没有二次正则扫描。
+            var built = prepareSpeakerIcons(rewriteMediaTags(html))
+            built = buildArticleDocument(built, backgroundColor, textColor, linkColor, darkMode)
+            built = injectBaseStyle(built, backgroundColor, textColor, darkMode)
+            built = injectSoundBridge(built)
+            if (darkMode) built = injectDarkModeFix(built, backgroundColor)
+            built
+        }
     }
-    val interceptor = remember { LocalResourceInterceptor(provider) }
+    val interceptor = remember { LocalResourceInterceptor(provider, dictionaryName) }
     val soundBridge = remember { ArticleBridge() }
     // 拦截器与桥接在 WebView 生命周期内保持不变，依赖原地更新：
     // 切换词典只重载文档，不再重建 WebView（重建会触发 WebView 绘制层异常）。
     SideEffect {
         interceptor.provider = provider
+        interceptor.label = dictionaryName
         soundBridge.onPlaySound = onPlaySound
     }
     // 回调不进 key：WebView 不因导航 lambda 重建，但始终调用最新的外部回调。
     val currentOnOpenWord = rememberUpdatedState(onOpenWord)
+    val currentOnPageFinished = rememberUpdatedState(onPageFinished)
 
     // 渲染进程崩溃后的重试：换一个新的 WebView，而不是让系统杀应用。
     var retryKey by remember { mutableIntStateOf(0) }
     var rendererGone by remember { mutableStateOf(false) }
     val handle = remember(retryKey) { WebViewHandle() }
 
+    val readyDocument = document
     if (rendererGone) {
         Box(modifier = modifier.padding(16.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -99,7 +125,7 @@ fun ArticleWebView(
                 }) { Text("重新加载") }
             }
         }
-    } else {
+    } else if (readyDocument != null) {
         key(retryKey) {
             AndroidView(
                 modifier = modifier,
@@ -111,20 +137,25 @@ fun ArticleWebView(
                         handle = handle,
                         onRendererGone = { rendererGone = true },
                         onOpenWord = { word -> currentOnOpenWord.value?.invoke(word) },
+                        onPageFinished = { currentOnPageFinished.value?.invoke() },
                     ).also { webView ->
-                        AppLog.d(TAG, "创建 WebView（HTML ${html.length} 字，retry=$retryKey）")
-                        webView.loadDocument(document)
+                        webView.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+                        AppLog.v(TAG, "创建 WebView（HTML ${html.length} 字，retry=$retryKey）")
+                        webView.loadDocument(readyDocument)
                     }
                 },
                 update = { webView ->
                     // 渲染进程崩溃后 WebView 已销毁，重组合期间不得再访问它。
-                    if (!handle.isDestroyed && webView.tag != document) {
-                        AppLog.d(TAG, "重载文档（HTML ${document.length} 字）")
-                        webView.loadDocument(document)
+                    if (!handle.isDestroyed) {
+                        webView.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+                        if (webView.tag != readyDocument) {
+                            AppLog.v(TAG, "重载文档（HTML ${readyDocument.length} 字）")
+                            webView.loadDocument(readyDocument)
+                        }
                     }
                 },
                 onRelease = { webView ->
-                    AppLog.d(TAG, "释放 WebView")
+                    AppLog.v(TAG, "释放 WebView")
                     // WebView 生命周期管理（需求 14.5）：离开组合即停止加载并销毁，避免泄漏。
                     handle.destroyOnce(webView)
                 },
@@ -166,6 +197,7 @@ private fun createWebView(
     handle: WebViewHandle,
     onRendererGone: () -> Unit,
     onOpenWord: (String) -> Unit,
+    onPageFinished: () -> Unit,
 ): WebView = WebView(context).apply {
     addJavascriptInterface(soundBridge, BRIDGE_NAME)
     // 词典自带脚本（如 oaldpex.js）需要执行；脚本读写 localStorage 用于配置记忆。
@@ -194,6 +226,7 @@ private fun createWebView(
         handle = handle,
         onRendererGone = onRendererGone,
         onOpenWord = onOpenWord,
+        onPageFinished = onPageFinished,
     )
     // 词典脚本的 console 输出统一进诊断日志，但只保留警告/错误：
     // 普通 LOG 一行就是几百字符，会把真正有用的信息淹没。
@@ -680,6 +713,7 @@ private class LocalOnlyWebViewClient(
     private val handle: WebViewHandle,
     private val onRendererGone: () -> Unit,
     private val onOpenWord: (String) -> Unit,
+    private val onPageFinished: () -> Unit,
 ) : WebViewClient() {
 
     override fun shouldInterceptRequest(
@@ -701,6 +735,7 @@ private class LocalOnlyWebViewClient(
             if (handle.isDestroyed) return@postDelayed
             runCatching { view.evaluateJavascript(IMAGE_PROBE_SCRIPT, null) }
         }, IMAGE_PROBE_DELAY_MS)
+        onPageFinished()
     }
 
     override fun onReceivedError(

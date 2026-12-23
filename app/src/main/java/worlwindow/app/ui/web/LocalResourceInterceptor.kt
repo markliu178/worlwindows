@@ -18,7 +18,10 @@ import java.util.Locale
  * 文件夹资源用于 MDX 引用的 CSS / JS / PNG / 字体等散文件（如 OALDPEX），
  * 由 FolderResourceProvider 按相对路径查找，找不到时继续查 MDD。
  */
-class LocalResourceInterceptor(provider: MddResourceProvider?) {
+class LocalResourceInterceptor(
+    provider: MddResourceProvider?,
+    label: String = "",
+) {
 
     /**
      * 当前词典的资源提供者。切换词典时原地更新（不重建 WebView 与拦截器），
@@ -26,6 +29,13 @@ class LocalResourceInterceptor(provider: MddResourceProvider?) {
      */
     @Volatile
     var provider: MddResourceProvider? = provider
+
+    /**
+     * 当前词典名：只用于诊断日志，标明资源请求来自哪个词典的 WebView。
+     * 详情页同时渲染多本词典，缺资源时必须能区分是谁缺。
+     */
+    @Volatile
+    var label: String = label
 
     fun intercept(rawUrl: String): WebResourceResponse? {
         val url = rawUrl.trim()
@@ -72,7 +82,7 @@ class LocalResourceInterceptor(provider: MddResourceProvider?) {
         val current = provider ?: return null
         if (!isImageResourceName(name)) {
             val stream = openTimed(current, name, exact = false)
-            if (stream == null) DictionaryDiagnostics.log("res", "MISS $name")
+            if (stream == null) DictionaryDiagnostics.log("res", "MISS $name${labelSuffix()}")
             return stream
         }
 
@@ -113,10 +123,14 @@ class LocalResourceInterceptor(provider: MddResourceProvider?) {
 
         DictionaryDiagnostics.log(
             "res",
-            "MISS $name（${System.currentTimeMillis() - startedAt}ms）",
+            "MISS $name（${System.currentTimeMillis() - startedAt}ms）${labelSuffix()}",
         )
         return null
     }
+
+    /** 日志里的来源后缀：` [词典名]`，没有名字时为空。 */
+    private fun labelSuffix(): String =
+        label.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
 
     /** 一轮候选名的精确查找，整体带超时：避免大 MDD 把 WebView 线程挂住。 */
     private fun openFirstTimed(

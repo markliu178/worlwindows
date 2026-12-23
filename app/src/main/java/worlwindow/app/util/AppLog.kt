@@ -84,7 +84,28 @@ object AppLog {
         }
     }
 
+    /**
+     * 是否收集详细日志（[v] 与 DictionaryDiagnostics 的资源/探测分类）。
+     *
+     * 默认关闭：内存缓冲与磁盘日志只保留关键信息；logcat 仍能看到详细输出。
+     * 需要排查时在启动处设为 true 即可。
+     */
+    @Volatile
+    var verbose: Boolean = false
+
     fun d(tag: String, message: String, error: Throwable? = null) = log("D", tag, message, error)
+
+    /**
+     * 详细日志：始终写 logcat，只有 [verbose] 时才进入内存缓冲与磁盘日志。
+     * 用于资源请求、探测结果、预热池等高频细节。
+     */
+    fun v(tag: String, message: String) {
+        if (verbose) {
+            log("D", tag, message, null)
+            return
+        }
+        Log.d(TAG, "$tag: $message")
+    }
 
     fun i(tag: String, message: String, error: Throwable? = null) = log("I", tag, message, error)
 

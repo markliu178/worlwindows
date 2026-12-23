@@ -132,7 +132,7 @@ class MdxParserImpl(
                 ?.second
             val structure = cached ?: reader.readStructure(channel).also { parsed ->
                 // 词典格式差异（加密标记、索引兜底扫描）在日志里留痕，便于排查导入问题。
-                AppLog.i(
+                AppLog.v(
                     "MDX",
                     "解析 ${uri.lastPathSegment}: entries=${parsed.header.entryCount} " +
                         "encoding=${parsed.encoding} encrypted=${parsed.encrypted} " +

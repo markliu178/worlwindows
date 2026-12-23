@@ -32,6 +32,8 @@ class WorlWindowApplication : Application() {
         super.onTrimMemory(level)
         if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
         if (!::container.isInitialized) return
+        // 通知详情页收缩 WebView 预热池（只保留当前词典）。
+        container.memoryPressure.tryEmit(level)
         MddResourceProviderImpl.clearCaches()
         container.mdxParser.clearCaches()
         container.audioRepository.clearCaches()

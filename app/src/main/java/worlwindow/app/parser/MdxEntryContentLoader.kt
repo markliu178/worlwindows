@@ -7,6 +7,7 @@ import org.json.JSONObject
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.repository.EntryContentLoader
 import worlwindow.app.parser.mdx.MdxArticleParser
+import worlwindow.app.util.AppLog
 
 /**
  * 按需正文解析（索引导入的配套实现）。
@@ -20,6 +21,7 @@ class MdxEntryContentLoader(
 
     override suspend fun load(mdxUri: String, entries: List<EntryEntity>): List<EntryEntity> {
         if (entries.isEmpty()) return emptyList()
+        val readStartedAt = System.currentTimeMillis()
         val articles = try {
             parser.readArticles(
                 Uri.parse(mdxUri),
@@ -29,10 +31,17 @@ class MdxEntryContentLoader(
             throw error
         } catch (error: Exception) {
             // 文件不可读等整体性失败：全部保持未解析状态，下次使用时再试。
+            AppLog.w(
+                TAG,
+                "读取正文失败 ${entries.size} 条: ${error.message ?: error.javaClass.simpleName}",
+            )
             return emptyList()
         }
-        return entries.mapIndexed { index, entry ->
+        val readMs = System.currentTimeMillis() - readStartedAt
+        var parseMs = 0L
+        val result = entries.mapIndexed { index, entry ->
             val article = articles.getOrNull(index) ?: return@mapIndexed entry
+            val parseStartedAt = System.currentTimeMillis()
             try {
                 entry.withParsedArticle(article)
             } catch (error: CancellationException) {
@@ -40,7 +49,57 @@ class MdxEntryContentLoader(
             } catch (error: Throwable) {
                 // 单条异常 HTML 不影响其余词条，本行保持未解析（下次再试）。
                 entry
+            } finally {
+                parseMs += System.currentTimeMillis() - parseStartedAt
             }
+        }
+        // 慢批日志分段：区分 SAF 读取与正文解析，定位“查词突然要等很久”。
+        if (readMs + parseMs >= SLOW_BATCH_MS) {
+            AppLog.d(TAG, "解析 ${entries.size} 条慢：读取 ${readMs}ms，解析 ${parseMs}ms")
+        }
+        return result
+    }
+
+    /**
+     * 展示专用：只读原文并识别重定向，不做任何字段提取。
+     *
+     * 返回的 rawHtml / redirectTarget 只是内存副本，调用方不写回数据库。
+     */
+    override suspend fun loadForDisplay(
+        mdxUri: String,
+        entries: List<EntryEntity>,
+    ): List<EntryEntity> {
+        if (entries.isEmpty()) return emptyList()
+        // 已有原文的旧数据不重复读文件。
+        val pending = entries.indices.filter { entries[it].rawHtml.isBlank() }
+        val articles: Map<Int, String> = if (pending.isEmpty()) {
+            emptyMap()
+        } else {
+            val read: List<String> = try {
+                parser.readArticles(
+                    Uri.parse(mdxUri),
+                    pending.map { index ->
+                        val entry = entries[index]
+                        MdxKeyLocation(entry.word, entry.articleOffset, entry.articleLength)
+                    },
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // 文件不可读：保持原样，详情页显示旧数据或跳过。
+                emptyList()
+            }
+            pending.mapIndexedNotNull { position, index ->
+                read.getOrNull(position)?.let { index to it }
+            }.toMap()
+        }
+        return entries.mapIndexed { index, entry ->
+            val article = articles[index] ?: entry.rawHtml
+            if (article.isBlank()) return@mapIndexed entry
+            val redirect = entry.redirectTarget
+                ?: MdxArticleParser.redirectTarget(article)
+            // rawHtml 只在内存副本中填充：详情页据此渲染，不落库。
+            entry.copy(rawHtml = article, redirectTarget = redirect)
         }
     }
 
@@ -51,7 +110,7 @@ class MdxEntryContentLoader(
         if (redirect != null) {
             return copy(redirectTarget = redirect, contentParsed = true)
         }
-        val parsed = MdxArticleParser.parse(
+        val (parsed, exampleAudio) = MdxArticleParser.parseWithAudio(
             word = word,
             rawHtml = article,
             articleOffset = articleOffset,
@@ -62,9 +121,7 @@ class MdxEntryContentLoader(
             phoneticUs = parsed.phoneticUs,
             definitionsJson = JSONArray(parsed.definitions).toString(),
             examplesJson = JSONArray(parsed.examples).toString(),
-            exampleAudioJson = JSONObject(
-                MdxArticleParser.exampleAudio(article, word),
-            ).toString(),
+            exampleAudioJson = JSONObject(exampleAudio).toString(),
             partOfSpeech = parsed.partOfSpeech,
             soundRefsJson = JSONArray(MdxArticleParser.soundRefs(article)).toString(),
             soundRefsByWordJson = JSONObject(MdxArticleParser.soundRefsByWord(article)).toString(),
@@ -81,5 +138,12 @@ class MdxEntryContentLoader(
             // 与 @@@LINK= 一样记录目标词，查词/学习时由数据层跟随。
             redirectTarget = MdxArticleParser.referenceTarget(word, parsed.definitions, article),
         )
+    }
+
+    private companion object {
+        const val TAG = "MDX"
+
+        /** 单批读取+解析超过该耗时才写分段日志（正常只需几十毫秒）。 */
+        const val SLOW_BATCH_MS = 300L
     }
 }

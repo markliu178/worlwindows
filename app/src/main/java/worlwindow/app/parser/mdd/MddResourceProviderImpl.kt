@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.parser.mdx.KeyBlockInfo
 import worlwindow.app.parser.mdx.MdxStructure
 import worlwindow.app.parser.mdx.openMdictInput
 import worlwindow.app.parser.mdx.withMdictChannel
@@ -78,7 +79,7 @@ class MddResourceProviderImpl(
                     ?.let { ResourceLookup.Found(it) }
                     ?: ResourceLookup.Missing
             } else {
-                MddIndex.findResource(channel, reader, structure, name)
+                MddIndex.findResource(channel, reader, structure, name, keyBlockReader(channel))
             }
             val lookupAt = System.currentTimeMillis()
             val result: InputStream? = when (lookup) {
@@ -178,36 +179,63 @@ class MddResourceProviderImpl(
     override suspend fun openFirst(names: List<String>): Pair<String, InputStream>? =
         withContext(Dispatchers.IO) {
             if (names.isEmpty()) return@withContext null
+            // 进程内缓存优先：命中的资源直接返回；全部已知不存在时连文件都不打开。
+            for (name in names) {
+                resourceCache.get("${uri}|${MddIndex.normalizeName(name)}")?.let { bytes ->
+                    return@withContext name to ByteArrayInputStream(bytes)
+                }
+            }
+            if (names.all { isKnownMissing("${uri}|${MddIndex.normalizeName(it)}") }) {
+                return@withContext null
+            }
+            val startedAt = System.currentTimeMillis()
             val input = openMdictInput(appContext, uri)
+            val openedAt = System.currentTimeMillis()
             try {
                 val channel = input.channel
                 val fileSize = channel.size()
                 val cached = cachedIndex(uri.toString())?.takeIf { it.fileSize == fileSize }
                 val structure = cached?.index?.structure ?: structureFor(channel)
-                for (name in names) {
-                    // 外层可能已超时取消：在候选之间检查，尽快结束而不是读完所有名字。
-                    currentCoroutineContext().ensureActive()
-                    val normalized = MddIndex.normalizeName(name)
-                    val cacheKey = "${uri}|$normalized"
-                    resourceCache.get(cacheKey)?.let { bytes ->
-                        input.close()
-                        return@withContext name to ByteArrayInputStream(bytes)
-                    }
-                    if (isKnownMissing(cacheKey)) continue
-                    val lookup = if (cached != null) {
+                val structureAt = System.currentTimeMillis()
+                // 需要真正查找的候选先批量定位：每个词块只读一次、解析一次。
+                val pending = names.distinct().filter { name ->
+                    val cacheKey = "${uri}|${MddIndex.normalizeName(name)}"
+                    resourceCache.get(cacheKey) == null && !isKnownMissing(cacheKey)
+                }
+                val lookups: Map<String, ResourceLookup> = when {
+                    pending.isEmpty() -> emptyMap()
+                    cached != null -> pending.associateWith { name ->
                         cached.index.find(name)
                             ?.let { ResourceLookup.Found(it) }
                             ?: ResourceLookup.Missing
-                    } else {
-                        MddIndex.findResource(channel, reader, structure, name)
                     }
-                    when (lookup) {
+                    else -> MddIndex.findResources(
+                        channel,
+                        reader,
+                        structure,
+                        pending,
+                        keyBlockReader(channel),
+                    )
+                }
+                var hit: Pair<String, InputStream>? = null
+                for (name in names) {
+                    // 外层可能已超时取消：在候选之间检查，尽快结束而不是读完所有名字。
+                    currentCoroutineContext().ensureActive()
+                    val cacheKey = "${uri}|${MddIndex.normalizeName(name)}"
+                    val cachedBytes = resourceCache.get(cacheKey)
+                    if (cachedBytes != null) {
+                        hit = name to ByteArrayInputStream(cachedBytes)
+                        break
+                    }
+                    if (isKnownMissing(cacheKey)) continue
+                    when (val lookup = lookups[name]) {
+                        null -> continue
                         ResourceLookup.Missing -> markMissing(cacheKey)
                         // 无法确定时跳过该候选：不在这里建立全量索引。
                         ResourceLookup.Unknown -> Unit
                         is ResourceLookup.Found -> {
                             val location = lookup.location
-                            if (location.length <= MAX_CACHED_RESOURCE_BYTES) {
+                            hit = if (location.length <= MAX_CACHED_RESOURCE_BYTES) {
                                 val bytes = reader.openRecord(
                                     channel,
                                     structure,
@@ -216,19 +244,26 @@ class MddResourceProviderImpl(
                                 ).use { it.readBytes() }
                                 input.close()
                                 resourceCache.put(cacheKey, bytes)
-                                return@withContext name to ByteArrayInputStream(bytes)
+                                name to ByteArrayInputStream(bytes)
+                            } else {
+                                name to openRecordStream(input, channel, structure, location)
                             }
-                            return@withContext name to openRecordStream(
-                                input,
-                                channel,
-                                structure,
-                                location,
-                            )
+                            break
                         }
                     }
                 }
-                input.close()
-                null
+                if (hit == null) input.close()
+                val finishedAt = System.currentTimeMillis()
+                if (finishedAt - startedAt >= SLOW_RESOURCE_MS) {
+                    AppLog.d(
+                        "DICT/res",
+                        "MDD openFirst ${finishedAt - startedAt}ms ${uri.lastPathSegment} " +
+                            "候选=${names.size} 命中=${hit?.first ?: "无"} " +
+                            "[打开 ${openedAt - startedAt}, 结构 ${structureAt - openedAt}, " +
+                            "查找 ${finishedAt - structureAt}]",
+                    )
+                }
+                hit
             } catch (error: Exception) {
                 runCatching { input.close() }
                 throw error
@@ -248,19 +283,26 @@ class MddResourceProviderImpl(
                 val fileSize = channel.size()
                 val cached = cachedIndex(uri.toString())?.takeIf { it.fileSize == fileSize }
                 val structure = cached?.index?.structure ?: structureFor(channel)
-                val result = LinkedHashSet<String>()
-                for (name in names) {
-                    val normalized = MddIndex.normalizeName(name)
-                    val found = if (cached != null) {
-                        cached.index.find(normalized) != null
-                    } else {
-                        // Unknown 按存在处理：宁可播放时失败跳过，也不误删有效音频。
-                        val lookup = MddIndex.findResource(channel, reader, structure, normalized)
-                        !(lookup is ResourceLookup.Missing)
+                val lookups: Map<String, ResourceLookup> = if (cached != null) {
+                    names.associateWith { name ->
+                        cached.index.find(name)
+                            ?.let { ResourceLookup.Found(it) }
+                            ?: ResourceLookup.Missing
                     }
-                    if (found) result += name
+                } else {
+                    MddIndex.findResources(
+                        channel,
+                        reader,
+                        structure,
+                        names,
+                        keyBlockReader(channel),
+                    )
                 }
-                result
+                // Unknown 按存在处理：宁可播放时失败跳过，也不误删有效音频。
+                names.filterTo(LinkedHashSet()) { name ->
+                    val lookup = lookups[name]
+                    lookup != null && lookup !is ResourceLookup.Missing
+                }
             } finally {
                 input.close()
             }
@@ -353,6 +395,23 @@ class MddResourceProviderImpl(
         }
     }
 
+    /** 该 MDD 的解压词块缓存：按 URI 跨 provider / 页面共享。 */
+    private fun keyBlockCache(): MddKeyBlockCache = synchronized(keyBlockCaches) {
+        keyBlockCaches.getOrPut(uri.toString()) { MddKeyBlockCache(MAX_KEY_BLOCK_CACHE_BYTES) }
+    }
+
+    /**
+     * 带缓存的词块读取：发音查找会对同一文件连续二分几十个候选名，
+     * 同一词块不再重复从 SAF 读盘并解压。
+     */
+    private fun keyBlockReader(channel: SeekableByteChannel): (KeyBlockInfo) -> ByteArray {
+        val cache = keyBlockCache()
+        return { block ->
+            cache.get(block.compressedOffset)
+                ?: reader.readKeyBlock(channel, block).also { cache.put(block.compressedOffset, it) }
+        }
+    }
+
     /**
      * 全量索引：按 MDD URI 进程内共享（MDict 同样每本词典只建一次），
      * 并发请求同一 MDD 时只建一份。
@@ -429,6 +488,12 @@ class MddResourceProviderImpl(
         /** 超过该耗时的资源打开才写日志。 */
         private const val SLOW_RESOURCE_MS = 80L
 
+        /** 每本 MDD 解压后词块的缓存容量：发音查找会复用同一批词块。 */
+        private const val MAX_KEY_BLOCK_CACHE_BYTES = 2L * 1024L * 1024L
+
+        /** 最多常驻词块缓存的 MDD 数量（小词典很多时按最近使用淘汰）。 */
+        private const val MAX_KEY_BLOCK_CACHES = 6
+
         /** 唯一后缀扫描的单次时间上限：大 MDD 不无限扫描。 */
         private const val SUFFIX_SCAN_TIMEOUT_MS = 1_000L
 
@@ -457,6 +522,14 @@ class MddResourceProviderImpl(
         private val indexLocks = ConcurrentHashMap<String, Mutex>()
         private val structureLocks = ConcurrentHashMap<String, Mutex>()
         private val resourceCache = ByteLruCache(MAX_RESOURCE_CACHE_BYTES)
+
+        /** 每本 MDD 一份解压词块缓存（发音查找的重复二分不再读盘）。 */
+        private val keyBlockCaches =
+            object : LinkedHashMap<String, MddKeyBlockCache>(MAX_KEY_BLOCK_CACHES, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, MddKeyBlockCache>?,
+                ): Boolean = size > MAX_KEY_BLOCK_CACHES
+            }
         private val missingNames = object : LinkedHashMap<String, Unit>(1024, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?): Boolean =
                 size > MAX_MISSING_NAMES
@@ -489,6 +562,10 @@ class MddResourceProviderImpl(
             synchronized(missingNames) { missingNames.clear() }
             synchronized(indexCache) { indexCache.clear() }
             synchronized(structureCache) { structureCache.clear() }
+            synchronized(keyBlockCaches) {
+                keyBlockCaches.values.forEach { it.clear() }
+                keyBlockCaches.clear()
+            }
         }
     }
 }

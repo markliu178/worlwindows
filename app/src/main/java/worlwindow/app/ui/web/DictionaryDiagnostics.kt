@@ -14,8 +14,20 @@ object DictionaryDiagnostics {
     const val TAG = "WW-DICT"
 
     fun log(section: String, message: String) {
+        // 默认只收集错误类信息：资源请求/命中、运行环境探测、脚本注入配置
+        // 属于排查细节，需要时把 AppLog.verbose 设为 true。
+        if (!AppLog.verbose && isVerboseOnly(section, message)) return
         AppLog.i("DICT", "[$section] $message")
     }
+
+    /** 本轮不需要的细节日志分类；MISS / TIMEOUT / DENY / ERROR 始终保留。 */
+    private fun isVerboseOnly(section: String, message: String): Boolean = when (section) {
+        "setup", "probe" -> true
+        "res" -> RESULT_PREFIXES.none { message.startsWith(it) }
+        else -> false
+    }
+
+    private val RESULT_PREFIXES = listOf("MISS", "TIMEOUT", "DENY", "ERROR")
 
     /** 当前进程内的词典日志（诊断用）。 */
     fun dump(): String = AppLog.snapshot()

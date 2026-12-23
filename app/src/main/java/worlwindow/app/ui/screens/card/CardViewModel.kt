@@ -27,6 +27,7 @@ import org.json.JSONObject
 import worlwindow.app.WorlWindowApplication
 import worlwindow.app.audio.AudioAccent
 import worlwindow.app.audio.AudioRepository
+import worlwindow.app.audio.ResolvedPronunciation
 import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.ParseStatus
@@ -49,6 +50,7 @@ import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.mdx.DefinitionFilter
 import worlwindow.app.parser.mdx.MdxArticleParser
 import worlwindow.app.ui.web.enhanceDictionaryArticle
+import worlwindow.app.ui.web.isMdxAtResourceFolderRoot
 import worlwindow.app.ui.web.resolveDictionaryResourceName
 import worlwindow.app.util.AppConstants
 import worlwindow.app.util.AppLog
@@ -431,46 +433,54 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 卡片发音：先当前学习词典，再全局发音库。
-     *
-     * 词典内优先用卡片词自己的 soundRefs（已按单词归属排序：跳转别名或派生词
-     * 自己的音频在最前），其次才猜目标词的文件名；都没有才查全局库
-     * （先别名，后跳转目标词），未配置全局库才静音。
+     * 卡片发音：先当前学习词典，再全局发音库（解析后立即播放）。
      */
     private suspend fun playCardPronunciation(
         content: CardContent,
         accent: Accent = settings.accent,
     ): Long {
+        val resolved = resolveCardPronunciation(content, accent) ?: return 0L
+        return audioRepository.playResolved(resolved)
+    }
+
+    /**
+     * 卡片发音解析（不播放）：先当前学习词典，再全局发音库。
+     *
+     * 词典内优先用卡片词自己的 soundRefs（已按单词归属排序：跳转别名或派生词
+     * 自己的音频在最前），其次才猜目标词的文件名；都没有才查全局库
+     * （先别名，后跳转目标词），未配置全局库才静音。
+     */
+    private suspend fun resolveCardPronunciation(
+        content: CardContent,
+        accent: Accent = settings.accent,
+    ): ResolvedPronunciation? {
         val dictionaryId = (content.dictionaryId ?: _state.value.dictionaryId)
             .takeIf { it.isNotEmpty() }
-        val dictionary = audioRepository.playPronunciation(
+        audioRepository.resolvePronunciation(
             wordKey = content.wordKey,
             accent = accent,
             dictionaryId = dictionaryId,
             soundRefs = content.soundRefs,
-        )
-        if (dictionary > 0L) return dictionary
+        )?.let { return it }
         if (content.pronounceWord != content.wordKey) {
-            val target = audioRepository.playPronunciation(
+            audioRepository.resolvePronunciation(
                 wordKey = content.pronounceWord,
                 accent = accent,
                 dictionaryId = dictionaryId,
-            )
-            if (target > 0L) return target
+            )?.let { return it }
         }
-        val globalAlias = playGlobalAudio(content.wordKey, accent)
-        if (globalAlias > 0L) return globalAlias
-        if (content.pronounceWord == content.wordKey) return 0L
-        return playGlobalAudio(content.pronounceWord, accent)
-    }
-
-    /** 全局发音库按头词索引：查不到返回 0（未配置全局库也为 0）。 */
-    private suspend fun playGlobalAudio(word: String, accent: Accent): Long =
-        audioRepository.playGlobalPronunciation(
-            wordKeys = listOf(word),
+        audioRepository.resolveGlobalPronunciation(
+            wordKeys = listOf(content.wordKey),
+            accent = accent,
+            globalLibraryUris = globalLibrariesFor(accent),
+        )?.let { return it }
+        if (content.pronounceWord == content.wordKey) return null
+        return audioRepository.resolveGlobalPronunciation(
+            wordKeys = listOf(content.pronounceWord),
             accent = accent,
             globalLibraryUris = globalLibrariesFor(accent),
         )
+    }
 
     /** 快速学习开关切换（需求 八.10：图标状态由 UI 读取）。 */
     fun onToggleQuickLearn() {
@@ -511,6 +521,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         val dictionaryId: String,
         val dictionaryName: String,
         val html: String,
+        /** 该词典的 MDD/文件夹资源提供者；各词典的 WebView 独立使用。 */
+        val provider: MddResourceProvider?,
     )
 
     /** 横屏中左栏常驻详情的加载状态（需求 十二.3；固定文案“无”“解析失败”）。 */
@@ -602,8 +614,15 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             mddUris = dictionary.mddUris,
             folderFiles = folderFiles,
             preferBritishExamples = settings.accent == Accent.BRITISH,
+            // MDX 在共享父目录根层时，子目录里的 JS 属于别的词典。
+            allowNestedScriptFallback =
+                !isMdxAtResourceFolderRoot(dictionary.mdxUri, resourceFolderUri),
         )
-        return ArticleSection(dictionary.id, dictionary.name, html)
+        val provider = container.createDictionaryResourceProvider(
+            mddUris = dictionary.mddUris,
+            resourceFolderUri = resourceFolderUri,
+        )
+        return ArticleSection(dictionary.id, dictionary.name, html, provider)
     }
 
     /** 横屏常驻详情的 MDD 资源提供者（同详情页拦截规则）。 */
@@ -1096,7 +1115,6 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         vibrate()
         launchAction {
             val operated = controller.state.currentCard?.wordKey
-            AppLog.d(TAG, "操作 $action 当前=$operated")
             controller.perform(action, System.currentTimeMillis(), earlyMirror())
             // 立刻同步缓存卡的记忆数据：重现卡不再显示操作前的熟悉度/间隔。
             operated?.let { refreshCachedMemory(it) }
@@ -1356,15 +1374,22 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * 异步自动发音：
-     * 1. 若上一段已开始的发音还在播放，等它自然结束（不打断）；
-     * 2. 期间若再次切卡则本任务被取消，连发音调取/解码也一并取消；
-     * 3. 轮到自己时调取当前卡发音并播放。
+     * 1. 发音解析与等待并行：切卡动画/上一段发音期间就把音频找好；
+     * 2. 若上一段已开始的发音还在播放，等它自然结束（不打断）；
+     * 3. 期间若再次切卡则本任务被取消，未播放的音频流一并释放；
+     * 4. 轮到自己时播放已解析的发音。
      */
     private fun startAutoPronounce(content: CardContent, displayGeneration: Int) {
         if (exited || backScreenActive || !settings.autoPronounceEnabled) return
         cancelAutoPronounce()
         val jobGeneration = autoPronounceGeneration
         autoPronounceJob = viewModelScope.launch {
+            // 解析结果同时留在局部变量里：取消时（未播放）在 finally 中释放音频流。
+            var resolved: ResolvedPronunciation? = null
+            val prepared = async {
+                resolveCardPronunciation(content).also { resolved = it }
+            }
+            var consumed = false
             try {
                 audioRepository.awaitPlaybackFinished()
                 // 滑动音效先响完，再开始单词发音：两套音频引擎不并发。
@@ -1375,7 +1400,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val duration = withTimeoutOrNull(AUTO_PRONOUNCE_TIMEOUT_MS) {
-                    playTracked { playCardPronunciation(content) }
+                    playTracked {
+                        val hit = prepared.await() ?: return@playTracked 0L
+                        consumed = true
+                        audioRepository.playResolved(hit)
+                    }
                 }
                 lastAutoPronounceDurationMs = duration ?: 0L
                 if (duration == null) _pronouncing.value = false
@@ -1384,6 +1413,10 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             } catch (error: Throwable) {
                 _pronouncing.value = false
                 AppLog.w(TAG, "auto pronounce failed", error)
+            } finally {
+                // 换卡/退出：停掉还在进行的查找，并释放已解析但未播放的音频流。
+                prepared.cancel()
+                if (!consumed) resolved?.close()
             }
         }
     }
@@ -1433,10 +1466,15 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 // 含正文：索引导入的词条在此首次回读 MDX 并解析，之后直接读库。
                 // 取全部候选（默认上限）：同一词头可能既有普通词条又有纯跳转词条，
-                // 只取第一条会永远读不到有内容的那个。
-                val entry = dictionaryRepository
-                    .findExactEntriesWithContent(dictionaryId, card.wordKey, CARD_ENTRY_CANDIDATES)
-                    .firstOrNull()
+                // 只取第一条会永远读不到有内容/有发音的那个（见 pickCardEntry）。
+                val entry = pickCardEntry(
+                    dictionaryRepository.findExactEntriesWithContent(
+                        dictionaryId,
+                        card.wordKey,
+                        CARD_ENTRY_CANDIDATES,
+                    ),
+                    card.wordKey,
+                )
                 val progress = progressRepository.findProgress(card.wordKey)
                 // 卡片只列出中文意思；旧版本导入的数据在此同样过滤纯英文释义行。
                 val definitions = DefinitionFilter.chineseOnly(
@@ -1491,6 +1529,29 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         } catch (error: Throwable) {
             AppLog.e(TAG, "mirror after failure failed", error)
         }
+    }
+
+    /**
+     * 同一词头的多条候选词条中选最适合卡片的一条（见 [selectCardEntryIndex]）。
+     *
+     * 典型场景：同一词头既有不带音频的语法长文，又有带 uk/us 发音的单词释义。
+     * 只取第一条会拿到没有发音的那条，自动发音便回退到全局发音库。
+     */
+    private fun pickCardEntry(candidates: List<EntryEntity>, cardWord: String): EntryEntity? {
+        if (candidates.size <= 1) return candidates.firstOrNull()
+        val index = selectCardEntryIndex(
+            candidates.map { candidate ->
+                CardEntrySignals(
+                    ownSoundRefs = soundRefsOfWord(candidate.soundRefsByWordJson, cardWord).size,
+                    soundRefs = parseJsonArray(candidate.soundRefsJson).size,
+                    ownPhonetic = phoneticsOfWord(candidate.phoneticsByWordJson, cardWord) != null,
+                    phonetic = candidate.phoneticUk != null || candidate.phoneticUs != null,
+                    definitions = parseJsonArray(candidate.definitionsJson).size,
+                    redirect = !candidate.redirectTarget.isNullOrBlank(),
+                )
+            },
+        )
+        return candidates.getOrNull(index) ?: candidates.first()
     }
 
     /**

@@ -2,6 +2,7 @@ package worlwindow.app.data.repository
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,14 +21,23 @@ import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.model.toSummary
 import worlwindow.app.util.AppLog
 import worlwindow.app.util.WordKey
+import java.util.concurrent.ConcurrentHashMap
 
 /** 按需解析 MDX 正文的入口（parser 层实现，数据层通过接口调用，保持分层）。 */
-fun interface EntryContentLoader {
+interface EntryContentLoader {
     /**
      * 按 [entries] 的记录位置读取并解析正文，返回更新后的词条（contentParsed = true）。
      * 实现应只解析一次文件头；单条解析失败时保持该条原样返回。
      */
     suspend fun load(mdxUri: String, entries: List<EntryEntity>): List<EntryEntity>
+
+    /**
+     * 只为展示读取正文：返回带原文（rawHtml）与内存中 redirectTarget 的词条副本，
+     * 不做释义/例句等字段提取，也不写回数据库。
+     *
+     * 详情页只需要原文渲染；把“展示”和“学习字段解析”分开，避免查词等待重解析。
+     */
+    suspend fun loadForDisplay(mdxUri: String, entries: List<EntryEntity>): List<EntryEntity>
 }
 
 /**
@@ -43,6 +53,12 @@ class DictionaryRepository(
     private val dictionaryDao = database.dictionaryDao()
     private val entryDao = database.entryDao()
     private val importMutex = Mutex()
+
+    /**
+     * 正在解析正文的词条（按词条 id）：查词页与详情页常同时请求同一个词，
+     * 只让先到者真正解析，后来者等待并复用结果，避免双份 MDX 读取与 HTML 解析。
+     */
+    private val parsingEntries = ConcurrentHashMap<Long, CompletableDeferred<EntryEntity>>()
 
     /** 启动恢复与新导入互斥，避免恢复任务误清理正在写入的词典。 */
     suspend fun <T> runExclusiveImport(block: suspend () -> T): T = importMutex.withLock { block() }
@@ -161,6 +177,46 @@ class DictionaryRepository(
         wordFolded: String,
         limit: Int = 20,
     ): List<EntryEntity> = withContent(entryDao.findExact(dictionaryId, wordFolded, limit))
+
+    /**
+     * 详情展示专用查询：只读原文，不解析学习字段。
+     *
+     * 与 [findExactEntriesWithContent] 的区别：
+     * - 不调用 [EntryContentLoader.load]，因此没有释义/例句/音标归属等重提取；
+     * - 只读 MDX 原文并识别 `@@@LINK=` 重定向（必要时按索引跟随目标词）；
+     * - 返回的词条 rawHtml 是内存副本，不写回数据库。
+     *
+     * 同一词头既有普通词条又有跳转词条时，只返回普通词条；全部是跳转时跟随目标。
+     */
+    suspend fun findExactEntriesForDisplay(
+        dictionaryId: String,
+        wordFolded: String,
+        limit: Int = 20,
+    ): List<EntryEntity> {
+        val loader = contentLoader ?: return entryDao.findExact(dictionaryId, wordFolded, limit)
+        val dictionary = dictionaryDao.findById(dictionaryId) ?: return emptyList()
+        var entries = entryDao.findExact(dictionaryId, wordFolded, limit)
+        val visited = HashSet<String>()
+        visited += wordFolded
+        var depth = 0
+        while (entries.isNotEmpty() && depth <= MAX_REDIRECT_DEPTH) {
+            val loaded = loader.loadForDisplay(dictionary.mdxUri, entries)
+            // 同一词头有普通词条时不再读跳转词条（与 preferContentEntries 一致）。
+            val contentEntries = loaded.filter { it.redirectTarget.isNullOrBlank() }
+            if (contentEntries.isNotEmpty()) return contentEntries
+            val targets = loaded
+                .mapNotNull { it.redirectTarget?.trim()?.takeIf(String::isNotEmpty) }
+                .map(WordKey::of)
+                .filter { it.isNotEmpty() && visited.add(it) }
+                .distinct()
+            if (targets.isEmpty()) return emptyList()
+            entries = targets.flatMap { target ->
+                entryDao.findExact(dictionaryId, target, limit)
+            }
+            depth++
+        }
+        return emptyList()
+    }
 
     /**
      * 跨词典批量取词（词表、例句学习），按需解析正文。
@@ -314,22 +370,80 @@ class DictionaryRepository(
     /**
      * 对尚未解析正文的词条回读 MDX 并写回；解析失败的条目原样返回（卡片显示“无”），
      * 单个词条失败不影响其余词条，也不向上抛出。结果按词典分组，各打开一次文件。
+     *
+     * 同一条词条被并发请求时（查词页与详情页同时打开同一个词），只有一个协程解析，
+     * 其余等待并复用它的结果。
      */
     private suspend fun parsePendingContent(entries: List<EntryEntity>): List<EntryEntity> {
         val loader = contentLoader ?: return entries
-        val pending = entries.filterNot { it.contentParsed }
-        if (pending.isEmpty()) return entries
-        val parsed = pending
-            .groupBy { it.dictionaryId }
-            .flatMap { (dictionaryId, group) ->
-                val dictionary = dictionaryDao.findById(dictionaryId)
-                    ?: return@flatMap emptyList()
-                loader.loadSafely(dictionary.mdxUri, group)
+        if (entries.none { !it.contentParsed }) return entries
+
+        // 先登记：每个待解析词条只有一个“拥有者”，其余记下要等待的结果。
+        val owned = mutableListOf<EntryEntity>()
+        val ownedIds = HashSet<Long>()
+        val ownedDeferred = HashMap<Int, CompletableDeferred<EntryEntity>>()
+        val waiting = mutableListOf<Pair<Int, CompletableDeferred<EntryEntity>>>()
+        entries.forEachIndexed { index, entry ->
+            if (entry.contentParsed) return@forEachIndexed
+            val deferred = CompletableDeferred<EntryEntity>()
+            val existing = parsingEntries.putIfAbsent(entry.id, deferred)
+            when {
+                existing == null -> {
+                    owned += entry
+                    ownedIds += entry.id
+                    ownedDeferred[index] = deferred
+                }
+                // 同一批里重复出现的词条：由第一次出现负责，避免等待自己。
+                entry.id in ownedIds -> Unit
+                else -> waiting += index to existing
             }
-        if (parsed.isEmpty()) return entries
-        entryDao.updateAll(parsed)
-        val byId = parsed.associateBy { it.id }
-        return entries.map { byId[it.id] ?: it }
+        }
+
+        val parsedById = HashMap<Long, EntryEntity>()
+        if (owned.isNotEmpty()) {
+            val startedAt = System.currentTimeMillis()
+            var readAndParseMs = 0L
+            var writeMs = 0L
+            try {
+                val parsed = owned.groupBy { it.dictionaryId }.flatMap { (dictionaryId, group) ->
+                    val dictionary = dictionaryDao.findById(dictionaryId)
+                        ?: return@flatMap emptyList()
+                    val groupStartedAt = System.currentTimeMillis()
+                    val loaded = loader.loadSafely(dictionary.mdxUri, group)
+                    readAndParseMs += System.currentTimeMillis() - groupStartedAt
+                    loaded
+                }
+                if (parsed.isNotEmpty()) {
+                    val writeStartedAt = System.currentTimeMillis()
+                    entryDao.updateAll(parsed)
+                    writeMs = System.currentTimeMillis() - writeStartedAt
+                }
+                parsed.forEach { parsedById[it.id] = it }
+                // 正常解析只需几十毫秒：只在明显变慢时记录，避免每张卡刷一行。
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed >= SLOW_PARSE_MS) {
+                    AppLog.d(
+                        CONTENT_TAG,
+                        "解析词条 ${owned.size} 条（复用等待 ${waiting.size} 条）慢：" +
+                            "读取+解析 ${readAndParseMs}ms，写回 ${writeMs}ms，" +
+                            "总耗时 ${elapsed}ms",
+                    )
+                }
+            } finally {
+                // 成功、失败或取消都要唤醒等待者并移除登记，避免永久挂起。
+                ownedDeferred.forEach { (index, deferred) ->
+                    val entry = entries[index]
+                    deferred.complete(parsedById[entry.id] ?: entry)
+                    parsingEntries.remove(entry.id, deferred)
+                }
+            }
+        }
+
+        val waitedById = HashMap<Long, EntryEntity>()
+        waiting.forEach { (index, deferred) ->
+            waitedById[entries[index].id] = deferred.await()
+        }
+        return entries.map { entry -> parsedById[entry.id] ?: waitedById[entry.id] ?: entry }
     }
 
     /**
@@ -389,7 +503,6 @@ class DictionaryRepository(
                     resolved[chain.index] = chain.original
                     continue
                 }
-                AppLog.d("REDIRECT", "${chain.current.word} → ${target.word}")
                 val content = parsedTargets[target.id] ?: target
                 if (content.redirectTarget.isNullOrBlank()) {
                     // 保留别名的主键与词头，内容替换为目标词条（详情页因此读取目标原文）。
@@ -467,5 +580,11 @@ class DictionaryRepository(
 
         /** 游标遍历时每 1024 行检查一次协程取消。 */
         const val CANCELLATION_CHECK_MASK = 1023
+
+        /** 词条解析总耗时超过该值才写日志（正常路径不再刷屏）。 */
+        const val SLOW_PARSE_MS = 500L
+
+        /** 按需正文解析的耗时日志标签。 */
+        const val CONTENT_TAG = "CONTENT"
     }
 }

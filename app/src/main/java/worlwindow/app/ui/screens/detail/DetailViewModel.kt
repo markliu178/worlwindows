@@ -1,7 +1,6 @@
 package worlwindow.app.ui.screens.detail
 
 import android.app.Application
-import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -10,7 +9,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,10 +21,10 @@ import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.parser.MddResourceProvider
-import worlwindow.app.parser.MdxKeyLocation
 import worlwindow.app.ui.web.DictionaryDiagnostics
 import worlwindow.app.util.AppLog
 import worlwindow.app.ui.web.enhanceDictionaryArticle
+import worlwindow.app.ui.web.isMdxAtResourceFolderRoot
 import worlwindow.app.ui.web.prefetchDictionaryResources
 import worlwindow.app.ui.web.resolveDictionaryResourceName
 import worlwindow.app.ui.web.selectDictionaryScriptsToInject
@@ -59,6 +58,9 @@ sealed interface DetailUiState {
  *
  * 只读取解析完成词典中的精确匹配词条，按 priority 排序；
  * 完整原文按记录位置回读 MDX（旧版本导入且已保存原文的直接使用）。
+ *
+ * 详情只需要原文渲染：这里走 [worlwindow.app.data.repository.DictionaryRepository.findExactEntriesForDisplay]
+ * 的轻量路径，不做释义/例句等学习字段提取；每本词典完成即上屏，不等最慢的一本。
  */
 class DetailViewModel(
     application: Application,
@@ -68,24 +70,56 @@ class DetailViewModel(
 
     private val container = (application as WorlWindowApplication).container
     private val repository = container.dictionaryRepository
-    private val mdxParser = container.mdxParser
     private val providers = ConcurrentHashMap<String, MddResourceProvider>()
+    /** 每本词典最终注入的 HTML，供按优先级预取资源。 */
+    private val sectionHtml = ConcurrentHashMap<String, String>()
+    private val prefetchStarted = ConcurrentHashMap.newKeySet<String>()
 
     private val _state = MutableStateFlow<DetailUiState>(DetailUiState.Loading)
     val state: StateFlow<DetailUiState> = _state.asStateFlow()
+
+    /** 当前选中的词典；用户切换后，后续到达的词典不再改变选择。 */
+    @Volatile
+    private var selectedDictionaryId: String? = null
+
+    /** 本页是否播放过词条发音：退出时只停止自己启动的音频。 */
+    @Volatile
+    private var soundPlayed = false
 
     init {
         viewModelScope.launch { load() }
     }
 
+    override fun onCleared() {
+        // 离开详情页立即停止发音，避免回到搜索页后音频还在响。
+        if (soundPlayed) container.audioRepository.stop()
+        super.onCleared()
+    }
+
     fun select(dictionaryId: String) {
         val content = _state.value as? DetailUiState.Content ?: return
         if (content.sections.none { it.dictionaryId == dictionaryId }) return
+        selectedDictionaryId = dictionaryId
         _state.value = content.copy(selectedDictionaryId = dictionaryId)
     }
 
     /** 当前词典的 MDD 合并资源提供者（可能为空实现）。 */
     fun mddProvider(dictionaryId: String): MddResourceProvider? = providers[dictionaryId]
+
+    /**
+     * 预取某本词典的脚本/样式/字体。
+     *
+     * 由 [worlwindow.app.ui.web.WarmArticleHost] 在真正开始预热这本时调用：
+     * 当前词典先取，其余排在后面，不再让 6 本同时抢 I/O。同一本只做一次。
+     */
+    fun prefetch(dictionaryId: String) {
+        val html = sectionHtml[dictionaryId] ?: return
+        val provider = providers[dictionaryId] ?: return
+        if (!prefetchStarted.add(dictionaryId)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            prefetchDictionaryResources(html, provider)
+        }
+    }
 
     /**
      * 详情页点击音标/喇叭（sound:// 链接）时发音：从当前词典的 MDD / 文件夹
@@ -110,6 +144,7 @@ class DetailViewModel(
             DictionaryDiagnostics.log("sound", "找不到音频: $name")
             return 0L
         }
+        soundPlayed = true
         DictionaryDiagnostics.log("sound", "播放 ${played.first} -> 时长 ${played.second}ms")
         return played.second
     }
@@ -124,22 +159,24 @@ class DetailViewModel(
 
         val dictionaries = repository.getAll()
             .filter { it.parseStatus == ParseStatus.READY.name }
+        if (dictionaries.isEmpty()) {
+            _state.value = DetailUiState.NotFound
+            return@withContext
+        }
         val accent = container.settingsRepository.load().accent
-        // 每本词典是独立文件与独立查询：并行加载，多词典时不再串行等待。
-        val results = coroutineScope {
-            dictionaries.map { dictionary ->
-                async(Dispatchers.IO) {
+        val order = dictionaries.map { it.id }
+        val preferred = preferredDictionaryId?.takeIf { it in order }
+        val sectionsById = LinkedHashMap<String, DetailSection>()
+        var anyFailure = false
+
+        // 每本词典是独立文件与独立查询：并行加载，完成一本显示一本。
+        coroutineScope {
+            val results = Channel<Pair<DetailSection?, Boolean>>(Channel.UNLIMITED)
+            dictionaries.forEach { dictionary ->
+                launch(Dispatchers.IO) {
                     val dictionaryStartedAt = System.currentTimeMillis()
-                    try {
-                        val section = buildSection(dictionary, folded, accent)
-                        // 未命中的词典不逐条记录（一次查词十几本，日志太长）；只记命中与失败。
-                        if (section != null) {
-                            AppLog.d(
-                                TAG,
-                                "词典“${dictionary.name}” ${System.currentTimeMillis() - dictionaryStartedAt}ms 命中",
-                            )
-                        }
-                        section to false
+                    val result = try {
+                        buildSection(dictionary, folded, accent) to false
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Throwable) {
@@ -147,26 +184,54 @@ class DetailViewModel(
                         AppLog.e(TAG, "词典“${dictionary.name}”解析 $word 失败", error)
                         null to true
                     }
+                    // 未命中的词典不逐条记录（一次查词十几本，日志太长）；只记命中与失败。
+                    if (result.first != null) {
+                        AppLog.v(
+                            TAG,
+                            "词典“${dictionary.name}” " +
+                                "${System.currentTimeMillis() - dictionaryStartedAt}ms 命中",
+                        )
+                    }
+                    results.send(result)
                 }
-            }.map { it.await() }
+            }
+            repeat(dictionaries.size) {
+                val (section, failed) = results.receive()
+                anyFailure = anyFailure || failed
+                if (section != null) {
+                    sectionsById[section.dictionaryId] = section
+                    val current = selectedDictionaryId?.takeIf { sectionsById.containsKey(it) }
+                    when {
+                        current != null -> publishSections(sectionsById, order, current)
+                        // 从指定词典进入时等它到达再上屏，保持“打开的就是这本”的语义；
+                        // 其余词典同时在后台读取，不会造成额外等待。
+                        preferred == null -> {
+                            selectedDictionaryId = section.dictionaryId
+                            publishSections(sectionsById, order, section.dictionaryId)
+                        }
+                        sectionsById.containsKey(preferred) -> {
+                            selectedDictionaryId = preferred
+                            publishSections(sectionsById, order, preferred)
+                        }
+                    }
+                }
+            }
         }
-        val sections = results.mapNotNull { it.first }
-        val anyFailure = results.any { it.second }
 
-        _state.value = when {
-            sections.isNotEmpty() -> DetailUiState.Content(
-                sections = sections,
-                selectedDictionaryId = sections
-                    .firstOrNull { it.dictionaryId == preferredDictionaryId }
-                    ?.dictionaryId
-                    ?: sections.first().dictionaryId,
-            )
-            anyFailure -> DetailUiState.ParseFailed
-            else -> DetailUiState.NotFound
+        when {
+            sectionsById.isEmpty() ->
+                _state.value = if (anyFailure) DetailUiState.ParseFailed else DetailUiState.NotFound
+            // 指定词典没有该词：全部读完后回到第一本有内容的词典。
+            _state.value !is DetailUiState.Content -> {
+                val chosen = preferred?.takeIf { sectionsById.containsKey(it) }
+                    ?: sectionsById.keys.first()
+                selectedDictionaryId = chosen
+                publishSections(sectionsById, order, chosen)
+            }
         }
         AppLog.i(
             TAG,
-            "详情 $word：${sections.size} 本词典有内容，失败=$anyFailure，" +
+            "详情 $word：${sectionsById.size} 本词典有内容，失败=$anyFailure，" +
                 "优先词典=$preferredDictionaryId，总耗时 ${System.currentTimeMillis() - startedAt}ms",
         )
     }
@@ -176,32 +241,16 @@ class DetailViewModel(
         foldedWord: String,
         accent: Accent,
     ): DetailSection? {
-        // 含正文：未解析过的词条在此按需回读 MDX；原文按记录位置读取（不再整库保存）。
-        val entries = repository.findExactEntriesWithContent(dictionary.id, foldedWord, SECTION_ENTRY_LIMIT)
+        // 轻量路径：只读原文并跟随 @@@LINK=，不做学习字段解析，不写回数据库。
+        val entries = repository.findExactEntriesForDisplay(
+            dictionary.id,
+            foldedWord,
+            SECTION_ENTRY_LIMIT,
+        )
         if (entries.isEmpty()) return null
 
-        // 一次打开文件、批量按记录位置读取原文：同一条记录块只解压一次，
-        // 不再为每个词条单独 open/close SAF 句柄。
-        val pending = entries.filter { it.rawHtml.isBlank() }
-        val articlesById: Map<Long, String> = if (pending.isEmpty()) {
-            emptyMap()
-        } else {
-            val articles = mdxParser.readArticles(
-                Uri.parse(dictionary.mdxUri),
-                pending.map { MdxKeyLocation(it.word, it.articleOffset, it.articleLength) },
-            )
-            pending.mapIndexed { index, entry -> entry.id to articles.getOrNull(index).orEmpty() }
-                .toMap()
-        }
-
-        val parts = mutableListOf<String>()
-        for (entry in entries) {
-            val article = if (entry.rawHtml.isBlank()) {
-                articlesById[entry.id].orEmpty()
-            } else {
-                entry.rawHtml
-            }
-            if (article.isNotBlank()) parts += article
+        val parts = entries.mapNotNull { entry ->
+            entry.rawHtml.takeIf { it.isNotBlank() }
         }
         if (parts.isEmpty()) return null
         val rawHtml = parts.joinToString("\n<hr>\n").trim()
@@ -221,7 +270,7 @@ class DetailViewModel(
             .joinToString(", ") { it.substringAfterLast('/') }
         DictionaryDiagnostics.log(
             "setup",
-            "词典=${dictionary.name} 文件夹=${resourceFolderUri?.substringAfterLast('/')} MDD=[$mddNames]",
+            "词典=${dictionary.name} 文件夹=${resourceFolderUri.substringAfterLast('/')} MDD=[$mddNames]",
         )
         DictionaryDiagnostics.log(
             "setup",
@@ -233,12 +282,25 @@ class DetailViewModel(
             mddUris = dictionary.mddUris,
             folderFiles = folderFiles,
             preferBritishExamples = accent == Accent.BRITISH,
+            // MDX 在共享父目录根层时，子目录里的 JS 属于别的词典。
+            allowNestedScriptFallback =
+                !isMdxAtResourceFolderRoot(dictionary.mdxUri, resourceFolderUri),
         )
-        // 后台预取脚本/样式：WebView 随后请求时直接命中缓存，不阻塞详情展示。
-        viewModelScope.launch(Dispatchers.IO) {
-            prefetchDictionaryResources(html, provider)
-        }
+        sectionHtml[dictionary.id] = html
         return DetailSection(dictionary.id, dictionary.name, html)
+    }
+
+    private fun publishSections(
+        sectionsById: Map<String, DetailSection>,
+        order: List<String>,
+        selected: String,
+    ) {
+        // 当前词典先预取：WebView 还没创建就开始，首屏资源尽早就绪。
+        prefetch(selected)
+        _state.value = DetailUiState.Content(
+            sections = order.mapNotNull { sectionsById[it] },
+            selectedDictionaryId = selected,
+        )
     }
 
     companion object {

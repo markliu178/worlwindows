@@ -11,19 +11,47 @@ internal object MdxArticleParser {
         rawHtml: String,
         articleOffset: Long,
         articleLength: Int,
+    ): MdxEntry = parseInternal(word, rawHtml, articleOffset, articleLength)
+
+    /**
+     * 解析正文并同时提取例句音频：例句单元只扫描一次。
+     *
+     * 分开调用 [parse] 与 [exampleAudio] 会对同一词条重复做一遍例句扫描
+     * （节点扫描 + 单元文本清洗），大词条上这部分开销不小。
+     */
+    fun parseWithAudio(
+        word: String,
+        rawHtml: String,
+        articleOffset: Long,
+        articleLength: Int,
+    ): Pair<MdxEntry, Map<String, List<String>>> {
+        // 元素扫描只做一次：例句、音标、词性共用同一份节点表。
+        val nodes = elementNodes(rawHtml)
+        val ranges = exampleRanges(rawHtml, nodes)
+        return parseInternal(word, rawHtml, articleOffset, articleLength, nodes, ranges) to
+            exampleAudio(rawHtml, word, ranges)
+    }
+
+    private fun parseInternal(
+        word: String,
+        rawHtml: String,
+        articleOffset: Long,
+        articleLength: Int,
+        nodes: List<ElementNode> = elementNodes(rawHtml),
+        ranges: List<ExampleRange> = exampleRanges(rawHtml, nodes),
     ): MdxEntry {
         val plainText = htmlToText(rawHtml)
         val lines = plainText.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toList()
-        val (phoneticUk, phoneticUs) = extractPhonetics(rawHtml, plainText)
+        val (phoneticUk, phoneticUs) = extractPhonetics(rawHtml, plainText, nodes)
         // 例句按最窄单元提取（li / span.example / .x）：同一单元里的英文与音频互相对应；
         // 先按结构移除中文翻译元素，再对残留中文截断，只保留英文。
-        val examples = (exampleTexts(rawHtml) +
+        val examples = (examplesFrom(rawHtml, ranges) +
             lines.filter { EXAMPLE_LABEL.containsMatchIn(it) }.mapNotNull(::englishExample))
             .distinct()
-        val partOfSpeech = extractByClass(rawHtml, POS_CLASS)
+        val partOfSpeech = extractByClass(rawHtml, POS_CLASS, nodes)
             .plus(lines.filter { POS_LINE.matches(it) })
             .distinct()
             .joinToString(" / ")
@@ -33,7 +61,7 @@ internal object MdxArticleParser {
         // 提取行级回退。OALD 等词典把例句 ul.examples 嵌在释义容器内，若不先移除，
         // 外层释义提取会把例句翻译混进卡片释义。
         val definitionSource = stripExampleSections(
-            NON_CONTENT.replace(HTML_COMMENT.replace(rawHtml, ""), ""),
+            removeNonContent(removeComments(rawHtml)),
         )
         val definitionLines = htmlToText(definitionSource).lineSequence()
             .map { it.trim() }
@@ -105,10 +133,18 @@ internal object MdxArticleParser {
      * [headword] 用于排除派生词（runon）的例句：deference 词条里 deferential
      * 的例句不应算到 deference 名下。空字符串表示不做归属过滤。
      */
-    fun exampleAudio(html: String, headword: String = ""): Map<String, List<String>> {
+    fun exampleAudio(html: String, headword: String = ""): Map<String, List<String>> =
+        exampleAudio(html, headword, exampleRanges(html))
+
+    /** 例句音频提取：复用调用方已经算好的例句单元（见 [parseWithAudio]）。 */
+    private fun exampleAudio(
+        html: String,
+        headword: String,
+        ranges: List<ExampleRange>,
+    ): Map<String, List<String>> {
         val result = LinkedHashMap<String, MutableList<String>>()
         val normalizedHeadword = normalizeToken(headword)
-        exampleRanges(html).forEach { range ->
+        ranges.forEach { range ->
             val content = html.substring(range.contentStart, range.contentEnd)
             // data-href 里的 `_go#_gbs_1.mp3` 只是在线地址备份，离线资源以 href 为准。
             val refs = soundRefs(content).filterNot { it.contains('#') }
@@ -219,12 +255,13 @@ internal object MdxArticleParser {
      */
     fun phoneticsByWord(html: String): Map<String, WordPhonetic> {
         val result = LinkedHashMap<String, MutableWordPhonetic>()
-        for (match in PHONETIC_ELEMENT.findAll(html)) {
-            val owner = ownerBefore(html, match.range.first) ?: continue
+        val nodes = elementNodes(html)
+        for (element in phoneticElements(html, nodes)) {
+            val owner = ownerBefore(html, element.start) ?: continue
             val target = result.getOrPut(owner.lowercase(Locale.ROOT)) { MutableWordPhonetic() }
-            val innerText = htmlToText(match.groupValues[4])
+            val innerText = htmlToText(element.innerHtml)
             val elementAccents =
-                accentFromClass(match.groupValues[3]) + accentFromHtml(html, match.range.first)
+                accentFromClass(element.classValue) + accentFromHtml(html, element.start)
             val tokens = PHONETIC_TOKEN.findAll(innerText).toList()
             if (tokens.isEmpty()) {
                 barePhonetic(innerText)?.let { value -> target.add(value, elementAccents) }
@@ -243,31 +280,49 @@ internal object MdxArticleParser {
     /**
      * 音标元素前最近的归属词：title 前缀（Cambridge）优先，
      * 其次是 headword / runon 标题类元素（没有 title 的词典）。
+     *
+     * 与 [exampleOwnerBefore] 一样按“开始标签 + 同名标签配对”取文本：
+     * 不用带 `.*?` 与反向引用的复杂正则（大词条上容易回溯变慢）。
      */
     private fun ownerBefore(html: String, position: Int): String? {
         val start = (position - OWNER_WINDOW).coerceAtLeast(0)
         val window = html.substring(start, position)
         val titleMatch = TITLE_ATTR.findAll(window).lastOrNull()
-        val headMatch = HEADWORD_ELEMENT.findAll(window)
-            .lastOrNull { HEADWORD_CLASS.containsMatchIn(it.groupValues[3]) }
+        var ownerStart = -1
+        var ownerTag = ""
+        ANY_OPENING_TAG.findAll(window).forEach { match ->
+            val classValue = CLASS_ATTR.find(match.value)?.groupValues?.get(2) ?: return@forEach
+            if (HEADWORD_CLASS.containsMatchIn(classValue)) {
+                ownerStart = start + match.range.first
+                ownerTag = match.groupValues[1].lowercase(Locale.ROOT)
+            }
+        }
+        val headText = if (ownerStart < 0) {
+            null
+        } else {
+            val openingEnd = html.indexOf('>', ownerStart).takeIf { it >= 0 }?.plus(1)
+            val end = openingEnd?.let { findElementEnd(html, it, ownerTag) }
+            if (openingEnd == null || end == null) {
+                null
+            } else {
+                htmlToText(html.substring(openingEnd, end))
+                    .lineSequence()
+                    .firstOrNull { it.isNotBlank() }
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            }
+        }
         return when {
-            titleMatch == null && headMatch == null -> null
-            headMatch == null -> titleOwner(titleMatch!!.groupValues[1])
-            titleMatch == null -> headwordText(headMatch)
-            titleMatch.range.first > headMatch.range.first -> titleOwner(titleMatch.groupValues[1])
-            else -> headwordText(headMatch)
+            titleMatch == null && headText == null -> null
+            headText == null -> titleOwner(titleMatch!!.groupValues[1])
+            titleMatch == null -> headText
+            start + titleMatch.range.first > ownerStart -> titleOwner(titleMatch.groupValues[1])
+            else -> headText
         }
     }
 
     private fun titleOwner(title: String): String? =
         title.substringBefore(':').trim().takeIf { it.isNotEmpty() }
-
-    private fun headwordText(match: MatchResult): String? =
-        htmlToText(match.groupValues[4])
-            .lineSequence()
-            .firstOrNull { it.isNotBlank() }
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
 
     /**
      * MDict 重定向词条的目标词：正文形如 `@@@LINK=目标词`。
@@ -280,8 +335,8 @@ internal object MdxArticleParser {
         ?.takeIf { it.isNotEmpty() }
 
     fun htmlToText(html: String): String {
-        val withoutComments = HTML_COMMENT.replace(html, "")
-        val withoutNonContent = NON_CONTENT.replace(withoutComments, "")
+        val withoutComments = removeComments(html)
+        val withoutNonContent = removeNonContent(withoutComments)
         val withBreaks = BLOCK_BREAK.replace(withoutNonContent, "\n")
         return decodeEntities(HTML_TAG.replace(withBreaks, ""))
             .lineSequence()
@@ -309,12 +364,16 @@ internal object MdxArticleParser {
      * 元素前后的同类标记或文字标签；完全没有线索时按文档顺序“先英后美”配对。
      * 只补缺失的一侧，不覆盖文字标签已识别的结果。
      */
-    private fun extractPhonetics(rawHtml: String, plainText: String): Pair<String?, String?> {
+    private fun extractPhonetics(
+        rawHtml: String,
+        plainText: String,
+        nodes: List<ElementNode>,
+    ): Pair<String?, String?> {
         var uk = findPhonetic(plainText, UK_PHONETIC)
         var us = findPhonetic(plainText, US_PHONETIC)
         if (uk != null && us != null) return uk to us
 
-        val candidates = phoneticCandidates(rawHtml, plainText)
+        val candidates = phoneticCandidates(rawHtml, plainText, nodes)
         candidates.forEach { candidate ->
             candidate.accents.forEach { accent ->
                 when (accent) {
@@ -351,12 +410,16 @@ internal object MdxArticleParser {
     }
 
     /** 从 HTML 中收集音标候选：带 phon/pron/ipa class 的元素优先，其次是正文开头的斜杠音标。 */
-    private fun phoneticCandidates(rawHtml: String, plainText: String): List<PhoneticCandidate> {
+    private fun phoneticCandidates(
+        rawHtml: String,
+        plainText: String,
+        nodes: List<ElementNode>,
+    ): List<PhoneticCandidate> {
         val candidates = ArrayList<PhoneticCandidate>()
-        PHONETIC_ELEMENT.findAll(rawHtml).forEach { match ->
-            val classValue = match.groupValues[3]
-            val innerText = htmlToText(match.groupValues[4])
-            val elementAccents = accentFromClass(classValue) + accentFromHtml(rawHtml, match.range.first)
+        phoneticElements(rawHtml, nodes).forEach { element ->
+            val classValue = element.classValue
+            val innerText = htmlToText(element.innerHtml)
+            val elementAccents = accentFromClass(classValue) + accentFromHtml(rawHtml, element.start)
             val tokens = PHONETIC_TOKEN.findAll(innerText).toList()
             if (tokens.isEmpty()) {
                 // 裸 IPA（如 <span class="ipa">ˈdæm.ɪ.dʒɪŋ</span>，或截断后只剩前斜杠）。
@@ -603,23 +666,14 @@ internal object MdxArticleParser {
         shouldRemove: (tag: String, classValue: String?) -> Boolean,
     ): String {
         val deletions = ArrayList<IntRange>()
-        var searchFrom = 0
-        while (searchFrom < html.length) {
-            // 任意标签：翻译元素可能是 chn / xt / trans，不在 OPENING_ELEMENT 的列表里。
-            val opening = ANY_OPENING_TAG.find(html, searchFrom) ?: break
-            val tag = opening.groupValues[1].lowercase()
-            val classValue = CLASS_ATTR.find(opening.value)?.groupValues?.get(2)
-            if (!shouldRemove(tag, classValue)) {
-                searchFrom = opening.range.last + 1
-                continue
-            }
-            val end = findElementEnd(html, opening.range.last + 1, tag)
-            if (end == null) {
-                searchFrom = opening.range.last + 1
-                continue
-            }
-            deletions += opening.range.first until end
-            searchFrom = end
+        var lastEnd = -1
+        for (node in elementNodes(html)) {
+            if (node.start < lastEnd) continue
+            // 未闭合元素与旧实现一样不删除（避免把后文全吞掉）。
+            if (!node.closed) continue
+            if (!shouldRemove(node.tag, node.classValue)) continue
+            deletions += node.start until node.end
+            lastEnd = node.end
         }
         if (deletions.isEmpty()) return html
         val builder = StringBuilder(html.length)
@@ -649,28 +703,34 @@ internal object MdxArticleParser {
         }
 
     /** 按最窄例句单元提取清洗后的英文例句（卡片与音频映射共用）。 */
-    private fun exampleTexts(html: String): List<String> =
-        exampleRanges(html).flatMap { range -> unitTexts(html, range) }.distinct()
+    private fun examplesFrom(html: String, ranges: List<ExampleRange>): List<String> =
+        ranges.flatMap { range -> unitTexts(html, range) }.distinct()
 
     /**
      * 例句单元范围：.x/.unx 最细；其次窄例句容器；最后宽容器（内部没有更窄容器时）。
      * [ExampleRange.structured] 表示单元来自 OALDPE 风格的 .x/.unx 文本容器，
      * 需要按它的精确清洗规则生成文本（与词典 JS 的 TTS 文件名 hash 一致）。
      */
-    private fun exampleRanges(html: String): List<ExampleRange> {
+    private fun exampleRanges(
+        html: String,
+        nodes: List<ElementNode> = elementNodes(html),
+    ): List<ExampleRange> {
+        // 一次扫描供所有 class 共用：避免每个容器都重扫整篇文档。
         val units = ArrayList<ExampleRange>()
-        extractElementRanges(html, X_CLASS).forEach { element ->
+        val xElements = rangesOf(nodes, X_CLASS)
+        xElements.forEach { element ->
             units += ExampleRange(element.start, element.contentStart, element.end, structured = true)
         }
-        extractElementRanges(html, EXAMPLE_TEXT_CLASS).forEach { element ->
-            val content = html.substring(element.contentStart, element.end)
-            if (extractElementRanges(content, X_CLASS).isNotEmpty()) return@forEach
-            units += unitRanges(html, element, structured = false)
+        rangesOf(nodes, EXAMPLE_TEXT_CLASS).forEach { element ->
+            if (xElements.any { it.start >= element.contentStart && it.end <= element.end }) {
+                return@forEach
+            }
+            units += unitRanges(html, nodes, element, structured = false)
         }
         // 宽容器也保留：有些词典把喇叭放在窄容器外面（div.examp 包住 span.eg + 音频），
         // 只靠窄容器拿不到音频。与窄容器重复的单元由 distinctBy 去掉。
-        extractElementRanges(html, EXAMPLE_CLASS).forEach { element ->
-            units += unitRanges(html, element, structured = false)
+        rangesOf(nodes, EXAMPLE_CLASS).forEach { element ->
+            units += unitRanges(html, nodes, element, structured = false)
         }
         return units.distinctBy { it.contentStart }
     }
@@ -678,6 +738,7 @@ internal object MdxArticleParser {
     /** 例句容器 → 单元：列表按 li 拆开，其余整块作为一个单元。 */
     private fun unitRanges(
         html: String,
+        nodes: List<ElementNode>,
         element: ElementRange,
         structured: Boolean,
     ): List<ExampleRange> {
@@ -685,26 +746,38 @@ internal object MdxArticleParser {
             return listOf(ExampleRange(element.start, element.contentStart, element.end, structured))
         }
         val units = ArrayList<ExampleRange>()
-        var searchFrom = element.contentStart
-        while (searchFrom < element.end) {
-            val opening = LIST_ITEM.find(html, searchFrom) ?: break
-            if (opening.range.first >= element.end) break
-            val end = findElementEnd(html, opening.range.last + 1, "li") ?: break
+        var lastEnd = -1
+        // 节点按 start 升序：二分到元素起点，只扫元素内部（旧实现每个列表元素都从文档开头遍历）。
+        for (index in firstNodeAt(nodes, element.contentStart) until nodes.size) {
+            val node = nodes[index]
+            if (node.start >= element.end) break
+            if (node.tag != "li" || !node.closed || node.start < lastEnd) continue
             // li 内部已有 .x/.unx 时由更细的单元处理，避免生成空白不同的重复文本。
-            val content = html.substring(opening.range.last + 1, end)
+            val content = html.substring(node.contentStart, node.end)
             if (!structured && extractElementRanges(content, X_CLASS).isNotEmpty()) {
-                searchFrom = end
+                lastEnd = node.end
                 continue
             }
             units += ExampleRange(
-                position = opening.range.first,
-                contentStart = opening.range.last + 1,
-                contentEnd = end,
+                position = node.start,
+                contentStart = node.contentStart,
+                contentEnd = node.end,
                 structured = structured,
             )
-            searchFrom = end
+            lastEnd = node.end
         }
         return units
+    }
+
+    /** 第一个 start ≥ [position] 的节点下标（[nodes] 按 start 升序）。 */
+    private fun firstNodeAt(nodes: List<ElementNode>, position: Int): Int {
+        var low = 0
+        var high = nodes.size
+        while (low < high) {
+            val middle = (low + high).ushr(1)
+            if (nodes[middle].start < position) low = middle + 1 else high = middle
+        }
+        return low
     }
 
     /** 一个例句单元 → 清洗后的英文文本（可能多条）。 */
@@ -746,7 +819,90 @@ internal object MdxArticleParser {
 
     /** 纯文本：保留原始空白（对应 jQuery .text()），不折叠、不插换行。 */
     private fun plainText(html: String): String =
-        decodeEntities(HTML_TAG.replace(NON_CONTENT.replace(HTML_COMMENT.replace(html, ""), ""), ""))
+        decodeEntities(HTML_TAG.replace(removeNonContent(removeComments(html)), ""))
+
+    /**
+     * 线性删除 HTML 注释。
+     *
+     * 不用 `<--.*?-->` 的惰性正则：真实词典里大量未闭合注释会让每个起点
+     * 都扫到文末（O(n²)）。这里每个位置最多扫描一次；未闭合时保留原文。
+     */
+    private fun removeComments(html: String): String {
+        if (!html.contains("<!--")) return html
+        val builder = StringBuilder(html.length)
+        var copied = 0
+        var from = 0
+        while (true) {
+            val start = html.indexOf("<!--", from)
+            if (start < 0) break
+            val end = html.indexOf("-->", start + 4)
+            if (end < 0) break
+            if (start > copied) builder.append(html, copied, start)
+            copied = end + 3
+            from = copied
+        }
+        if (copied == 0) return html
+        if (copied < html.length) builder.append(html, copied, html.length)
+        return builder.toString()
+    }
+
+    /**
+     * 线性删除 `<script>` / `<style>` 区块。
+     *
+     * 与旧的惰性正则语义一致（同名标签取最近闭合），但即使存在大量
+     * 未闭合的开标签也只做一次全量扫描，不会 O(n²)。
+     */
+    private fun removeNonContent(html: String): String {
+        if (!html.contains("<script", ignoreCase = true) &&
+            !html.contains("<style", ignoreCase = true)
+        ) {
+            return html
+        }
+        val builder = StringBuilder(html.length)
+        var copied = 0
+        var searchFrom = 0
+        var scriptExhausted = false
+        var styleExhausted = false
+        while (searchFrom < html.length) {
+            val opening = NON_CONTENT_OPEN.find(html, searchFrom) ?: break
+            val tag = opening.groupValues[1].lowercase(Locale.ROOT)
+            val exhausted = if (tag == "script") scriptExhausted else styleExhausted
+            if (exhausted) {
+                searchFrom = opening.range.last + 1
+                continue
+            }
+            val closeStart = indexOfClosingTag(html, tag, opening.range.last + 1)
+            if (closeStart < 0) {
+                // 后面不可能再有同名闭合标签：记住，后续开标签不再重复扫全文。
+                if (tag == "script") scriptExhausted = true else styleExhausted = true
+                searchFrom = opening.range.last + 1
+                continue
+            }
+            val closeEnd = html.indexOf('>', closeStart)
+                .let { if (it < 0) html.length else it + 1 }
+            if (opening.range.first > copied) {
+                builder.append(html, copied, opening.range.first)
+            }
+            copied = closeEnd
+            searchFrom = closeEnd
+        }
+        if (copied == 0) return html
+        if (copied < html.length) builder.append(html, copied, html.length)
+        return builder.toString()
+    }
+
+    /** 大小写不敏感地找到 `</tag ...>`（只认真正的闭合标签）。 */
+    private fun indexOfClosingTag(html: String, tag: String, from: Int): Int {
+        val needle = "</$tag"
+        var index = html.indexOf(needle, from, ignoreCase = true)
+        while (index >= 0) {
+            var cursor = index + needle.length
+            while (cursor < html.length && html[cursor].isWhitespace()) cursor++
+            if (cursor < html.length && html[cursor] == '>') return index
+            index = html.indexOf(needle, index + needle.length, ignoreCase = true)
+        }
+        return -1
+    }
 
     /** class 属性里是否有某个完整 token（class 以空白分隔）。 */
     private fun classHasToken(classValue: String, token: String): Boolean =
@@ -831,35 +987,43 @@ internal object MdxArticleParser {
      * 逐个扫描开标签：class 不匹配时只前进一个标签，不用惰性正则整段吞掉内容，
      * 避免 `div.entry-body` 之类的包裹元素把嵌套的例句/释义区块排除在扫描之外。
      */
-    private fun extractElementRanges(html: String, classPattern: Regex): List<ElementRange> {
+    private fun extractElementRanges(
+        html: String,
+        classPattern: Regex,
+        nodes: List<ElementNode> = elementNodes(html),
+    ): List<ElementRange> = rangesOf(nodes, classPattern)
+
+    /** 从已扫描的元素里取 class 匹配的范围（被外层命中元素包住的内层跳过）。 */
+    private fun rangesOf(nodes: List<ElementNode>, classPattern: Regex): List<ElementRange> {
         val result = mutableListOf<ElementRange>()
-        var searchFrom = 0
-        while (searchFrom < html.length) {
-            val opening = OPENING_ELEMENT.find(html, searchFrom) ?: break
-            val tag = opening.groupValues[1].lowercase()
-            val classValue = CLASS_ATTR.find(opening.value)?.groupValues?.get(2)
-            if (classValue == null || !classPattern.containsMatchIn(classValue)) {
-                searchFrom = opening.range.last + 1
-                continue
-            }
-            val end = findElementEnd(html, opening.range.last + 1, tag)
-            if (end == null) {
-                searchFrom = opening.range.last + 1
-                continue
-            }
-            result += ElementRange(opening.range.first, tag, opening.range.last + 1, end)
-            searchFrom = end
+        var lastEnd = -1
+        for (node in nodes) {
+            // 已被外层命中元素包住：与旧实现“命中后跳过整个元素”一致。
+            if (node.start < lastEnd) continue
+            if (node.tag !in INDEXED_TAGS || !node.closed) continue
+            val classValue = node.classValue ?: continue
+            if (!classPattern.containsMatchIn(classValue)) continue
+            result += ElementRange(node.start, node.tag, node.contentStart, node.end)
+            lastEnd = node.end
         }
         return result
     }
 
     /** 与 [extractByClass] 相同的扫描顺序，但返回每个匹配元素的内部 HTML。 */
-    private fun extractGroupsByClass(html: String, classPattern: Regex): List<String> =
-        extractElementRanges(html, classPattern).map { html.substring(it.contentStart, it.end) }
+    private fun extractGroupsByClass(
+        html: String,
+        classPattern: Regex,
+        nodes: List<ElementNode> = elementNodes(html),
+    ): List<String> =
+        extractElementRanges(html, classPattern, nodes).map { html.substring(it.contentStart, it.end) }
 
     /** 提取 class 匹配 [classPattern] 的元素文本（逐行）。 */
-    private fun extractByClass(html: String, classPattern: Regex): List<String> =
-        extractGroupsByClass(html, classPattern).flatMap { group ->
+    private fun extractByClass(
+        html: String,
+        classPattern: Regex,
+        nodes: List<ElementNode> = elementNodes(html),
+    ): List<String> =
+        extractGroupsByClass(html, classPattern, nodes).flatMap { group ->
             htmlToText(group).lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -894,6 +1058,132 @@ internal object MdxArticleParser {
         val contentStart: Int,
         val end: Int,
     )
+
+    /** 一次线性扫描得到的元素范围；[closed] 为 false 表示标签没有闭合。 */
+    private class ElementNode(
+        val start: Int,
+        val tag: String,
+        val contentStart: Int,
+        val end: Int,
+        val closed: Boolean,
+        val classValue: String?,
+    )
+
+    private class OpenElement(
+        val start: Int,
+        val tag: String,
+        val contentStart: Int,
+        val classValue: String?,
+    )
+
+    /** class 含 phon/pron/ipa 等标记的音标元素。 */
+    private class PhoneticElement(
+        val start: Int,
+        val classValue: String,
+        val innerHtml: String,
+    )
+
+    /**
+     * 音标元素：线性扫描后按 class 过滤，外层命中后跳过被包住的内层
+     * （与原来的非重叠正则 findAll 一致）。未闭合元素不参与。
+     */
+    private fun phoneticElements(
+        html: String,
+        nodes: List<ElementNode> = elementNodes(html),
+    ): List<PhoneticElement> {
+        val result = ArrayList<PhoneticElement>()
+        var lastEnd = -1
+        for (node in nodes) {
+            if (node.start < lastEnd) continue
+            if (!node.closed || node.tag !in PHONETIC_TAGS) continue
+            val classValue = node.classValue ?: continue
+            if (!PHONETIC_CLASS.containsMatchIn(classValue)) continue
+            result += PhoneticElement(
+                start = node.start,
+                classValue = classValue,
+                innerHtml = html.substring(node.contentStart, node.end),
+            )
+            lastEnd = node.end
+        }
+        return result
+    }
+
+    /**
+     * 单遍扫描全部标签并用栈配对，O(n)。
+     *
+     * 之前每个候选元素都从自己的开始标签向后找闭合标签：未闭合的标签会让
+     * 每次查找都扫到文末（26 万字、2000 个未闭合 div 实测近 7 秒）。
+     * 这里每个字符只扫描一次；未闭合元素标记 closed=false，调用方按旧行为跳过。
+     */
+    private fun elementNodes(html: String): List<ElementNode> {
+        val nodes = ArrayList<ElementNode>()
+        val stack = ArrayList<OpenElement>()
+        var rawTextTag: String? = null
+
+        fun closeTag(tag: String, tokenEnd: Int) {
+            val matchIndex = stack.indexOfLast { it.tag == tag }
+            if (matchIndex < 0) return
+            while (stack.size > matchIndex) {
+                val node = stack.removeAt(stack.lastIndex)
+                // 只有真正匹配的标签算闭合；被外层标签“顺带”结束的保持未闭合，
+                // 与旧实现（找不到自己的闭合标签就跳过）一致，避免把后文吞进元素。
+                nodes += ElementNode(
+                    start = node.start,
+                    tag = node.tag,
+                    contentStart = node.contentStart,
+                    end = tokenEnd,
+                    closed = node.tag == tag,
+                    classValue = node.classValue,
+                )
+            }
+        }
+
+        for (match in TAG_TOKEN.findAll(html)) {
+            val closing = match.groupValues[1].isNotEmpty()
+            val tag = match.groupValues[2].lowercase(Locale.ROOT)
+            val tokenEnd = match.range.last + 1
+            // script/style 内部是原始文本：里面的 "<div>" 不是元素。
+            if (rawTextTag != null) {
+                if (closing && tag == rawTextTag) {
+                    closeTag(tag, tokenEnd)
+                    rawTextTag = null
+                }
+                continue
+            }
+            if (closing) {
+                closeTag(tag, tokenEnd)
+                continue
+            }
+            val classValue = CLASS_ATTR.find(match.value)?.groupValues?.get(2)
+            val selfClosing = match.value.trimEnd().endsWith("/>")
+            if (selfClosing || tag in VOID_TAGS) {
+                nodes += ElementNode(
+                    start = match.range.first,
+                    tag = tag,
+                    contentStart = tokenEnd,
+                    end = tokenEnd,
+                    closed = true,
+                    classValue = classValue,
+                )
+                continue
+            }
+            stack += OpenElement(match.range.first, tag, tokenEnd, classValue)
+            if (tag in RAW_TEXT_TAGS) rawTextTag = tag
+        }
+        while (stack.isNotEmpty()) {
+            val node = stack.removeAt(stack.lastIndex)
+            nodes += ElementNode(
+                start = node.start,
+                tag = node.tag,
+                contentStart = node.contentStart,
+                end = html.length,
+                closed = false,
+                classValue = node.classValue,
+            )
+        }
+        nodes.sortBy { it.start }
+        return nodes
+    }
 
     /** 例句单元范围；[structured] 表示来自 .x/.unx 文本容器。 */
     private data class ExampleRange(
@@ -935,15 +1225,25 @@ internal object MdxArticleParser {
         fun build(): WordPhonetic = WordPhonetic(uk, us)
     }
 
-    private val HTML_COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
-    private val NON_CONTENT = Regex(
-        "<(script|style)\\b[^>]*>.*?</\\1\\s*>",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    )
-    private val OPENING_ELEMENT = Regex(
-        "<(ul|ol|dl|div|span|p|li)\\b[^>]*>",
+    /** 非正文区块的开标签；闭合标签由线性扫描配对（见 removeNonContent）。 */
+    private val NON_CONTENT_OPEN = Regex(
+        "<(script|style)\\b[^>]*>",
         RegexOption.IGNORE_CASE,
     )
+    /** 线性元素扫描：引号感知的开始/闭合标签。 */
+    private val TAG_TOKEN = Regex(
+        "<(/?)([a-z][a-z0-9]*)\\b(?:\"[^\"]*\"|'[^']*'|[^>\"'])*>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    /** 空元素：没有闭合标签。 */
+    private val VOID_TAGS = setOf(
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    )
+    /** 内部为原始文本的元素：其中的标签不做元素解析。 */
+    private val RAW_TEXT_TAGS = setOf("script", "style")
+    /** 可参与 class 范围提取的标签（与旧的开始标签扫描一致）。 */
+    private val INDEXED_TAGS = setOf("ul", "ol", "dl", "div", "span", "p", "li")
     /** 任意开始标签（归属词判断用，含 h1 等）。 */
     private val ANY_OPENING_TAG = Regex("<([a-z][a-z0-9]*)\\b[^>]*>", RegexOption.IGNORE_CASE)
     private val CLASS_ATTR = Regex(
@@ -958,11 +1258,10 @@ internal object MdxArticleParser {
     private val WHITESPACE = Regex("[\\t\\x0B\\f ]+")
     private val NUMERIC_ENTITY = Regex("&#([xX][0-9a-fA-F]+|[0-9]+);")
 
-    // 音标结构化提取
-    private val PHONETIC_ELEMENT = Regex(
-        "<(span|div|p|font|i|em|b)\\b[^>]*\\bclass\\s*=\\s*([\"'])([^\"']*(?:phon|pron|ipa|uk|us|ame|bre)[^\"']*)\\2[^>]*>(.*?)</\\1\\s*>",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    )
+    // 音标结构化提取：元素范围来自线性扫描（见 phoneticElements），
+    // 不再用无界惰性正则（未闭合标签会退化成 O(n²)）。
+    private val PHONETIC_TAGS = setOf("span", "div", "p", "font", "i", "em", "b")
+    private val PHONETIC_CLASS = Regex("(?:phon|pron|ipa|uk|us|ame|bre)", RegexOption.IGNORE_CASE)
     private val PHONETIC_TOKEN = Regex("\\[([^\\]]{1,60})]|/([^/\\n]{1,60})/")
     private val PHONETIC_SLASH_TOKEN = Regex("/([^/\\n]{1,60})/")
     private val UK_CLASS = Regex("(?i)(?:^|[\\s_-])(?:uk|bre|gb|rp|br)(?:$|[\\s_-])")
@@ -1018,7 +1317,6 @@ internal object MdxArticleParser {
     /** OALDPE 的例句文本容器 .x / .unx（要求完整 class token）。 */
     private val X_CLASS = Regex("(?i)(?:^|\\s)(?:x|unx)(?:\\s|$)")
     private val LIST_TAGS = setOf("ul", "ol", "dl")
-    private val LIST_ITEM = Regex("<li\\b[^>]*>", RegexOption.IGNORE_CASE)
     /** 例句中的中文翻译元素：标签与 class。 */
     private val TRANSLATION_TAGS = setOf("chn", "xt", "trans", "script")
     private val EXAMPLE_TRANSLATION_CLASS = Regex(
@@ -1043,11 +1341,6 @@ internal object MdxArticleParser {
     private val TITLE_ATTR = Regex("""title\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
     /** 归属比较时切分引用路径与单词：非字母都算分隔。 */
     private val NON_LETTER = Regex("[^\\p{L}]+")
-    /** 任意带 class 的元素（优先取 headword / runon 标题类）。 */
-    private val HEADWORD_ELEMENT = Regex(
-        "<([a-z][a-z0-9]*)\\b[^>]*\\bclass\\s*=\\s*([\"'])([^\"']*)\\2[^>]*>(.*?)</\\1\\s*>",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    )
     private val HEADWORD_CLASS = Regex(
         "(?i)(?:^|[\\s_-])(?:headword|hw|runon-title|w)(?:$|[\\s_-])",
     )

@@ -125,6 +125,8 @@ fun SearchScreen(
         keyboardController?.hide()
         focusManager.clearFocus()
         onOpenWord(request.dictionaryId, request.word)
+        // 进入详情即清空搜索词与结果：返回查词页时是干净的。
+        viewModel.reset()
     }
 
     BoxWithConstraints(
@@ -252,6 +254,8 @@ fun SearchScreen(
                         onOpenWord = { entry ->
                             viewModel.recordHistory(entry.word)
                             onOpenWord(entry.dictionaryId, entry.word)
+                            // 进入详情即清空搜索词与结果：返回查词页时是干净的。
+                            viewModel.reset()
                         },
                     )
                 }

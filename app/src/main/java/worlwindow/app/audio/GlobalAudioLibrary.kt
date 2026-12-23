@@ -11,7 +11,6 @@ import worlwindow.app.parser.mdd.CompositeMddResourceProvider
 import worlwindow.app.parser.mdd.MddPairing
 import worlwindow.app.parser.mdd.MddResourceProviderImpl
 import worlwindow.app.parser.mdx.MdxArticleParser
-import worlwindow.app.util.AppLog
 import java.io.InputStream
 import java.util.Locale
 
@@ -214,11 +213,6 @@ internal class GlobalAudioGroup internal constructor(
         val other = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
         for (dictionary in dictionaries) {
             val found = dictionary.soundRefs(mdxParser, word) ?: continue
-            AppLog.d(
-                TAG,
-                "全局发音 $word：词典=${dictionary.name} 引用=${found.refs.size} " +
-                    "归属=${found.ownership} 跳转=${found.redirected}",
-            )
             when {
                 found.ownership == MdxArticleParser.SoundOwnership.OWN ->
                     owned += dictionary to found.refs
@@ -232,7 +226,7 @@ internal class GlobalAudioGroup internal constructor(
         }
         for (group in listOf(owned, direct, redirected, other)) {
             for ((dictionary, refs) in group) {
-                openFirst(dictionary, refs, word, accent)?.let { return it }
+                openFirst(dictionary, refs, accent)?.let { return it }
             }
         }
         return null
@@ -242,7 +236,6 @@ internal class GlobalAudioGroup internal constructor(
     private suspend fun openFirst(
         dictionary: GlobalAudioDictionary,
         refs: List<String>,
-        word: String,
         accent: Accent,
     ): Pair<String, InputStream>? {
         for (ref in AudioAccent.order(refs, accent)) {
@@ -253,11 +246,7 @@ internal class GlobalAudioGroup internal constructor(
             } catch (error: Exception) {
                 null
             }
-            if (stream == null) {
-                AppLog.d(TAG, "全局发音 $word：词典=${dictionary.name} 打不开 $ref")
-                continue
-            }
-            AppLog.d(TAG, "全局发音 $word ($accent) 词典=${dictionary.name} 文件=$ref")
+            if (stream == null) continue
             return ref to stream
         }
         return null
@@ -319,7 +308,6 @@ internal class GlobalAudioGroup internal constructor(
     }
 
     private companion object {
-        const val TAG = "AUDIO"
         const val MAX_REDIRECT_DEPTH = 5
     }
 }

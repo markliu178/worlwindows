@@ -89,6 +89,7 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
     var showAllDictionaries by remember { mutableStateOf(false) }
     var showClearStep1 by remember { mutableStateOf(false) }
     var showClearStep2 by remember { mutableStateOf(false) }
+    var showAudioClearConfirm by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -175,6 +176,24 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
             },
             onClear = viewModel::clearGlobalAudioLibraries,
             onDismiss = viewModel::closeGlobalAudioDialog,
+        )
+    }
+
+    // 清除全部全局发音库：先确认再执行（图标在发音库栏右侧）。
+    if (showAudioClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showAudioClearConfirm = false },
+            title = { Text("清除全局发音库") },
+            text = { Text("将清除英式与美式全部发音库设置，词典与学习进度不受影响。确定吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showAudioClearConfirm = false
+                    viewModel.clearAllGlobalAudioLibraries()
+                }) { Text("清除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAudioClearConfirm = false }) { Text("取消") }
+            },
         )
     }
 
@@ -269,7 +288,7 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                         globalBritish.any { it != null } || globalAmerican.any { it != null }
                     ) {
                         {
-                            IconButton(onClick = viewModel::clearAllGlobalAudioLibraries) {
+                            IconButton(onClick = { showAudioClearConfirm = true }) {
                                 Icon(
                                     imageVector = AppIcons.ClearAudioLibrary,
                                     contentDescription = "清除全局发音库",

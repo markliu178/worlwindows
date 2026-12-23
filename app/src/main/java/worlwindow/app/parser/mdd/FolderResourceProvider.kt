@@ -64,6 +64,27 @@ class FolderResourceProvider(
     }
 
     /**
+     * 发音候选查找：只查已建好的索引或按路径直接查找，
+     * 绝不为一次猜名遍历整个文件夹建全量索引。
+     */
+    override suspend fun openFirst(names: List<String>): Pair<String, InputStream>? {
+        if (names.isEmpty()) return null
+        val index = cachedIndex
+        val startedAt = System.currentTimeMillis()
+        for (name in names) {
+            val key = normalizeName(name) ?: continue
+            val entry = index?.get(key) ?: directEntry(key) ?: continue
+            val stream = openEntry(entry) ?: continue
+            return name to stream
+        }
+        val elapsed = System.currentTimeMillis() - startedAt
+        if (elapsed >= SLOW_FOLDER_MS) {
+            AppLog.v("FOLDER", "openFirst 候选 ${names.size} 个未命中 ${elapsed}ms")
+        }
+        return null
+    }
+
+    /**
      * 唯一后缀匹配：多个候选时返回 null。
      * 索引尚未建立时直接放弃，不为一次猜测遍历整个文件夹。
      */
@@ -136,14 +157,26 @@ class FolderResourceProvider(
             candidate.substringAfterLast('/') == fileName
         }?.let { return it.value }
 
-        return index.entries.firstOrNull { (candidate, _) ->
+        index.entries.firstOrNull { (candidate, _) ->
             if (candidate.substringAfterLast('/').substringAfterLast('.', "") != extension) {
                 return@firstOrNull false
             }
             val candidateStem = candidate.substringAfterLast('/').substringBeforeLast('.', "")
             isVersionSuffixOf(shorter = candidateStem, longer = stem) ||
                 isVersionSuffixOf(shorter = stem, longer = candidateStem)
-        }?.value
+        }?.value?.let { return it }
+
+        // 最后兜底（只对脚本/样式）：词条引用的旧文件名与文件夹里的名字完全无关，
+        // 例如引用 CECSD_01.03.12.js，实际只有 “Cambridge … Dictionary.js”。
+        // 同类文件唯一时才使用，绝不猜多个候选；图片不走这里。
+        if (extension == "js" || extension == "css") {
+            val sameExtension = index.entries
+                .filter { (candidate, _) ->
+                    candidate.substringAfterLast('/').substringAfterLast('.', "") == extension
+                }
+            if (sameExtension.size == 1) return sameExtension.first().value
+        }
+        return null
     }
 
     /** [longer] 是否等于 [shorter] 加上一段纯版本号后缀（数字与 `.`/`_`/`-`）。 */
@@ -168,7 +201,7 @@ class FolderResourceProvider(
         val result = LinkedHashMap<String, Entry>()
         collect(root, prefix = "", depth = 0, result = result)
         // 每个文件夹每个进程只建一次：记录耗时，判断首次查词慢是否来自 SAF 遍历。
-        AppLog.d(
+        AppLog.v(
             "FOLDER",
             "索引 ${treeUri.lastPathSegment}: ${result.size} 个文件, " +
                 "${System.currentTimeMillis() - startedAt}ms",
@@ -216,5 +249,8 @@ class FolderResourceProvider(
 
     private companion object {
         const val MAX_DEPTH = 6
+
+        /** 超过该耗时的发音候选查找才写日志。 */
+        const val SLOW_FOLDER_MS = 80L
     }
 }

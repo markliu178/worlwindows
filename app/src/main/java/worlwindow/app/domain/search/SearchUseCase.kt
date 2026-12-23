@@ -78,7 +78,6 @@ class SearchUseCase(
         val batches = coroutineScope {
             dictionaries.map { dictionary ->
                 async(Dispatchers.Default) {
-                    val dictionaryStartedAt = System.currentTimeMillis()
                     val batch = try {
                         searchPermits.withPermit {
                             findMatches(dictionary, query, maxDistance)
@@ -89,11 +88,6 @@ class SearchUseCase(
                         AppLog.w(TAG, "词典“${dictionary.name}”查词失败", error)
                         MatchBatch.EMPTY
                     }
-                    AppLog.d(
-                        TAG,
-                        "词典“${dictionary.name}” ${System.currentTimeMillis() - dictionaryStartedAt}ms，" +
-                            "${batch.entries.size} 条",
-                    )
                     dictionary to batch
                 }
             }.awaitAll()
@@ -141,7 +135,6 @@ class SearchUseCase(
             }
         }
 
-        val startedAt = System.currentTimeMillis()
         val perDictionary = coroutineScope {
             dictionaries.map { dictionary ->
                 async(Dispatchers.Default) {
@@ -186,10 +179,6 @@ class SearchUseCase(
         if (useCache) {
             suggestionCache.put(query, results, complete = !truncated)
         }
-        AppLog.d(
-            TAG,
-            "联想 '$query'：${results.size} 条，总耗时 ${System.currentTimeMillis() - startedAt}ms",
-        )
         return results
     }
 
