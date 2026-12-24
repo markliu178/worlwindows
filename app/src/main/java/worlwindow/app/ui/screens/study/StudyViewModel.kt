@@ -28,10 +28,13 @@ import worlwindow.app.data.model.toSummary
 import worlwindow.app.data.session.CachedDictionaryStats
 import worlwindow.app.data.session.CachedStudySession
 import worlwindow.app.data.session.TemporaryReviewHolder
+import worlwindow.app.data.session.firstUnfinishedIndex
+import worlwindow.app.data.session.updatedWords
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.SmartFilterSettings
 import worlwindow.app.data.settings.toEngineFilter
+import worlwindow.app.data.repository.toSnapshot
 import worlwindow.app.engine.SessionSnapshot
 import worlwindow.app.engine.SmartFilterEvaluator
 import worlwindow.app.engine.StudyMode
@@ -319,8 +322,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     file.absolutePath
                 }
                 // 今日队列里可能还有这些词：移出并重算完成数，避免 a/b 不一致。
-                sessionManager.removeWordsFromToday(TimeUtils.todayEpochDay(), prompt.words)
-                container.studySessionCache.clear()
+                val today = TimeUtils.todayEpochDay()
+                sessionManager.removeWordsFromToday(today, prompt.words)
+                // 只修补缓存中的这些词，保留今天已学位置与其余重现卡，不清空整份队列。
+                val dictionaryId = latestSettings.studyDictionaryId
+                if (dictionaryId != null) {
+                    cache.restore(today, dictionaryId)?.let { cached ->
+                        cache.save(cached.updatedWords(removed = prompt.words.toSet()))
+                    }
+                }
                 container.filterStatsCache.clear()
                 val dicts = dictionaryRepository.getAll().map { it.toSummary() }
                 refresh(latestSettings, dicts)
@@ -595,13 +605,21 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             val cached = cache.restore(today, dictionaryId)
             if (cached == null || cached.mode != StudyMode.GOAL) {
                 val session = latestSession ?: sessionManager.todaySnapshot(today) ?: return@launch
+                // 缓存确实丢失时，按今日进度定位到第一张未完成的卡，避免从头重来。
+                val progress = withContext(Dispatchers.IO) {
+                    container.progressRepository.getAll()
+                        .associateBy { it.wordKey }
+                        .mapValues { (_, entity) -> entity.toSnapshot() }
+                }
+                val index = firstUnfinishedIndex(session.goalWords, today, progress)
+                    .coerceIn(0, (session.goalWords.size - 1).coerceAtLeast(0))
                 cache.save(
                     CachedStudySession(
                         dateEpochDay = today,
                         dictionaryId = dictionaryId,
                         mode = StudyMode.GOAL,
                         queueWords = session.goalWords,
-                        currentIndex = 0,
+                        currentIndex = index,
                     ),
                 )
             }
@@ -978,9 +996,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         if (added.isEmpty() && removed.isEmpty()) return
         val cached = cache.restore(today, dictionaryId) ?: return
         if (cached.mode != StudyMode.GOAL) return
-        val done = cached.queueWords.take(cached.currentIndex)
-        val rest = cached.queueWords.drop(cached.currentIndex).filterNot { it in removed }
-        cache.save(cached.copy(queueWords = done + rest + added))
+        cache.save(cached.updatedWords(removed = removed, added = added))
     }
 
     /** 手动重新统计筛选结果（学习后缓存数字可能过期）。 */
