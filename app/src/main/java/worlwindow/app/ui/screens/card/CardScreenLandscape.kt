@@ -40,7 +40,7 @@ import worlwindow.app.ui.components.TitleBarDictionary
 import worlwindow.app.ui.components.VerticalSearchBox
 import worlwindow.app.ui.components.VerticalSearchBoxPlaceholder
 import worlwindow.app.ui.components.WordCard
-import worlwindow.app.ui.web.DEFAULT_MAX_WARM
+
 import worlwindow.app.ui.web.WarmArticleHost
 import worlwindow.app.ui.web.WarmArticleSection
 import worlwindow.app.ui.web.rememberTrimTick
@@ -197,7 +197,7 @@ fun CardScreenLandscape(
                                     )
                                 },
                                 selectedDictionaryId = selectedArticleDictionaryId,
-                                maxWarm = DEFAULT_MAX_WARM,
+                                maxWarm = 1,
                                 trimTick = trimTick,
                                 onPlaySound = onPlaySound,
                                 // 词条内跳转：详情栏显示目标词，下一次换卡回到当前卡。

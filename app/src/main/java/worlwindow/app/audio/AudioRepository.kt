@@ -14,8 +14,6 @@ import worlwindow.app.parser.mdd.CompositeMddResourceProvider
 import worlwindow.app.parser.mdd.FolderResourceProvider
 import worlwindow.app.parser.mdd.MddResourceProviderImpl
 import worlwindow.app.util.AppLog
-import java.io.Closeable
-import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -25,14 +23,17 @@ import java.util.concurrent.ConcurrentHashMap
  * 普通模式绝不调用系统 TTS（需求 一.7）；无音频时静音，不提示、不发音。
  *
  * 发音规则：
- * - 音标点击 / 自动发音 / 背屏英文：只用当前学习词典（词条内 sound:// 引用，
- *   按口音排序后逐个尝试）；
+ * - 音标点击 / 自动发音 / 背屏英文：只用当前学习词典（词条内 sound:// 引用优先，
+ *   其次该词典 MDD 内的同名音频）；
  * - 底部发音按钮：只使用全局发音库（需求 十.4），口音按设置，不查当前词典。
  *   全局库是用户选择的词典文件夹：用单词在库内词典自己的 MDX 词条中查出发音
  *   引用，再到同名 MDD 取音频，不依赖不同词典之间的音频命名规则是否一致。
  *
- * 不按文件名猜音频：真实词典的命名差异太大（如 `hwd/bre/6/ld41limey.mp3`），
- * 猜测既命中不了又白等数百毫秒；没有词条内引用时直接交给全局发音库。
+ * 当前词典内按单词猜 MDD 文件名为兜底启发式（真实词典差异大）：
+ * 1. 归一化文件名（去路径、去扩展名、小写）与 wordKey 完全一致；
+ * 2. 路径或文件名中的口音标记（us/ame/ga 为美式，uk/bre/br/rp/gb 为英式）
+ *    与请求口音一致者优先，无标记的同名文件作为通用回退；
+ * 3. 形如 word_key.us、word@us 的后缀标记按口音匹配。
  */
 class AudioRepository(
     context: Context,
@@ -57,77 +58,7 @@ class AudioRepository(
     // -------------------------------------------------------------- 发音
 
     /**
-     * 当前学习词典内发音（音标点击、自动发音、背屏英文朗读）：找到第一段可打开的音频，
-     * 不播放。
-     *
-     * 只使用词条 HTML 中的 sound:// 引用（目标口音优先，无标记其次）；
-     * 不按文件名猜音频，没有引用时返回 null，由调用方回退全局发音库。
-     *
-     * @param soundRefs 词条 HTML 中 sound:// 引用（可空）。
-     * @return null 表示没有音频（静音，不提示）。
-     */
-    suspend fun resolvePronunciation(
-        wordKey: String,
-        accent: Accent,
-        dictionaryId: String?,
-        soundRefs: List<String> = emptyList(),
-    ): ResolvedPronunciation? {
-        val w = wordKey.trim().lowercase(Locale.ROOT)
-        if (w.isEmpty()) return null
-        val startedAt = System.currentTimeMillis()
-
-        // 词条内 sound:// 引用：带目标口音标记的优先，无标记的其次。
-        // 这是详情页发音的同一路径（精确路径，懒查找，毫秒级）。
-        if (dictionaryId != null && soundRefs.isNotEmpty()) {
-            val provider = dictionaryProvider(dictionaryId)
-            if (provider != null) {
-                for (ref in soundRefs.filter { AudioAccent.matches(it, accent) }) {
-                    openFrom(provider, ref)?.let { stream ->
-                        return ResolvedPronunciation(
-                            w, accent, "soundRef", ref,
-                            System.currentTimeMillis() - startedAt, stream,
-                        )
-                    }
-                }
-                for (ref in soundRefs.filter { !AudioAccent.hasClassified(it) }) {
-                    openFrom(provider, ref)?.let { stream ->
-                        return ResolvedPronunciation(
-                            w, accent, "soundRef", ref,
-                            System.currentTimeMillis() - startedAt, stream,
-                        )
-                    }
-                }
-            }
-        }
-        return null
-    }
-
-    /**
-     * 播放已解析的发音并释放音频流，返回时长毫秒；0 表示播放失败。
-     * 解析（[resolvePronunciation]）可提前与切卡动画/上一段发音并行。
-     */
-    suspend fun playResolved(resolved: ResolvedPronunciation): Long {
-        val duration = try {
-            mddPlayer.play(resolved.openStream())
-        } finally {
-            resolved.close()
-        }
-        return if (duration > 0L) {
-            logPronunciation(
-                resolved.word,
-                resolved.accent,
-                resolved.source,
-                resolved.name,
-                duration,
-                resolved.lookupMs,
-            )
-        } else {
-            duration
-        }
-    }
-
-    /**
-     * 当前学习词典内发音（音标点击、自动发音、背屏英文朗读）：解析后播放。
+     * 当前学习词典内发音（音标点击、自动发音、背屏英文朗读）。
      *
      * @param soundRefs 词条 HTML 中 sound:// 引用（可空）；先按口音匹配直接播放。
      * @return 实际播放的时长毫秒；0 表示静音（无音频不提示）。
@@ -141,27 +72,96 @@ class AudioRepository(
         val w = wordKey.trim().lowercase(Locale.ROOT)
         if (w.isEmpty()) return 0L
         val startedAt = System.currentTimeMillis()
-        val resolved = resolvePronunciation(wordKey, accent, dictionaryId, soundRefs)
-        if (resolved == null) {
-            AppLog.d("AUDIO", "发音 $w ($accent) 未找到音频，耗时 ${System.currentTimeMillis() - startedAt}ms")
-            return 0L
+
+        // 1. 词条内 sound:// 引用：带目标口音标记的优先，无标记的其次。
+        //    这是详情页发音的同一路径（精确路径，懒查找，毫秒级）。
+        if (dictionaryId != null && soundRefs.isNotEmpty()) {
+            val provider = dictionaryProvider(dictionaryId)
+            if (provider != null) {
+                for (ref in soundRefs.filter { AudioAccent.matches(it, accent) }) {
+                    val played = playFrom(provider, ref)
+                    if (played > 0L) return logPronunciation(w, accent, "soundRef", ref, played, startedAt)
+                }
+                for (ref in soundRefs.filter { !AudioAccent.hasClassified(it) }) {
+                    val played = playFrom(provider, ref)
+                    if (played > 0L) return logPronunciation(w, accent, "soundRef", ref, played, startedAt)
+                }
+            }
         }
-        return playResolved(resolved)
+
+        // 2. 当前词典 MDD 的同名音频（候选名逐个懒查找，不建全量索引）。
+        if (dictionaryId != null) {
+            val provider = dictionaryProvider(dictionaryId)
+            if (provider != null) {
+                val name = withContext(Dispatchers.IO) { findAudioName(provider, w, accent) }
+                if (name != null) {
+                    val played = playFrom(provider, name)
+                    if (played > 0L) return logPronunciation(w, accent, "词典", name, played, startedAt)
+                }
+            }
+        }
+        AppLog.d("AUDIO", "发音 $w ($accent) 未找到音频，耗时 ${System.currentTimeMillis() - startedAt}ms")
+        return 0L
     }
 
-    /** 一条发音结果日志：来源、文件、查找耗时、时长（只记关键信息）。 */
+    /**
+     * 解析当前学习词典内的发音音频（不播放）。
+     *
+     * 逻辑与 [playPronunciation] 一致：先词条 sound:// 引用，再 MDD 同名音频。
+     * 命中时返回已打开的音频流；调用方负责播放或关闭。
+     */
+    suspend fun resolvePronunciation(
+        wordKey: String,
+        accent: Accent,
+        dictionaryId: String?,
+        soundRefs: List<String> = emptyList(),
+    ): ResolvedPronunciation? {
+        val w = wordKey.trim().lowercase(Locale.ROOT)
+        if (w.isEmpty()) return null
+
+        if (dictionaryId != null && soundRefs.isNotEmpty()) {
+            val provider = dictionaryProvider(dictionaryId)
+            if (provider != null) {
+                for (ref in soundRefs.filter { AudioAccent.matches(it, accent) }) {
+                    val stream = openFrom(provider, ref) ?: continue
+                    return ResolvedPronunciation("soundRef", ref, stream)
+                }
+                for (ref in soundRefs.filter { !AudioAccent.hasClassified(it) }) {
+                    val stream = openFrom(provider, ref) ?: continue
+                    return ResolvedPronunciation("soundRef", ref, stream)
+                }
+            }
+        }
+
+        if (dictionaryId != null) {
+            val provider = dictionaryProvider(dictionaryId)
+            if (provider != null) {
+                val name = withContext(Dispatchers.IO) { findAudioName(provider, w, accent) }
+                if (name != null) {
+                    val stream = openFrom(provider, name)
+                    if (stream != null) return ResolvedPronunciation("词典", name, stream)
+                }
+            }
+        }
+        return null
+    }
+
+    /** 播放已解析的发音音频并返回时长（毫秒）。 */
+    suspend fun playResolved(hit: ResolvedPronunciation): Long = mddPlayer.play(hit.stream)
+
+    /** 一条发音结果日志：来源、文件、耗时、时长（只记关键信息）。 */
     private fun logPronunciation(
         word: String,
         accent: Accent,
         source: String,
         name: String,
         durationMs: Long,
-        lookupMs: Long,
+        startedAt: Long,
     ): Long {
         AppLog.d(
             "AUDIO",
             "发音 $word ($accent) 来源=$source 文件=$name " +
-                "查找=${lookupMs}ms 时长=${durationMs}ms",
+                "耗时=${System.currentTimeMillis() - startedAt}ms 时长=${durationMs}ms",
         )
         return durationMs
     }
@@ -265,11 +265,63 @@ class AudioRepository(
         withContext(Dispatchers.IO) { globalLibrary.scan(libraryUris) }
 
     /**
-     * 全局发音库解析（不播放）：按 [wordKeys] 顺序逐个尝试（头词优先，其次跳转目标词）。
+     * 底部发音按钮：只用全局发音库（需求 十.4），不查当前词典。
      *
-     * 在全局库内每本词典自己的 MDX 中查词条，按词条正文的 sound:// 引用到同名 MDD
-     * 取音频；口音按设置（目标口音优先，缺失时播放另一口音，无标记的通用）。
-     * 未配置发音库或没有可用词典时返回 null。
+     * 按 [wordKeys] 顺序逐个尝试（头词优先，其次跳转目标词）：在全局库内每本词典
+     * 自己的 MDX 中查词条，按词条正文的 sound:// 引用到同名 MDD 取音频；
+     * 口音按设置（目标口音优先，缺失时播放另一口音，无标记的通用）。
+     */
+    suspend fun playGlobalPronunciation(
+        wordKeys: List<String>,
+        accent: Accent,
+        globalLibraryUris: List<String>,
+    ): Long {
+        val words = wordKeys
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (words.isEmpty()) return 0L
+        if (globalLibraryUris.isEmpty()) {
+            AppLog.d("AUDIO", "全局发音 ${words.first()}：未设置全局发音库")
+            return 0L
+        }
+        val group = globalGroup(globalLibraryUris, accent)
+        if (group == null) {
+            AppLog.d("AUDIO", "全局发音 ${words.first()}：发音库中没有可用词典")
+            return 0L
+        }
+        val startedAt = System.currentTimeMillis()
+        for (word in words) {
+            val hit = withContext(Dispatchers.IO) { group.findAudio(word, accent) }
+            if (hit == null) {
+                AppLog.d(
+                    "AUDIO",
+                    "全局发音 $word：未找到音频文件（耗时 ${System.currentTimeMillis() - startedAt}ms）",
+                )
+                continue
+            }
+            val played = mddPlayer.play(hit.second)
+            AppLog.d(
+                "AUDIO",
+                "全局发音 $word ($accent) 文件=${hit.first} " +
+                    "耗时=${System.currentTimeMillis() - startedAt}ms 时长=${played}ms",
+            )
+            if (played > 0L) return played
+            AppLog.d("AUDIO", "全局发音 $word：音频 ${hit.first} 播放失败")
+        }
+        return 0L
+    }
+
+    // -------------------------------------------------------------- 音效
+
+    /**
+     * 滑动音效：自定义 URI 优先，否则播放内置音效（需求 五.8、十.8）。
+     * 返回音效时长毫秒，供快速学习推进计时（需求 八.5）。
+     */
+    /**
+     * 解析全局发音库中的发音音频（不播放）。
+     *
+     * 逻辑与 [playGlobalPronunciation] 一致：按词典顺序查找，返回第一个可打开的音频流。
      */
     suspend fun resolveGlobalPronunciation(
         wordKeys: List<String>,
@@ -280,45 +332,15 @@ class AudioRepository(
             .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() }
             .distinct()
-        if (words.isEmpty()) return null
-        if (globalLibraryUris.isEmpty()) {
-            AppLog.d("AUDIO", "全局发音 ${words.first()}：未设置全局发音库")
-            return null
-        }
-        val group = globalGroup(globalLibraryUris, accent) ?: run {
-            AppLog.d("AUDIO", "全局发音 ${words.first()}：发音库中没有可用词典")
-            return null
-        }
-        val startedAt = System.currentTimeMillis()
+        if (words.isEmpty() || globalLibraryUris.isEmpty()) return null
+        val group = globalGroup(globalLibraryUris, accent) ?: return null
         for (word in words) {
             val hit = withContext(Dispatchers.IO) { group.findAudio(word, accent) } ?: continue
-            return ResolvedPronunciation(
-                word, accent, "全局", hit.first,
-                System.currentTimeMillis() - startedAt, hit.second,
-            )
+            return ResolvedPronunciation("global", hit.first, hit.second)
         }
         return null
     }
 
-    /**
-     * 底部发音按钮：只用全局发音库（需求 十.4），不查当前词典。
-     */
-    suspend fun playGlobalPronunciation(
-        wordKeys: List<String>,
-        accent: Accent,
-        globalLibraryUris: List<String>,
-    ): Long {
-        val resolved = resolveGlobalPronunciation(wordKeys, accent, globalLibraryUris)
-            ?: return 0L
-        return playResolved(resolved)
-    }
-
-    // -------------------------------------------------------------- 音效
-
-    /**
-     * 滑动音效：自定义 URI 优先，否则播放内置音效（需求 五.8、十.8）。
-     * 返回音效时长毫秒，供快速学习推进计时（需求 八.5）。
-     */
     suspend fun playSwipeSound(builtInId: Int, customUri: String?): Long {
         val uri = customUri?.takeIf { it.isNotBlank() }
         return if (uri != null) {
@@ -336,11 +358,6 @@ class AudioRepository(
         } else {
             effectPlayer.preloadRaw(builtInSwipeSoundResId(builtInId))
         }
-    }
-
-    /** 停止当前发音但保留播放器（离开详情页等场景，下次播放无需重建）。 */
-    fun stop() {
-        mddPlayer.stop()
     }
 
     /** 立即停止并释放所有播放器（退出学习时调用，避免泄漏）。 */
@@ -383,7 +400,7 @@ class AudioRepository(
         else -> R.raw.swipe_paper
     }
 
-    private suspend fun openFrom(provider: MddResourceProvider, name: String): InputStream? =
+    private suspend fun openFrom(provider: MddResourceProvider, name: String): java.io.InputStream? =
         try {
             withContext(Dispatchers.IO) { provider.open(name) }
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -446,28 +463,79 @@ class AudioRepository(
         globalGroups[key] = group
         return group
     }
-}
 
-/**
- * 已解析、待播放的发音：来源（soundRef/全局）、资源名与已打开的音频流。
- *
- * 解析与播放分离，是为了让“找音频”（冷缓存时可达数百毫秒）与切卡动画、
- * 上一段发音并行。调用方必须用 [AudioRepository.playResolved] 播放，
- * 或自行 [close] 释放音频流。
- */
-class ResolvedPronunciation internal constructor(
-    internal val word: String,
-    internal val accent: Accent,
-    internal val source: String,
-    internal val name: String,
-    /** 解析耗时：从开始查找到拿到音频流。 */
-    internal val lookupMs: Long,
-    private val stream: InputStream,
-) : Closeable {
+    // -------------------------------------------------------- 音频名匹配
 
-    internal fun openStream(): InputStream = stream
+    /**
+     * 在当前词典 MDD 中找 [wordKey] 的音频文件名；找不到返回 null。
+     *
+     * 不建立全量文件索引：按“常见目录 + 文件名 + 口音标记”生成候选名，
+     * 交给 [MddResourceProvider.openFirst] 在词块索引上逐个懒查找
+     * （与普通查词完全相同的检索方式，通常只解压 1–2 个词块）。
+     */
+    private suspend fun findAudioName(
+        provider: MddResourceProvider,
+        wordKey: String,
+        accent: Accent,
+    ): String? {
+        val candidates = candidateAudioNames(wordKey, accent)
+        if (candidates.isEmpty()) return null
+        val startedAt = System.currentTimeMillis()
+        val hit = try {
+            provider.openFirst(candidates)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        }
+        val name = hit?.let { (matched, stream) ->
+            runCatching { stream.close() }
+            matched
+        }
+        val elapsed = System.currentTimeMillis() - startedAt
+        if (name != null || elapsed >= SLOW_AUDIO_LOOKUP_MS) {
+            AppLog.d(
+                "AUDIO",
+                "查找 $wordKey ($accent) → ${name ?: "无"}，候选 ${candidates.size} 个，${elapsed}ms",
+            )
+        }
+        return name
+    }
 
-    override fun close() {
-        runCatching { stream.close() }
+    /**
+     * 候选音频名：常见目录 × 文件名（含口音标记）× 扩展名，按命中概率排序。
+     * 只是“猜路径”，猜不中不会建索引，代价很小。
+     */
+    private fun candidateAudioNames(word: String, accent: Accent): List<String> {
+        val extensions = listOf("mp3", "wav")
+        val markers = AudioAccent.markers(accent).toList()
+        val directories = buildList {
+            add("")
+            add("sound/")
+            add("audio/")
+            add("media/")
+            markers.forEach { add("$it/") }
+            markers.forEach { add("sound/$it/") }
+        }
+        val stems = buildList {
+            add(word)
+            markers.forEach { add("${word}_$it") }
+            markers.forEach { add("$word.$it") }
+        }
+        val result = LinkedHashSet<String>()
+        directories.forEach { directory ->
+            stems.forEach { stem ->
+                extensions.forEach { extension -> result += "$directory$stem.$extension" }
+            }
+        }
+        return result.take(MAX_AUDIO_CANDIDATES)
+    }
+
+    private companion object {
+        /** 单次发音最多尝试的候选文件名数量。 */
+        const val MAX_AUDIO_CANDIDATES = 30
+
+        /** 超过该耗时的发音查找才写日志。 */
+        const val SLOW_AUDIO_LOOKUP_MS = 80L
     }
 }

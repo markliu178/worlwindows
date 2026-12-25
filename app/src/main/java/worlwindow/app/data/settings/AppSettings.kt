@@ -227,9 +227,9 @@ data class AppSettings(
     // SM-2 复习算法
     /** 间隔上限（天）。 */
     val maxIntervalDays: Int = DEFAULT_MAX_INTERVAL_DAYS,
-    /** 间隔随机抖动（避免同批词同一天到期）。 */
+    /** 复习排期抖动（避免同批词同一天到期）。 */
     val intervalFuzzEnabled: Boolean = true,
-    /** 熟悉度阶梯作为间隔下限。 */
+    /** SM-2 保底间隔（熟悉度阶梯作为间隔下限）。 */
     val familiarityFloorEnabled: Boolean = true,
     /** 每日复习上限，0 = 不限。 */
     val reviewLimit: Int = 0,

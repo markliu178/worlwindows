@@ -5,8 +5,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import worlwindow.app.parser.MddResourceProvider
+import worlwindow.app.util.AppLog
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicInteger
 
 /** HTML 中引用资源的 URL（script/link/img/source 等的 src/href）。 */
 private val RESOURCE_URL = Regex(
@@ -46,54 +46,26 @@ suspend fun prefetchDictionaryResources(html: String, provider: MddResourceProvi
         .toList()
     if (names.isEmpty()) return
 
+    val startedAt = System.currentTimeMillis()
     val semaphore = Semaphore(PREFETCH_PARALLELISM)
     coroutineScope {
         names.forEach { name ->
             async {
                 semaphore.withPermit {
-                    DictionaryPrefetchStats.enter()
-                    try {
-                        runCatching {
-                            if (isImageResourceName(name)) {
-                                // 图片按主名候选一次查找：每个来源只打开一次文件。
-                                provider.openFirst(imagePrimaryNames(name))?.second?.close()
-                            } else {
-                                provider.open(name)?.close()
-                            }
+                    runCatching {
+                        if (isImageResourceName(name)) {
+                            // 图片按主名候选一次查找：每个来源只打开一次文件。
+                            provider.openFirst(imagePrimaryNames(name))?.second?.close()
+                        } else {
+                            provider.open(name)?.close()
                         }
-                    } finally {
-                        DictionaryPrefetchStats.exit()
                     }
                 }
             }
         }
     }
-}
-
-/**
- * 资源预取的并发统计：不逐次打日志，只在详情退出时汇总一个峰值。
- *
- * 每本词典各有一个预取协程（内部再并行 4 个），多个 WebView 预热时会叠加；
- * 峰值用于判断是否需要限制全局并发。
- */
-object DictionaryPrefetchStats {
-    private val concurrent = AtomicInteger(0)
-    private val peak = AtomicInteger(0)
-
-    fun enter() {
-        val now = concurrent.incrementAndGet()
-        peak.updateAndGet { previous -> maxOf(previous, now) }
-    }
-
-    fun exit() {
-        concurrent.decrementAndGet()
-    }
-
-    /** 本轮观察到的最大并发资源打开数。 */
-    fun peak(): Int = peak.get()
-
-    /** 详情会话结束时清零；当前仍在进行的请求保留为新的起点。 */
-    fun resetPeak() {
-        peak.set(concurrent.get())
+    val elapsed = System.currentTimeMillis() - startedAt
+    if (elapsed >= 80L) {
+        AppLog.d("DICT/prefetch", "${names.size} 个资源 ${elapsed}ms")
     }
 }

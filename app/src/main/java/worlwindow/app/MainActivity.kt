@@ -5,22 +5,14 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import kotlinx.coroutines.delay
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.system.KeyguardWatcher
 import worlwindow.app.ui.navigation.WorlWindowNavHost
 import worlwindow.app.ui.theme.AppBackground
 import worlwindow.app.ui.theme.WorlWindowTheme
-import worlwindow.app.ui.web.WebViewWarmer
+
 
 class MainActivity : ComponentActivity() {
 
@@ -53,17 +45,7 @@ class MainActivity : ComponentActivity() {
             }
             WorlWindowTheme(darkTheme = darkTheme, appearance = settings.appearance) {
                 AppBackground(appearance = settings.appearance) {
-                    Box(Modifier.fillMaxSize()) {
-                        // 启动后空闲时预热 WebView 渲染进程，并常驻到 Activity 结束：
-                        // 挂在 NavHost 之外，进入详情时不会随搜索页销毁。
-                        var warmWebView by remember { mutableStateOf(false) }
-                        LaunchedEffect(Unit) {
-                            delay(WEBVIEW_WARM_DELAY_MS)
-                            warmWebView = true
-                        }
-                        if (warmWebView) WebViewWarmer()
-                        WorlWindowNavHost()
-                    }
+                    WorlWindowNavHost()
                 }
             }
         }
@@ -107,5 +89,4 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** 等首帧稳定后再创建预热 WebView，避免拖慢启动。 */
-private const val WEBVIEW_WARM_DELAY_MS = 500L
+

@@ -50,7 +50,6 @@ import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.parser.mdx.DefinitionFilter
 import worlwindow.app.parser.mdx.MdxArticleParser
 import worlwindow.app.ui.web.enhanceDictionaryArticle
-import worlwindow.app.ui.web.isMdxAtResourceFolderRoot
 import worlwindow.app.ui.web.resolveDictionaryResourceName
 import worlwindow.app.util.AppConstants
 import worlwindow.app.util.AppLog
@@ -614,9 +613,6 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             mddUris = dictionary.mddUris,
             folderFiles = folderFiles,
             preferBritishExamples = settings.accent == Accent.BRITISH,
-            // MDX 在共享父目录根层时，子目录里的 JS 属于别的词典。
-            allowNestedScriptFallback =
-                !isMdxAtResourceFolderRoot(dictionary.mdxUri, resourceFolderUri),
         )
         val provider = container.createDictionaryResourceProvider(
             mddUris = dictionary.mddUris,

@@ -407,8 +407,8 @@ class SessionManagerTest {
 
         val stats = manager.studyStats("d1", filter)
         assertEquals(2, stats.totalWords)
-        // apple 熟悉度 20 超出默认区间，被剔除
-        assertEquals(1, stats.remainingWords)
+        // 熟悉度不参与筛选：apple 虽然熟悉度高，但结构符合，仍计入剩余。
+        assertEquals(2, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
 
         // 另一本词典单独查询：只看自己的单词，不受 d1 的筛选影响。

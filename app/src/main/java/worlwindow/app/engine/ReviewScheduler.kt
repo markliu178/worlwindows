@@ -7,7 +7,7 @@ import kotlin.random.Random
  * SM-2 排期参数（可调；默认值即推荐值）。
  *
  * 熟悉度以三种方式参与算法：
- * 1. [familiarityFloorEnabled]：熟悉度阶梯作为间隔下限；
+ * 1. [familiarityFloorEnabled]：SM-2 保底间隔（熟悉度阶梯作为间隔下限）；
  * 2. [familiarityGrowth]：熟悉度越高，间隔增长倍率越大；
  * 3. 复习队列排序（见 StudyQueueEngine）。
  */
@@ -18,11 +18,11 @@ data class SrsConfig(
     val minEfactor: Double = MIN_EFACTOR,
     /** EF 上限：防止“很熟悉”多次后间隔爆炸。 */
     val maxEfactor: Double = MAX_EFACTOR,
-    /** 是否对间隔做随机抖动（避免同一批词永远同一天到期）。 */
+    /** 是否开启复习排期抖动（避免同一批词永远同一天到期）。 */
     val intervalFuzzEnabled: Boolean = true,
     /** 抖动幅度（±比例，默认 5%）。 */
     val intervalFuzzPercent: Double = DEFAULT_FUZZ_PERCENT,
-    /** 是否把熟悉度阶梯作为间隔下限。 */
+    /** 是否启用 SM-2 保底间隔（熟悉度阶梯作为间隔下限）。 */
     val familiarityFloorEnabled: Boolean = true,
     /** 熟悉度增长系数：增长倍率 = 1 + clamp(熟悉度) × 该值。 */
     val familiarityGrowth: Double = DEFAULT_FAMILIARITY_GROWTH,
@@ -53,12 +53,12 @@ data class SrsSchedule(
  * - 评价映射 SM-2 质量：不认识 = 1，认识/快速学习 = 4，很熟悉 = 5；
  * - EF 按 SM-2 公式调整并限制在 [SrsConfig.minEfactor]..[SrsConfig.maxEfactor]；
  * - 成功时间隔按 `旧间隔 × EF × (1 + 熟悉度 × 增长系数)` 增长，
- *   再与熟悉度保底间隔取较大值，最后做 ±抖动并限制上限；
+ *   再与 SM-2 保底间隔取较大值，最后做 ±抖动并限制上限；
  * - 不认识：间隔重置为 1 天、错误数 +1；
  * - 每词每天只做一次长期更新（首卡）。当日重现卡不重复增长间隔：
  *   · 认识：保持排期不变；
  *   · 不认识：间隔重置为 1 天、次日到期（错误数不重复累加）；
- *   · 很熟悉：到期日至少抬升到熟悉度保底间隔。
+ *   · 很熟悉：到期日至少抬升到 SM-2 保底间隔。
  */
 class ReviewScheduler(
     var config: SrsConfig = SrsConfig.DEFAULT,

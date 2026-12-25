@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,7 @@ import kotlin.math.roundToInt
 import worlwindow.app.ui.screens.card.CardContent
 import worlwindow.app.ui.screens.card.CardGestureClassifier
 import worlwindow.app.ui.screens.card.SwipeDirection
+import worlwindow.app.util.AppLog
 
 /** 手势成立但卡片未切换时的兜底回中等待时长（只在无预览卡的异常路径）。 */
 private const val SWIPE_RESET_TIMEOUT_MS = 700L
@@ -114,6 +116,19 @@ fun SwipeableStudyCard(
     // 兜底回中在 700ms 后才执行：届时读最新值，队列已学完就不再拉回卡片。
     val latestQueueFinished by rememberUpdatedState(queueFinished)
 
+    LaunchedEffect(shown?.presentationId) {
+        val target = shown ?: return@LaunchedEffect
+        val offset = if (ownerMatches) mainOffset else Offset.Zero
+        // source 区分“主卡来自正式镜像”还是“来自预览接管”：
+        // 旧卡再次被画出来时，日志里能直接看到展示序号回退到哪一张。
+        val source = if (target.presentationId == card?.presentationId) "card" else "committed"
+        AppLog.d(
+            "SWIPE",
+            "show #${target.presentationId} ${target.wordKey} source=$source " +
+                "offset=(${offset.x.toInt()},${offset.y.toInt()})",
+        )
+    }
+
     /** 清掉底层预览（松开手指后不再需要）。 */
     fun clearPeek() {
         peeked = null
@@ -154,10 +169,19 @@ fun SwipeableStudyCard(
      * （实测慢放可见旧卡闪回一帧）。不画旧卡，就不可能闪回。
      */
     fun commitPeek(peek: CardContent) {
+        val previous = latestShown
+        val dragOffset = mainOffset
         committed = peek
         mainOffset = Offset.Zero
         offsetOwner = peek.presentationId
         clearPeek()
+        AppLog.d(
+            "SWIPE",
+            "commit main=#${peek.presentationId} ${peek.wordKey} " +
+                "previous=#${previous?.presentationId} ${previous?.wordKey} " +
+                "offset=(${dragOffset.x.toInt()},${dragOffset.y.toInt()}) " +
+                "sameWord=${previous?.wordKey == peek.wordKey}",
+        )
     }
 
     Box(
@@ -227,6 +251,12 @@ fun SwipeableStudyCard(
                             velocity = flingOffset,
                             minVelocityPxPerSec = MIN_FLING_VELOCITY,
                         )
+                        AppLog.d(
+                            "SWIPE",
+                            "release drag=(${drag.x.toInt()},${drag.y.toInt()}) " +
+                                "fling=(${flingOffset.x.toInt()},${flingOffset.y.toInt()}) " +
+                                "dir=$direction shown=#${latestShown?.presentationId}",
+                        )
                         when (direction) {
                             null -> {
                                 clearPeek()
@@ -273,6 +303,7 @@ fun SwipeableStudyCard(
         if (bottom != null && bottom.presentationId != shown?.presentationId) {
             key(bottom.presentationId) {
                 CardLayer(
+                    card = bottom,
                     offset = { Offset.Zero },
                 ) { content(bottom) }
             }
@@ -280,6 +311,7 @@ fun SwipeableStudyCard(
         if (shown != null) {
             key(shown.presentationId) {
                 CardLayer(
+                    card = shown,
                     offset = { if (ownerMatches) mainOffset else Offset.Zero },
                 ) { content(shown) }
             }
@@ -293,6 +325,7 @@ fun SwipeableStudyCard(
  */
 @Composable
 private fun CardLayer(
+    card: CardContent,
     offset: () -> Offset,
     content: @Composable () -> Unit,
 ) {

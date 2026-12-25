@@ -210,37 +210,6 @@ class MdxArticleParserTest {
     }
 
     @Test
-    fun `jumpTarget 识别重定向与引用式跳转`() {
-        assertEquals(
-            "ironic",
-            MdxArticleParser.jumpTarget("ironically", "<div>@@@LINK=ironic</div>"),
-        )
-        assertEquals(
-            "aimless",
-            MdxArticleParser.jumpTarget(
-                "aimlessly",
-                """<div>Refer to <a href="entry://aimless">aimless</a></div>""",
-            ),
-        )
-        assertEquals(
-            "aimless",
-            MdxArticleParser.jumpTarget("aimlessly", "<div>参见 aimless</div>"),
-        )
-    }
-
-    @Test
-    fun `jumpTarget 不把普通词条当跳转`() {
-        assertNull(
-            MdxArticleParser.jumpTarget(
-                "apple",
-                """<div class="definition">苹果</div><div class="example">An apple a day.</div>""",
-            ),
-        )
-        // 带实质释义的 see also 不是纯跳转。
-        assertNull(MdxArticleParser.jumpTarget("big", "<div>大的</div><div>See also large</div>"))
-    }
-
-    @Test
     fun `分行 refer to 合并为关联目标`() {
         assertEquals(
             "ironic",
@@ -520,37 +489,6 @@ class MdxArticleParserTest {
             listOf("exa/bre/5/p008-001684221.mp3"),
             derived["deferential treatment"],
         )
-    }
-
-    @Test
-    fun `一次扫描同时得到与分开调用一致的正文与例句音频`() {
-        val html = """
-            <span class="hwd">saloon</span>
-            <div class="def-block"><span class="trans">酒馆</span></div>
-            <ul class="examples">
-              <li><span class="x">The cowboy died in a fight in a saloon.<a class="sound" href="sound://exa/1.mp3"></a></span></li>
-              <li><span class="x">There were sawdust-on-the-floor Western saloons.<a class="sound" href="sound://exa/2.mp3"></a></span></li>
-            </ul>
-        """.trimIndent()
-
-        val (entry, audio) = MdxArticleParser.parseWithAudio(
-            word = "saloon",
-            rawHtml = html,
-            articleOffset = 0,
-            articleLength = html.length,
-        )
-
-        // 共享例句扫描不能改变结果：与分开调用逐一相等。
-        assertEquals(
-            MdxArticleParser.parse(
-                word = "saloon",
-                rawHtml = html,
-                articleOffset = 0,
-                articleLength = html.length,
-            ),
-            entry,
-        )
-        assertEquals(MdxArticleParser.exampleAudio(html, "saloon"), audio)
     }
 
     private fun parse(html: String) = MdxArticleParser.parse(

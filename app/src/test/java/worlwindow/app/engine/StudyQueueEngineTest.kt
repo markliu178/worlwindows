@@ -67,15 +67,14 @@ class StudyQueueEngineTest {
     }
 
     @Test
-    fun `智能筛选应用于新学词复习词不受筛选`() {
+    fun `智能筛选应用于新学词与复习词且熟悉度不参与`() {
         val dict = words("ab1", "apple", "banana")
         val progress = progressOf(
             "ab1" to WordProgressSnapshot("ab1", nextReviewEpochDay = 90),
         )
-        // 默认筛选器数字上限为 0：含数字的新词被剔除。
+        // 默认筛选器数字上限为 0：含数字的词被剔除；复习词也受结构筛选约束。
         val plan = engine.buildDayPlan(dict, progress, setOf("ab1"), 5, filter, StudyOrder.DICTIONARY_ORDER, random)
-        // 复习不筛选：ab1 仍然进入复习队列
-        assertEquals(listOf("ab1"), plan.reviewWords)
+        assertEquals(emptyList<String>(), plan.reviewWords)
         // 新学剔除含数字词
         assertEquals(listOf("apple", "banana"), plan.newWords)
     }
@@ -139,15 +138,15 @@ class StudyQueueEngineTest {
 
     @Test
     fun `交错模式按比例混合新词与复习`() {
-        val dict = words("a", "b", "c", "d", "r1", "r2", "r3", "r4")
+        val dict = words("a", "b", "c", "d", "ra", "rb", "rc", "rd")
         val progress = progressOf(
-            "r1" to WordProgressSnapshot("r1", nextReviewEpochDay = 100),
-            "r2" to WordProgressSnapshot("r2", nextReviewEpochDay = 100),
-            "r3" to WordProgressSnapshot("r3", nextReviewEpochDay = 100),
-            "r4" to WordProgressSnapshot("r4", nextReviewEpochDay = 100),
+            "ra" to WordProgressSnapshot("ra", nextReviewEpochDay = 100),
+            "rb" to WordProgressSnapshot("rb", nextReviewEpochDay = 100),
+            "rc" to WordProgressSnapshot("rc", nextReviewEpochDay = 100),
+            "rd" to WordProgressSnapshot("rd", nextReviewEpochDay = 100),
         )
         val plan = engine.buildDayPlan(
-            dict, progress, setOf("r1", "r2", "r3", "r4"), 2, filter,
+            dict, progress, setOf("ra", "rb", "rc", "rd"), 2, filter,
             StudyOrder.DICTIONARY_ORDER, Random(1),
             mixOrder = StudyMixOrder.MIXED,
         )
@@ -175,22 +174,22 @@ class StudyQueueEngineTest {
         val progress = progressOf(
             "apple" to WordProgressSnapshot("apple", familiarity = 20, everMarkedVeryFamiliar = true),
             "banana" to WordProgressSnapshot("banana", familiarity = 5),
-            "cherry" to WordProgressSnapshot("cherry", familiarity = 20), // 超出默认上限 19
+            "cherry" to WordProgressSnapshot("cherry", familiarity = 20),
         )
         val stats = engine.evaluateStats(dict, progress, filter)
         assertEquals(4, stats.totalWords)
-        // y：apple(20 熟悉度超区间) 剔除、banana(5) 保留、cherry(20) 剔除、date(未学按 0) 保留
-        assertEquals(2, stats.remainingWords)
+        // 熟悉度不参与筛选：结构都通过，y = 全部 4 个。
+        assertEquals(4, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
         // 新口径：apple/banana/cherry 学过；apple/cherry 已掌握（熟悉度 >13）。
         assertEquals(3, stats.learnedWords)
         assertEquals(2, stats.masteredWords)
-        // 通过筛选的只有 banana、date；其中从未学过的只有 date。
+        // 通过筛选的 apple/banana/cherry/date 中，从未学过的只有 date。
         assertEquals(1, stats.filteredUnlearnedWords)
     }
 
     @Test
-    fun `y 随熟悉度动态更新而 x 不减少`() {
+    fun `y 不受熟悉度变化影响且 x 不减少`() {
         val dict = words("apple", "banana")
         val before = progressOf(
             "apple" to WordProgressSnapshot("apple", familiarity = 5, everMarkedVeryFamiliar = true),
@@ -198,10 +197,10 @@ class StudyQueueEngineTest {
         val after = progressOf(
             "apple" to WordProgressSnapshot("apple", familiarity = 20, everMarkedVeryFamiliar = true),
         )
+        // 熟悉度不参与筛选，y 不随熟悉度变化。
         assertEquals(2, engine.evaluateStats(dict, before, filter).remainingWords)
-        // 熟悉度升高超过筛选上限后，y 减小
-        assertEquals(1, engine.evaluateStats(dict, after, filter).remainingWords)
-        // x 不受熟悉度下降影响
+        assertEquals(2, engine.evaluateStats(dict, after, filter).remainingWords)
+        // x 不受熟悉度变化影响
         assertEquals(1, engine.evaluateStats(dict, after, filter).everVeryFamiliarCount)
     }
 }

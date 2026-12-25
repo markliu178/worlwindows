@@ -257,16 +257,6 @@ fun StudyScreen(
                     display = { "${it.toInt()} 天" },
                     onCommit = { viewModel.setMaxIntervalDays(it.toInt()) },
                 )
-                SwitchRow(
-                    label = "间隔随机抖动",
-                    checked = settings.intervalFuzzEnabled,
-                    onChange = viewModel::setIntervalFuzzEnabled,
-                )
-                SwitchRow(
-                    label = "熟悉度保底间隔",
-                    checked = settings.familiarityFloorEnabled,
-                    onChange = viewModel::setFamiliarityFloorEnabled,
-                )
                 // 筛选器收成一行入口，点开后在弹窗里逐项调整。
                 TextButton(
                     onClick = {

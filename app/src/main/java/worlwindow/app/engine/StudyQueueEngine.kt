@@ -62,7 +62,7 @@ data class SmartFilter(
 data class DictionaryStudyStats(
     /** 共 Y：词典单词总数（按单词去重）。 */
     val totalWords: Int,
-    /** 剩余 X = y：应用当前智能筛选器后的单词总数，随熟悉度动态更新。 */
+    /** 剩余 X = y：应用当前智能筛选器结构条件后的单词总数（熟悉度不参与筛选）。 */
     val remainingWords: Int,
     /** x：词典内全局进度曾被标记“很熟悉”的不同单词数，只增不减。 */
     val everVeryFamiliarCount: Int,
@@ -94,11 +94,11 @@ class StudyQueueEngine {
     /**
      * 生成当日目标计划。
      *
-     * - 复习队列：当天到期复习词全部进入（不做筛选），仅限当前词典；
+     * - 复习队列：当天到期复习词中，通过筛选器结构条件的词进入（不看熟悉度），仅限当前词典；
      *   按到期日期升序（越早到期越优先），同一天到期时熟悉度低的优先、
      *   错误次数多的优先，最后随机平局（先洗牌再稳定排序）；
      *   [reviewLimit] > 0 时只取前 N 个，其余顺延到次日。
-     * - 新学队列：当前词典中全局从未有学习记录（无进度行）且通过智能筛选的词；
+     * - 新学队列：当前词典中全局从未有学习记录（无进度行）且通过筛选器结构条件的词；
      *   不足目标则学习剩余，不跨词典补足（需求 五.2、六.1–6.2）。
      * - 学习顺序（随机/词典原顺序）作用于新学词（需求 五.4）；
      *   [mixOrder] 决定新词与复习的混合方式。
@@ -115,7 +115,7 @@ class StudyQueueEngine {
         mixOrder: StudyMixOrder = StudyMixOrder.REVIEW_FIRST,
     ): DayStudyPlan {
         val allReview = dictionaryWordKeys
-            .filter { it in dueWordKeys }
+            .filter { it in dueWordKeys && SmartFilterEvaluator.matchesStructure(it, filter) }
             // 先洗牌：稳定排序后，排序键相同的词顺序随机，不会每天一模一样。
             .shuffled(random)
             .sortedWith(
@@ -125,7 +125,7 @@ class StudyQueueEngine {
             )
         val review = if (reviewLimit > 0) allReview.take(reviewLimit) else allReview
         val newCandidates = dictionaryWordKeys.filter {
-            !progress.containsKey(it) && SmartFilterEvaluator.matches(it, null, filter)
+            !progress.containsKey(it) && SmartFilterEvaluator.matchesStructure(it, filter)
         }
         val newWords = when (order) {
             StudyOrder.DICTIONARY_ORDER -> newCandidates.take(newTarget)
@@ -166,7 +166,7 @@ class StudyQueueEngine {
 
     /**
      * 补充学习批次（需求 五.10、六.11）：
-     * 目标队列之外、满足筛选、全局从未学过的词，数量为 [count]；
+     * 目标队列之外、满足筛选器结构条件、全局从未学过的词，数量为 [count]；
      * 不足则返回剩余，可反复点击。
      */
     fun buildExtraQueue(
@@ -181,7 +181,7 @@ class StudyQueueEngine {
         val goal = goalWords.toHashSet()
         val candidates = dictionaryWordKeys.filter {
             it !in goal && !progress.containsKey(it) &&
-                SmartFilterEvaluator.matches(it, null, filter)
+                SmartFilterEvaluator.matchesStructure(it, filter)
         }
         return when (order) {
             StudyOrder.DICTIONARY_ORDER -> candidates.take(count)
@@ -192,7 +192,7 @@ class StudyQueueEngine {
     /**
      * 词典学习统计（需求 三.5、五.5、十六.6、十六.10）。
      *
-     * - y：应用筛选后的单词总数，熟悉度随学习动态变化；
+     * - y：应用筛选器结构条件后的单词总数（熟悉度不参与筛选）；
      * - x：曾标记“很熟悉”的不同单词数，后续复习不减少；
      * - 已学：有任意进度行的不同单词数；
      * - 已掌握：熟悉度超过 [FamiliarityRules.MASTERED_THRESHOLD] 或曾标记“很熟悉”；
@@ -220,7 +220,7 @@ class StudyQueueEngine {
                 }
             }
             if (snapshot?.everMarkedVeryFamiliar == true) veryFamiliar++
-            if (SmartFilterEvaluator.matches(word, snapshot?.familiarity, filter)) {
+            if (SmartFilterEvaluator.matchesStructure(word, filter)) {
                 remaining++
                 if (snapshot == null) filteredUnlearned++
             }

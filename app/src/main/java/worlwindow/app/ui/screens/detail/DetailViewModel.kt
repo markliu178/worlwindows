@@ -24,7 +24,6 @@ import worlwindow.app.parser.MddResourceProvider
 import worlwindow.app.ui.web.DictionaryDiagnostics
 import worlwindow.app.util.AppLog
 import worlwindow.app.ui.web.enhanceDictionaryArticle
-import worlwindow.app.ui.web.isMdxAtResourceFolderRoot
 import worlwindow.app.ui.web.prefetchDictionaryResources
 import worlwindow.app.ui.web.resolveDictionaryResourceName
 import worlwindow.app.ui.web.selectDictionaryScriptsToInject
@@ -92,7 +91,7 @@ class DetailViewModel(
 
     override fun onCleared() {
         // 离开详情页立即停止发音，避免回到搜索页后音频还在响。
-        if (soundPlayed) container.audioRepository.stop()
+        if (soundPlayed) container.audioRepository.stopPlayback()
         super.onCleared()
     }
 
@@ -282,9 +281,6 @@ class DetailViewModel(
             mddUris = dictionary.mddUris,
             folderFiles = folderFiles,
             preferBritishExamples = accent == Accent.BRITISH,
-            // MDX 在共享父目录根层时，子目录里的 JS 属于别的词典。
-            allowNestedScriptFallback =
-                !isMdxAtResourceFolderRoot(dictionary.mdxUri, resourceFolderUri),
         )
         sectionHtml[dictionary.id] = html
         return DetailSection(dictionary.id, dictionary.name, html)

@@ -32,8 +32,8 @@ data class WarmArticleSection(
  * - 当前选中的词典最先创建并独占资源，保证首屏；
  * - 前一页 `onPageFinished` 之后才创建下一本，其余词典在后台慢慢渲染；
  * - 用户切到未预热的词典时，它立即插到队首（当前页可抢占）；
- * - 最多 [maxWarm] 个；[trimTick] 变化（系统内存紧张）时只保留当前词典，
- *   且本次详情会话不再继续预热；
+ * - 最多 [maxWarm] 个；[trimTick] 变化（系统内存紧张）时临时收缩到当前词典，
+ *   冷却后按上限自动恢复预热，避免切后台回来后切词反复重载；
  * - 未选中的 WebView 设为 INVISIBLE：仍参与加载与布局，但不绘制、不接收触摸。
  */
 @Composable
@@ -57,11 +57,16 @@ fun WarmArticleHost(
     var warmedIds by remember { mutableStateOf(emptyList<String>()) }
     // 已经完成页面加载的 id：只有全部完成才继续预热下一本。
     var finishedIds by remember { mutableStateOf(emptySet<String>()) }
-    // 收到内存压力后，本次详情会话不再继续预热，避免刚释放又占回去。
+    // 收到内存压力后临时暂停预热，冷却后恢复，避免刚释放又立刻占回去。
     var warmingEnabled by remember { mutableStateOf(true) }
+    LaunchedEffect(trimTick) {
+        if (trimTick <= 0) return@LaunchedEffect
+        warmingEnabled = false
+        delay(WARM_RECOVER_DELAY_MS)
+        warmingEnabled = true
+    }
 
     LaunchedEffect(sectionIds, selected, maxWarm, trimTick) {
-        if (trimTick > 0) warmingEnabled = false
         if (selected == null) {
             warmedIds = emptyList()
             finishedIds = emptySet()
@@ -72,6 +77,7 @@ fun WarmArticleHost(
         finishedIds = finishedIds.filter { it in warmedIds }.toSet()
         if (!warmingEnabled) {
             if (warmedIds != listOf(selected)) warmedIds = listOf(selected)
+            finishedIds = finishedIds.filter { it == selected }.toSet()
             return@LaunchedEffect
         }
         // 当前词典必须最先可用，并视作最近使用；超出上限时淘汰队尾。
@@ -81,7 +87,7 @@ fun WarmArticleHost(
         finishedIds = finishedIds.filter { it in warmedIds }.toSet()
     }
 
-    // 串行预热：当前批次全部完成后再创建下一本，避免 6 个页面同时抢 CPU / I/O。
+    // 串行预热：当前批次全部完成后再创建下一本，避免多页同时抢 CPU / I/O。
     LaunchedEffect(sectionIds, warmedIds, finishedIds, maxWarm, warmingEnabled) {
         if (!warmingEnabled) return@LaunchedEffect
         if (warmedIds.size >= maxWarm) return@LaunchedEffect
@@ -140,11 +146,14 @@ fun rememberTrimTick(events: Flow<Int>?): Int {
     return tick
 }
 
-/** 默认预热上限：覆盖常见的多词典命中，又不至于常驻太多 WebView。 */
-const val DEFAULT_MAX_WARM = 6
+/** 默认预热上限：首本 + 另外两本，共 3 本常驻 WebView。 */
+const val DEFAULT_MAX_WARM = 3
 
 /** 前一页完成后的短暂空闲再创建下一本，给首屏绘制留出时间。 */
 private const val WARM_IDLE_MS = 200L
+
+/** 内存压力后恢复预热的冷却时间，避免切后台回来立刻反复重载。 */
+private const val WARM_RECOVER_DELAY_MS = 1_500L
 
 /** 单页预热的最长等待：超时视为完成，避免渲染错误让队列永远停住。 */
 private const val WARM_TIMEOUT_MS = 8_000L

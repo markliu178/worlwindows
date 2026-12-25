@@ -239,14 +239,6 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setMaxIntervalDays(days) }
     }
 
-    fun setIntervalFuzzEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.setIntervalFuzzEnabled(enabled) }
-    }
-
-    fun setFamiliarityFloorEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.setFamiliarityFloorEnabled(enabled) }
-    }
-
     fun setReviewLimit(limit: Int) {
         viewModelScope.launch { settingsRepository.setReviewLimit(limit) }
     }
@@ -266,8 +258,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 筛选器弹窗关闭：结构条件或内容条件发生净变化时，计算被筛除的单词。
-     * 熟悉度区间不参与比较，也不参与删除判定。
+     * 筛选器弹窗关闭：结构条件或内容条件发生净变化时，立刻把不合格单词从今日队列移除。
+     * 熟悉度区间不参与比较，也不参与队列筛选。
      */
     fun onFilterDialogClosed() {
         val before = filterAtDialogOpen ?: return
@@ -278,6 +270,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         if (!structuralChanged && !contentChanged) return
         if (contentChanged) pruneDismissedWords.clear()
         viewModelScope.launch {
+            enforceFilterOnCurrentQueue(after)
+
             val excluded = LinkedHashSet<String>()
             if (structuralChanged) {
                 val engineFilter = after.toEngineFilter()
@@ -293,6 +287,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 内容条件只提示已检查出的跳转词；检查全部结束后会再次提示。
             if (contentChanged) promptRedirectPrune(after)
+
+            val dicts = dictionaryRepository.getAll().map { it.toSummary() }
+            refresh(latestSettings, dicts)
         }
     }
 
@@ -362,6 +359,36 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         filter.excludedSuffixes,
     ).joinToString("|")
 
+    /**
+     * 筛选条件变更后立刻生效：把不符合当前筛选结构/跳转词规则的单词从今日目标队列
+     * 和学习缓存中移除（熟悉度不参与）。仅处理当前学习词典的当日会话。
+     */
+    private suspend fun enforceFilterOnCurrentQueue(filter: SmartFilterSettings) {
+        val dictionaryId = latestSettings.studyDictionaryId ?: return
+        val today = TimeUtils.todayEpochDay()
+        val engineFilter = filter.toEngineFilter()
+        val session = sessionManager.todaySnapshot(today) ?: latestSession ?: return
+        val cached = cache.restore(today, dictionaryId)
+        val candidates = LinkedHashSet<String>().apply {
+            addAll(session.goalWords)
+            cached?.queueWords?.let { addAll(it) }
+        }
+        if (candidates.isEmpty()) return
+        val redirectExcluded = if (filter.excludeRedirectWords) {
+            withContext(Dispatchers.IO) { dictionaryRepository.getRedirectOnlyWordKeys(dictionaryId) }
+        } else {
+            emptySet()
+        }
+        val toRemove = candidates.filterTo(LinkedHashSet()) { word ->
+            !SmartFilterEvaluator.matchesStructure(word, engineFilter) || word in redirectExcluded
+        }
+        if (toRemove.isEmpty()) return
+        sessionManager.removeWordsFromToday(today, toRemove)
+        cache.restore(today, dictionaryId)?.let { current ->
+            cache.save(current.updatedWords(removed = toRemove))
+        }
+    }
+
     // ------------------------------------------------------- 内容检查（跳转词筛选）
 
     /** 卡片学习期间暂停内容检查（避免与卡片正文读取抢 IO），回到学习页继续。 */
@@ -403,10 +430,12 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (!worked) return@launch
             // 检查出新结论：统计数字与可能被筛除的已学单词都需要刷新。
+            val filter = currentFilter ?: latestSettings.smartFilter
+            enforceFilterOnCurrentQueue(filter)
             forceStatsRefresh = true
             val dicts = dictionaryRepository.getAll().map { it.toSummary() }
             refresh(latestSettings, dicts)
-            promptRedirectPrune(currentFilter ?: latestSettings.smartFilter)
+            promptRedirectPrune(filter)
         }
     }
 
@@ -911,8 +940,14 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val refreshed = (adjustment?.session ?: session)
+        var refreshed = (adjustment?.session ?: session)
             ?.let { sessionManager.refreshCompletion(it, today) }
+        if (refreshed != null && studyDictionaryId != null) {
+            enforceFilterOnCurrentQueue(settings.smartFilter)
+            refreshed = sessionManager.todaySnapshot(today)
+                ?.let { sessionManager.refreshCompletion(it, today) }
+                ?: refreshed
+        }
         latestSession = refreshed
 
         val completed = refreshed?.let { sessionManager.isGoalCompleted(it, today) } ?: false

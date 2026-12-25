@@ -240,6 +240,22 @@ class AppContainer(context: Context) {
         createDictionaryResourceProvider(mddUris)
 
     /**
+     * 学习模式内存回收：释放词典资源读取器与文件夹文件列表缓存，
+     * 让学习 Tab / 卡片页不背负查词/详情遗留的资源占用；下次查词按需重建。
+     */
+    fun trimForStudy() {
+        synchronized(dictionaryResourceProviders) {
+            dictionaryResourceProviders.clear()
+        }
+        synchronized(folderProviders) {
+            folderProviders.clear()
+        }
+        mdxParser.clearCaches()
+        MddResourceProviderImpl.clearCaches()
+        audioRepository.clearCaches()
+    }
+
+    /**
      * 词典资源文件夹：只使用导入时为**这本词典**记录的文件夹。
      *
      * 绝不再回退到全局设置里的词典文件夹——那样会让所有词典共用同一批 JS/CSS/PNG，

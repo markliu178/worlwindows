@@ -39,7 +39,6 @@ import worlwindow.app.ui.components.TitleBarDictionary
 import worlwindow.app.ui.screens.card.CardGestureClassifier
 import worlwindow.app.ui.screens.card.SwipeDirection
 import worlwindow.app.ui.web.DEFAULT_MAX_WARM
-import worlwindow.app.ui.web.DictionaryPrefetchStats
 import worlwindow.app.ui.web.WarmArticleHost
 import worlwindow.app.ui.web.WarmArticleSection
 import worlwindow.app.ui.web.rememberTrimTick
@@ -91,11 +90,9 @@ fun DetailScreen(
     DisposableEffect(memoryProbe) {
         memoryProbe.start()
         onDispose {
-            val prefetchPeak = DictionaryPrefetchStats.peak()
-            DictionaryPrefetchStats.resetPeak()
             memoryProbe.stopAndLog(
                 "查词详情",
-                "预热上限=$DEFAULT_MAX_WARM, 预取并发峰值=$prefetchPeak",
+                "预热上限=$DEFAULT_MAX_WARM",
             )
         }
     }

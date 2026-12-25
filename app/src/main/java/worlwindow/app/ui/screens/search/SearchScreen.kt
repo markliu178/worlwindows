@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -60,6 +61,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import worlwindow.app.R
@@ -112,6 +116,22 @@ fun SearchScreen(
         keyboardController?.hide()
     }
 
+    // 离开查词页（进入详情等）时就清空输入与联想并失焦：
+    // 清空发生在页面不可见时，用户回到查词 Tab 看到的是干净页面。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                searchBoxFocused = false
+                viewModel.reset()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     // 键盘一开始收起就失焦（与收起动画同步）：光标离开搜索框，搜索历史随之收起。
     LaunchedEffect(imeHiding) {
         if (imeHiding) focusManager.clearFocus()
@@ -121,12 +141,12 @@ fun SearchScreen(
     LaunchedEffect(state.pendingOpen) {
         val request = state.pendingOpen ?: return@LaunchedEffect
         viewModel.consumeOpenRequest()
-        // 只有真正打开词条时才收起键盘；前缀命中保留列表时键盘不动，列表不被挤掉。
+        // 导航前先清空 UI 并收起键盘，返回查词页时不会看到清空过程。
         keyboardController?.hide()
         focusManager.clearFocus()
-        onOpenWord(request.dictionaryId, request.word)
-        // 进入详情即清空搜索词与结果：返回查词页时是干净的。
+        searchBoxFocused = false
         viewModel.reset()
+        onOpenWord(request.dictionaryId, request.word)
     }
 
     BoxWithConstraints(
@@ -253,9 +273,12 @@ fun SearchScreen(
                         results = results,
                         onOpenWord = { entry ->
                             viewModel.recordHistory(entry.word)
-                            onOpenWord(entry.dictionaryId, entry.word)
-                            // 进入详情即清空搜索词与结果：返回查词页时是干净的。
+                            // 在导航前清空，保证从详情返回后搜索框干净且无清空过程。
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                            searchBoxFocused = false
                             viewModel.reset()
+                            onOpenWord(entry.dictionaryId, entry.word)
                         },
                     )
                 }

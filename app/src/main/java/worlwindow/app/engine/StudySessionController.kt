@@ -325,8 +325,8 @@ class StudySessionController(
         }
         val fraction = (ordinal + 1).toDouble() / (total + 1).coerceAtLeast(2).toDouble()
         var slot = (available * fraction).roundToInt()
-        // ±20% 抖动，避免多张重现卡落在同一位置。
-        slot = (slot * (0.8 + random.nextDouble() * 0.4)).roundToInt()
+        // ±30% 抖动（0.7~1.3），避免多张重现卡落在同一位置。
+        slot = (slot * (0.7 + random.nextDouble() * 0.6)).roundToInt()
         if (struggling) slot = (slot * STRUGGLING_PULL_FACTOR).roundToInt()
         // 剩余队列很短时下限不能高于上限（coerceIn 不接受空区间）。
         slot = slot.coerceIn(minOf(MIN_REAPPEARANCE_GAP, available), available)
