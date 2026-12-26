@@ -166,6 +166,35 @@ class SessionManagerTest {
         assertEquals(listOf("apple", "banana"), plan.goalWords)
     }
 
+    @Test
+    fun `结构熟悉度与跳转词统一作用于当日计划与统计`() = runBlocking {
+        val data = FakeDataProvider(
+            dictionaryWords = mapOf("d1" to listOf("alias", "old", "ab1", "apple", "banana")),
+            redirectOnlyWords = mapOf("d1" to setOf("alias")),
+            progress = listOf(
+                WordProgressSnapshot("old", familiarity = 20, nextReviewEpochDay = 100),
+            ),
+            dueWords = setOf("old"),
+        )
+        val manager = manager(data, InMemorySessionStore())
+        val activeFilter = filter.copy(excludeRedirectWords = true, familiarityMin = 0, familiarityMax = 10)
+
+        val plan = manager.ensureTodayPlan(
+            todayEpochDay = 100,
+            dictionaryId = "d1",
+            newTarget = 5,
+            filter = activeFilter,
+            order = StudyOrder.DICTIONARY_ORDER,
+            random = random,
+        )
+        assertEquals(listOf("apple", "banana"), plan.goalWords)
+        val stats = manager.studyStats("d1", activeFilter)
+        // alias 因跳转筛选剔除，dictionaryWordKeys 返回 4 个词。
+        assertEquals(4, stats.totalWords)
+        assertEquals(2, stats.remainingWords)
+        assertEquals(2, stats.filteredUnlearnedWords)
+    }
+
     // ------------------------------------------------------------ 00:00 结算
 
     @Test
@@ -407,8 +436,8 @@ class SessionManagerTest {
 
         val stats = manager.studyStats("d1", filter)
         assertEquals(2, stats.totalWords)
-        // 熟悉度不参与筛选：apple 虽然熟悉度高，但结构符合，仍计入剩余。
-        assertEquals(2, stats.remainingWords)
+        // apple 熟悉度 20 超出默认上限 19，不计入筛选结果。
+        assertEquals(1, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
 
         // 另一本词典单独查询：只看自己的单词，不受 d1 的筛选影响。

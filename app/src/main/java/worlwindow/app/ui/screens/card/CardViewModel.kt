@@ -37,10 +37,13 @@ import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.QuickButton
+import worlwindow.app.data.settings.toEngineFilter
 import worlwindow.app.data.settings.toSrsConfig
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.engine.QuickLearnController
 import worlwindow.app.engine.SessionSnapshot
+import worlwindow.app.engine.SmartFilter
+import worlwindow.app.engine.SmartFilterEvaluator
 import worlwindow.app.engine.StudyAction
 import worlwindow.app.engine.StudyCard
 import worlwindow.app.engine.StudyMode
@@ -882,6 +885,27 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         container.appScope.launch { cache.save(snapshot) }
     }
 
+    /** 学习前最后一道防线：任何入口（含恢复缓存与临时复习）都按完整筛选条件再核验一次。 */
+    private suspend fun filteredQueue(
+        queue: List<String>,
+        dictionaryId: String?,
+        filter: SmartFilter,
+    ): List<String> {
+        if (queue.isEmpty()) return emptyList()
+        val familiarities = withContext(Dispatchers.IO) {
+            progressRepository.getAll().associate { it.wordKey to it.familiarity }
+        }
+        val redirectExcluded = if (filter.excludeRedirectWords && dictionaryId != null) {
+            withContext(Dispatchers.IO) { dictionaryRepository.getRedirectOnlyWordKeys(dictionaryId) }
+        } else {
+            emptySet()
+        }
+        return queue.filter { word ->
+            word !in redirectExcluded &&
+                SmartFilterEvaluator.matches(word, familiarities[word], filter)
+        }
+    }
+
     private suspend fun setup() {
         settings = settingsRepository.load()
         // SM-2 参数：进入会话时应用一次，设置变化时在下面的观察者中实时同步。
@@ -900,25 +924,29 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val engineFilter = settings.smartFilter.toEngineFilter()
         if (temp != null) {
             // 临时复习：队列来自词表，复用“今日内容复习”的计数语义，
             // 不读写每日会话缓存；固定队列、每张卡只记第一次操作。
-            val queue = temp.queue
+            val selectedWord = temp.queue.getOrNull(temp.startIndex)
+            val queue = filteredQueue(temp.queue, dictionaryId, engineFilter)
             if (queue.isEmpty()) {
                 exitWithNothingToStudy()
                 return
             }
+            val startIndex = selectedWord?.let { queue.indexOf(it) }
+                ?.takeIf { it >= 0 } ?: 0
             val session = sessionManager.todaySnapshot(today)
                 ?: SessionSnapshot(dateEpochDay = today, sourceDictionaryId = dictionaryId)
             AppLog.i(
                 TAG,
-                "开始临时复习 队列=${queue.size} 起始=${temp.startIndex} 词典=${dictionaryId.orEmpty()}",
+                "开始临时复习 队列=${queue.size} 起始=$startIndex 词典=${dictionaryId.orEmpty()}",
             )
             controller.start(
                 session = session,
                 mode = StudyMode.CONTENT_REVIEW,
                 queueWords = queue,
-                currentIndex = temp.startIndex.coerceIn(0, queue.lastIndex),
+                currentIndex = startIndex,
                 displayWords = temp.displayWords,
                 allowReappearance = false,
                 rateOnce = true,
@@ -931,23 +959,24 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                     sourceDictionaryId = dictionaryId,
                 )
             val mode = cached?.mode ?: StudyMode.GOAL
-            val queue = cached?.queueWords ?: session.goalWords
+            val queue = filteredQueue(cached?.queueWords ?: session.goalWords, dictionaryId, engineFilter)
             if (queue.isEmpty()) {
                 exitWithNothingToStudy()
                 return
             }
+            val startIndex = (cached?.currentIndex ?: 0).coerceIn(0, queue.lastIndex)
 
             AppLog.i(
                 TAG,
                 "开始学习 词典=${dictionary?.name} 队列=${queue.size} 模式=$mode " +
-                    "恢复缓存=${cached != null} 起始下标=${cached?.currentIndex ?: 0}",
+                    "恢复缓存=${cached != null} 起始下标=$startIndex",
             )
             val displayWords = loadDisplayWords(dictionaryId, queue)
             controller.start(
                 session = session,
                 mode = mode,
                 queueWords = queue,
-                currentIndex = cached?.currentIndex ?: 0,
+                currentIndex = startIndex,
                 displayWords = displayWords,
             )
         }

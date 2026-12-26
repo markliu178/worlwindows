@@ -27,8 +27,8 @@ enum class StudyMixOrder {
  * - 空格 / 连字符 / 单引号 / 其它字符 / 数字的出现次数不得超过各自上限；
  * - 有效长度（不含空格、连字符、单引号）在 [minLength]..[maxLength]；
  * - 不以 [excludedPrefixes] 开头、不以 [excludedSuffixes] 结尾（大小写不敏感）；
- * - [excludeRedirectWords] 开启时，纯跳转词条由数据层从词表中剔除（未检查的保留）；
- * - 熟悉度在 [familiarityMin]..[familiarityMax] 内（最后判定）。
+ * - [excludeRedirectWords] 开启时，纯跳转词条由数据层从学习词典的完备预处理结果中剔除；
+ * - 熟悉度在 [familiarityMin]..[familiarityMax] 内（最后判定，作为入队前置条件）。
  */
 data class SmartFilter(
     /** 空格最多出现次数。 */
@@ -49,7 +49,7 @@ data class SmartFilter(
     /**
      * 筛除纯跳转词条（没有正文，只有 `@@@LINK=` 或“参见 X”一类引用）的单词。
      *
-     * 词表由数据层按词条内容检查结论过滤（未检查的词条默认保留），
+     * 学习词典就绪时一次性完成跳转词判定，词表由数据层按完备结论过滤，
      * 本字段只决定是否启用该过滤。
      */
     val excludeRedirectWords: Boolean = false,
@@ -62,7 +62,7 @@ data class SmartFilter(
 data class DictionaryStudyStats(
     /** 共 Y：词典单词总数（按单词去重）。 */
     val totalWords: Int,
-    /** 剩余 X = y：应用当前智能筛选器结构条件后的单词总数（熟悉度不参与筛选）。 */
+    /** 剩余 X = y：应用当前智能筛选器全部条件（结构 + 熟悉度）后的单词总数。 */
     val remainingWords: Int,
     /** x：词典内全局进度曾被标记“很熟悉”的不同单词数，只增不减。 */
     val everVeryFamiliarCount: Int,
@@ -94,11 +94,11 @@ class StudyQueueEngine {
     /**
      * 生成当日目标计划。
      *
-     * - 复习队列：当天到期复习词中，通过筛选器结构条件的词进入（不看熟悉度），仅限当前词典；
+     * - 复习队列：当天到期复习词中，通过筛选器全部条件（含熟悉度区间）的词进入，仅限当前词典；
      *   按到期日期升序（越早到期越优先），同一天到期时熟悉度低的优先、
      *   错误次数多的优先，最后随机平局（先洗牌再稳定排序）；
      *   [reviewLimit] > 0 时只取前 N 个，其余顺延到次日。
-     * - 新学队列：当前词典中全局从未有学习记录（无进度行）且通过筛选器结构条件的词；
+     * - 新学队列：当前词典中全局从未有学习记录（无进度行）且通过筛选器全部条件的词；
      *   不足目标则学习剩余，不跨词典补足（需求 五.2、六.1–6.2）。
      * - 学习顺序（随机/词典原顺序）作用于新学词（需求 五.4）；
      *   [mixOrder] 决定新词与复习的混合方式。
@@ -115,7 +115,7 @@ class StudyQueueEngine {
         mixOrder: StudyMixOrder = StudyMixOrder.REVIEW_FIRST,
     ): DayStudyPlan {
         val allReview = dictionaryWordKeys
-            .filter { it in dueWordKeys && SmartFilterEvaluator.matchesStructure(it, filter) }
+            .filter { it in dueWordKeys && SmartFilterEvaluator.matches(it, progress[it]?.familiarity, filter) }
             // 先洗牌：稳定排序后，排序键相同的词顺序随机，不会每天一模一样。
             .shuffled(random)
             .sortedWith(
@@ -125,7 +125,7 @@ class StudyQueueEngine {
             )
         val review = if (reviewLimit > 0) allReview.take(reviewLimit) else allReview
         val newCandidates = dictionaryWordKeys.filter {
-            !progress.containsKey(it) && SmartFilterEvaluator.matchesStructure(it, filter)
+            !progress.containsKey(it) && SmartFilterEvaluator.matches(it, null, filter)
         }
         val newWords = when (order) {
             StudyOrder.DICTIONARY_ORDER -> newCandidates.take(newTarget)
@@ -166,7 +166,7 @@ class StudyQueueEngine {
 
     /**
      * 补充学习批次（需求 五.10、六.11）：
-     * 目标队列之外、满足筛选器结构条件、全局从未学过的词，数量为 [count]；
+     * 目标队列之外、满足筛选器全部条件、全局从未学过的词，数量为 [count]；
      * 不足则返回剩余，可反复点击。
      */
     fun buildExtraQueue(
@@ -181,7 +181,7 @@ class StudyQueueEngine {
         val goal = goalWords.toHashSet()
         val candidates = dictionaryWordKeys.filter {
             it !in goal && !progress.containsKey(it) &&
-                SmartFilterEvaluator.matchesStructure(it, filter)
+                SmartFilterEvaluator.matches(it, null, filter)
         }
         return when (order) {
             StudyOrder.DICTIONARY_ORDER -> candidates.take(count)
@@ -192,7 +192,7 @@ class StudyQueueEngine {
     /**
      * 词典学习统计（需求 三.5、五.5、十六.6、十六.10）。
      *
-     * - y：应用筛选器结构条件后的单词总数（熟悉度不参与筛选）；
+     * - y：应用筛选器全部条件（结构 + 熟悉度）后的单词总数；
      * - x：曾标记“很熟悉”的不同单词数，后续复习不减少；
      * - 已学：有任意进度行的不同单词数；
      * - 已掌握：熟悉度超过 [FamiliarityRules.MASTERED_THRESHOLD] 或曾标记“很熟悉”；
@@ -220,7 +220,7 @@ class StudyQueueEngine {
                 }
             }
             if (snapshot?.everMarkedVeryFamiliar == true) veryFamiliar++
-            if (SmartFilterEvaluator.matchesStructure(word, filter)) {
+            if (SmartFilterEvaluator.matches(word, snapshot?.familiarity, filter)) {
                 remaining++
                 if (snapshot == null) filteredUnlearned++
             }

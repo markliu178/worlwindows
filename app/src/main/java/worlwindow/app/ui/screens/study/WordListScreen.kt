@@ -243,8 +243,7 @@ fun WordListScreen(
                                 // 而不是该行释义来源的词典。
                                 onOpenDetail(row.displayWord, null)
                             } else {
-                                viewModel.prepareTemporaryReview(row.wordKey)
-                                onStartReview()
+                                if (viewModel.prepareTemporaryReview(row.wordKey)) onStartReview()
                             }
                         },
                         onPronounce = {

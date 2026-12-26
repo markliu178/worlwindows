@@ -42,8 +42,7 @@ object SmartFilterEvaluator {
     /**
      * 只看结构条件（字符数、长度、开头/结尾），不看熟悉度。
      *
-     * 筛选器更新后清理进度只用它：熟悉度会随学习变化，
-     * 不能因为熟悉度落在区间外就删除学习进度。
+     * 熟悉度会随学习变化，因此只作为入队前置条件，不参与任何进度处理。
      */
     fun matchesStructure(word: String, filter: SmartFilter): Boolean {
         val stats = analyze(word)

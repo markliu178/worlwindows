@@ -97,7 +97,6 @@ fun StudyScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
-    val prunePrompt by viewModel.prunePrompt.collectAsStateWithLifecycle()
     val contentCheck by viewModel.contentCheck.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showDictionaryPicker by remember { mutableStateOf(false) }
@@ -141,33 +140,9 @@ fun StudyScreen(
         SmartFilterDialog(
             filter = settings.smartFilter,
             currentStat = state.currentFilterStat,
-            contentCheck = contentCheck,
             onUpdate = viewModel::setSmartFilter,
             onRefreshStats = viewModel::refreshFilterStats,
-            onDismiss = {
-                showFilterDialog = false
-                // 结构条件变化时统一确认一次，避免逐项调整时反复删除。
-                viewModel.onFilterDialogClosed()
-            },
-        )
-    }
-
-    prunePrompt?.let { prompt ->
-        AlertDialog(
-            onDismissRequest = viewModel::dismissPrune,
-            title = { Text("删除被筛除的单词进度？") },
-            text = {
-                Text(
-                    "有 ${prompt.words.size} 个已学单词不再符合当前筛选条件。" +
-                        "删除后词表也不再显示它们；删除前会自动保存一份进度快照。",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = viewModel::confirmPrune) { Text("删除") }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::dismissPrune) { Text("保留") }
-            },
+            onDismiss = { showFilterDialog = false },
         )
     }
 
@@ -191,12 +166,37 @@ fun StudyScreen(
                 style = MaterialTheme.typography.headlineMedium,
             )
 
+            if (contentCheck.blockingLearning || contentCheck.failed) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = when {
+                            contentCheck.failed -> "学习词典预处理失败：部分词条正文读取不到，完成后才能学习"
+                            else -> "正在预处理学习词典：${contentCheck.checked} / ${contentCheck.total} 条词条"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (contentCheck.total > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                contentCheck.checked.toFloat() / contentCheck.total
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (contentCheck.failed) {
+                        TextButton(onClick = viewModel::retryContentPreprocess) { Text("重试") }
+                    }
+                }
+            }
+
             // ------------------------------------------------ 上方书籍卡与入口
             if (state.selectedDictionary == null) {
                 DictionaryPicker(state = state, onSelect = viewModel::selectDictionary)
             } else {
                 StudyBookCard(
                     state = state,
+                    preprocessBlocking = contentCheck.blockingLearning,
                     onChangeDictionary = { showDictionaryPicker = true },
                     onOpenWordList = onOpenWordList,
                     onStartGoal = viewModel::startGoalStudy,
@@ -259,10 +259,7 @@ fun StudyScreen(
                 )
                 // 筛选器收成一行入口，点开后在弹窗里逐项调整。
                 TextButton(
-                    onClick = {
-                        viewModel.onFilterDialogOpened()
-                        showFilterDialog = true
-                    },
+                    onClick = { showFilterDialog = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
@@ -636,6 +633,7 @@ internal fun DictionaryPickerDialog(
 @Composable
 private fun StudyBookCard(
     state: StudyUiState,
+    preprocessBlocking: Boolean,
     onChangeDictionary: () -> Unit,
     onOpenWordList: () -> Unit,
     onStartGoal: () -> Unit,
@@ -674,9 +672,15 @@ private fun StudyBookCard(
             Button(
                 onClick = onStartGoal,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !state.goalWordsEmpty,
+                enabled = !state.goalWordsEmpty && !preprocessBlocking,
             ) {
-                Text(text = if (state.goalWordsEmpty) "今日暂无可学单词" else "开始学习")
+                Text(
+                    text = when {
+                        preprocessBlocking -> "学习词典预处理中"
+                        state.goalWordsEmpty -> "今日暂无可学单词"
+                        else -> "开始学习"
+                    },
+                )
             }
         } else {
             // 每日目标完成后的两个入口，“今日内容复习”在上（需求 三.6）
@@ -684,6 +688,7 @@ private fun StudyBookCard(
                 OutlinedButton(
                     onClick = onStartContentReview,
                     modifier = Modifier.fillMaxWidth(),
+                    enabled = !preprocessBlocking,
                 ) {
                     Icon(AppIcons.ReviewToday, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -692,6 +697,7 @@ private fun StudyBookCard(
                 OutlinedButton(
                     onClick = onStartExtra,
                     modifier = Modifier.fillMaxWidth(),
+                    enabled = !preprocessBlocking,
                 ) {
                     Icon(AppIcons.StudyMore, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -980,7 +986,6 @@ private fun TokenExclusionRow(
 private fun SmartFilterDialog(
     filter: SmartFilterSettings,
     currentStat: DictionaryFilterStat?,
-    contentCheck: ContentCheckState,
     onUpdate: (SmartFilterSettings) -> Unit,
     onRefreshStats: () -> Unit,
     onDismiss: () -> Unit,
@@ -1091,37 +1096,12 @@ private fun SmartFilterDialog(
                         onCommit = { onUpdate(filter.copy(excludedSuffixes = it)) },
                     )
 
-                    Text("内容筛选（需检查词条正文）", style = MaterialTheme.typography.titleSmall)
+                    Text("内容筛选", style = MaterialTheme.typography.titleSmall)
                     SwitchRow(
                         label = "筛除跳转单词（只有跳转、没有正文）",
                         checked = filter.excludeRedirectWords,
                         onChange = { onUpdate(filter.copy(excludeRedirectWords = it)) },
                     )
-                    if (filter.excludeRedirectWords) {
-                        val total = contentCheck.total
-                        val fraction = if (total > 0) {
-                            contentCheck.checked.toFloat() / total
-                        } else {
-                            0f
-                        }
-                        Text(
-                            text = when {
-                                contentCheck.running ->
-                                    "正在检查当前词典：${contentCheck.checked} / $total 条词条"
-                                total > 0 && contentCheck.checked >= total ->
-                                    "内容检查已完成：共 $total 条词条"
-                                total > 0 ->
-                                    "内容检查：${contentCheck.checked} / $total 条（暂停中，回到学习页继续）"
-                                else -> "内容检查：等待开始（只读短词条，大词典可能需要一会儿）"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
 
                     Text("熟悉度区间", style = MaterialTheme.typography.titleSmall)
                     StepperRow(

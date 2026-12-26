@@ -140,6 +140,41 @@ class StudySessionControllerTest {
     }
 
     @Test
+    fun `重现卡与其它重现卡尽量错开不连续扎堆`() = runBlocking {
+        val words = (1..16).map { "w$it" }
+        val f = fixture(*words.toTypedArray())
+        f.start()
+        // 依次学习前 5 个新词（跳过重现卡），每个新词各追加 2 张重现卡。
+        repeat(5) {
+            val nextFirst = f.controller.state.cards.indexOfFirst { !it.reappearance }
+            assertTrue(nextFirst >= 0)
+            f.controller.moveTo(nextFirst)
+            f.controller.perform(StudyAction.KNOWN, 1000L)
+        }
+        val cards = f.controller.state.cards
+        var run = 0
+        var maxRun = 0
+        for (card in cards) {
+            if (card.reappearance) {
+                run++
+                maxRun = maxOf(maxRun, run)
+            } else {
+                run = 0
+            }
+        }
+        assertTrue("连续重现卡过多: $maxRun", maxRun <= 2)
+        // 首次学习卡相对顺序不变（已学过的首次卡仍留在队列前半段）。
+        assertEquals(words, cards.filterNot { it.reappearance }.map { it.wordKey })
+        // 同词间隔仍满足下限。
+        for (word in words.take(5)) {
+            val indices = cards.indices.filter { cards[it].wordKey == word }
+            indices.zipWithNext().forEach { (first, second) ->
+                assertTrue("同词卡相邻: $indices", second - first >= 3)
+            }
+        }
+    }
+
+    @Test
     fun `重现卡认识不追加重现且清空后目标完成`() = runBlocking {
         val f = fixture("apple")
         f.start()

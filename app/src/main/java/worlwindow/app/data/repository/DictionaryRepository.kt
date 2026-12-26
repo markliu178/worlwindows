@@ -200,8 +200,17 @@ class DictionaryRepository(
         return checked > 0
     }
 
+    /** 学习词典是否还有未完成的跳转词判定（就绪前置条件）。 */
+    suspend fun hasPendingContentCheck(dictionaryId: String): Boolean =
+        entryDao.countEntriesPendingContentCheck(
+            dictionaryId,
+            REDIRECT_SCAN_MAX_ARTICLE_LENGTH,
+        ) > 0
+
     /**
-     * 纯跳转单词：该词头的全部词条都已检查且均为跳转；未检查的词条视为非跳转。
+     * 纯跳转单词：该词头的全部词条检查完成且均为跳转。
+     *
+     * 学习词典就绪时已完成一次性预处理，因此这里是完备的结论集合。
      *
      * 按词典缓存，检查写入或词典变化时失效（见 [redirectOnlyCache]）。
      */

@@ -303,7 +303,6 @@ fun SwipeableStudyCard(
         if (bottom != null && bottom.presentationId != shown?.presentationId) {
             key(bottom.presentationId) {
                 CardLayer(
-                    card = bottom,
                     offset = { Offset.Zero },
                 ) { content(bottom) }
             }
@@ -311,7 +310,6 @@ fun SwipeableStudyCard(
         if (shown != null) {
             key(shown.presentationId) {
                 CardLayer(
-                    card = shown,
                     offset = { if (ownerMatches) mainOffset else Offset.Zero },
                 ) { content(shown) }
             }
@@ -325,7 +323,6 @@ fun SwipeableStudyCard(
  */
 @Composable
 private fun CardLayer(
-    card: CardContent,
     offset: () -> Offset,
     content: @Composable () -> Unit,
 ) {
