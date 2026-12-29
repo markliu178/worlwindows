@@ -43,7 +43,7 @@ interface EntryContentLoader {
     suspend fun loadForDisplay(mdxUri: String, entries: List<EntryEntity>): List<EntryEntity>
 
     /**
-     * 内容检查：只给词条打上“已检查 / 纯跳转”等结论（[EntryEntity.contentFlags]），
+     * 内容检查：只给词条打上“已检查 / 无释义”等结论（[EntryEntity.contentFlags]），
      * 不提取释义、不写回词条的其它字段。读不到正文的词条保持未检查，下次再试。
      */
     suspend fun inspect(mdxUri: String, entries: List<EntryEntity>): List<EntryEntity>
@@ -63,8 +63,8 @@ class DictionaryRepository(
     private val entryDao = database.entryDao()
     private val importMutex = Mutex()
 
-    /** 纯跳转单词集合缓存：内容标记写入或词条被删除时整体清空。 */
-    private val redirectOnlyCache = ConcurrentHashMap<String, Set<String>>()
+    /** 无释义单词集合缓存：内容标记写入或词条被删除时整体清空。 */
+    private val noDefinitionCache = ConcurrentHashMap<String, Set<String>>()
 
     /**
      * 正在解析正文的词条（按词条 id）：查词页与详情页常同时请求同一个词，
@@ -137,7 +137,7 @@ class DictionaryRepository(
     suspend fun beginImport(dictionary: DictionaryEntity) = database.withTransaction {
         dictionaryDao.upsert(dictionary)
         entryDao.deleteByDictionary(dictionary.id)
-        redirectOnlyCache.clear()
+        noDefinitionCache.clear()
     }
 
     suspend fun appendEntries(entries: List<EntryEntity>) {
@@ -145,14 +145,13 @@ class DictionaryRepository(
         database.withTransaction { entryDao.insertAll(entries) }
     }
 
-    // ------------------------------------------------------ 内容检查（跳转词）
+    // ------------------------------------------------------ 内容检查（无释义）
 
     /**
-     * 分批检查词条内容（当前只识别纯跳转词），每批写回 [EntryEntity.contentFlags]。
+     * 分批检查词条内容（判定无释义），每批写回 [EntryEntity.contentFlags]。
      *
-     * 只读“已解析或足够短”的词条（见 [EntryDao.getEntriesPendingContentCheck]）：
-     * 跳转别名通常只有十几个字符，不必为极少数长跳转词条扫描整本词典。
-     * 已检查的标记落库，可随时取消、下次断点续查。
+     * SQL 层用宽松的压缩字节阈值预筛，读出原文后再按 ≤500 字符做精确判定
+     * （见 [EntryContentLoader.inspect]）。已检查的标记落库，可断点续查。
      *
      * @param onProgress 首批与每批完成后回调（已检查数 / 参与检查的词条总数）
      * @return 本次是否确实检查了词条（没有待检查词条或读取失败时为 false）
@@ -165,11 +164,11 @@ class DictionaryRepository(
         val dictionary = dictionaryDao.findById(dictionaryId) ?: return false
         val total = entryDao.countContentCheckCandidates(
             dictionaryId,
-            REDIRECT_SCAN_MAX_ARTICLE_LENGTH,
+            CONTENT_CHECK_SQL_MAX_BYTES,
         )
         var pending = entryDao.countEntriesPendingContentCheck(
             dictionaryId,
-            REDIRECT_SCAN_MAX_ARTICLE_LENGTH,
+            CONTENT_CHECK_SQL_MAX_BYTES,
         )
         onProgress(ContentCheckProgress(checked = total - pending, total = total))
         var checked = 0
@@ -177,7 +176,7 @@ class DictionaryRepository(
             currentCoroutineContext().ensureActive()
             val page = entryDao.getEntriesPendingContentCheck(
                 dictionaryId,
-                REDIRECT_SCAN_MAX_ARTICLE_LENGTH,
+                CONTENT_CHECK_SQL_MAX_BYTES,
                 CONTENT_CHECK_BATCH_SIZE,
             )
             if (page.isEmpty()) break
@@ -192,7 +191,7 @@ class DictionaryRepository(
             }
             // 一条也写不进去说明正文读不出来：停止本次检查，下次再试（避免死循环）。
             if (written == 0) break
-            redirectOnlyCache.clear()
+            noDefinitionCache.clear()
             pending -= written
             checked += written
             onProgress(ContentCheckProgress(checked = total - pending, total = total))
@@ -200,25 +199,31 @@ class DictionaryRepository(
         return checked > 0
     }
 
-    /** 学习词典是否还有未完成的跳转词判定（就绪前置条件）。 */
+    /** 学习词典是否还有未完成的内容检查（就绪前置条件）。 */
     suspend fun hasPendingContentCheck(dictionaryId: String): Boolean =
         entryDao.countEntriesPendingContentCheck(
             dictionaryId,
-            REDIRECT_SCAN_MAX_ARTICLE_LENGTH,
+            CONTENT_CHECK_SQL_MAX_BYTES,
         ) > 0
 
     /**
-     * 纯跳转单词：该词头的全部词条检查完成且均为跳转。
+     * 无释义单词：该词头的全部词条检查完成且均为无释义。
      *
      * 学习词典就绪时已完成一次性预处理，因此这里是完备的结论集合。
      *
-     * 按词典缓存，检查写入或词典变化时失效（见 [redirectOnlyCache]）。
+     * 按词典缓存，检查写入或词典变化时失效（见 [noDefinitionCache]）。
      */
-    suspend fun getRedirectOnlyWordKeys(dictionaryId: String): Set<String> {
-        redirectOnlyCache[dictionaryId]?.let { return it }
-        val words = entryDao.getRedirectOnlyWordKeys(dictionaryId).toHashSet()
-        redirectOnlyCache[dictionaryId] = words
+    suspend fun getNoDefinitionWordKeys(dictionaryId: String): Set<String> {
+        noDefinitionCache[dictionaryId]?.let { return it }
+        val words = entryDao.getNoDefinitionWordKeys(dictionaryId).toHashSet()
+        noDefinitionCache[dictionaryId] = words
         return words
+    }
+
+    /** 清空全部旧内容检查结论（口径变更或测试期重跑检查）。 */
+    suspend fun resetContentFlags() {
+        entryDao.clearContentFlags()
+        noDefinitionCache.clear()
     }
 
     /** 内容检查版本（已检查词条数）：标记位变化时筛选统计缓存据此失效。 */
@@ -232,14 +237,14 @@ class DictionaryRepository(
     suspend fun markFailed(id: String, updatedAt: Long) = database.withTransaction {
         entryDao.deleteByDictionary(id)
         dictionaryDao.updateParseStatus(id, ParseStatus.FAILED.name, 0, updatedAt)
-        redirectOnlyCache.clear()
+        noDefinitionCache.clear()
     }
 
     /** entries 依赖外键级联删除；word_progress 无此外键，因此完整保留。 */
     suspend fun deleteById(id: String): DictionaryEntity? = database.withTransaction {
         val dictionary = dictionaryDao.findById(id)
         if (dictionary != null) dictionaryDao.deleteById(id)
-        redirectOnlyCache.clear()
+        noDefinitionCache.clear()
         dictionary
     }
 
@@ -682,12 +687,10 @@ class DictionaryRepository(
         const val CONTENT_TAG = "CONTENT"
 
         /**
-         * 跳转词检查只读不超过该长度的短词条。
-         *
-         * 真正的 `@@@LINK=` 别名通常只有十几个字符，加上 HTML 包装也远小于此值；
-         * 长词条几乎不可能是纯跳转，不值得为它读整本词典。
+         * SQL 预筛的压缩字节上限：articleLength 是 MDX 压缩后字节数，并非正文字符数。
+         * 取宽松值以保证解压后 ≤500 字符的词条都能进入精确判定，同时避免全库读取。
          */
-        const val REDIRECT_SCAN_MAX_ARTICLE_LENGTH = 200
+        const val CONTENT_CHECK_SQL_MAX_BYTES = 1024
 
         /** 每批检查的词条数（一批只打开一次 MDX）。 */
         const val CONTENT_CHECK_BATCH_SIZE = 200

@@ -27,6 +27,12 @@ object FamiliarityRules {
     const val FIRST_KNOWN_DELTA = 1
     const val VERY_FAMILIAR_DELTA = 15
 
+    /** 异日复习首卡按「操作后熟悉度」分档生成当日重现卡：≤3 → 2 张，4..5 → 1 张，>5 → 0 张（计划 m）。 */
+    const val CROSS_DAY_LOW_FAMILIARITY_MAX = 3
+    const val CROSS_DAY_MID_FAMILIARITY_MAX = 5
+    const val CROSS_DAY_REAPPEARANCE_ON_LOW = 2
+    const val CROSS_DAY_REAPPEARANCE_ON_MID = 1
+
     /** 熟悉度对应的保底间隔天数（SM-2 的间隔下限；沿用需求 七.10 的阶梯）。 */
     fun reviewIntervalDays(familiarity: Int): Int = when {
         familiarity <= -3 -> 1
@@ -44,14 +50,35 @@ object FamiliarityRules {
      * @param before 操作前进度；null 表示全局从未学过（初始熟悉度 [INITIAL]）。
      * @param action 操作；[StudyAction.QUICK_LEARN] 等同右滑“认识”（需求 七.8）。
      * @param reappearance 是否当日重现卡（当日已操作过的卡也算，例如“今日内容复习”）。
+     * @param crossDayReview 是否异日复习首卡（跨日到期复习的第一张卡，与 [reappearance] 互斥）；
+     * 为 true 时按操作后熟悉度分档生成当日新重现卡（计划 m）。
      */
     fun transition(
         before: WordProgressSnapshot?,
         action: StudyAction,
         reappearance: Boolean,
+        crossDayReview: Boolean = false,
     ): Transition {
         val familiarityBefore = before?.familiarity ?: INITIAL
         val remainingBefore = before?.remainingToday ?: 0
+        if (crossDayReview) {
+            val familiarity = when (action) {
+                StudyAction.KNOWN, StudyAction.QUICK_LEARN -> familiarityBefore + FIRST_KNOWN_DELTA
+                StudyAction.UNKNOWN -> MIN
+                StudyAction.VERY_FAMILIAR -> familiarityBefore + VERY_FAMILIAR_DELTA
+            }
+            val remaining = when {
+                familiarity <= CROSS_DAY_LOW_FAMILIARITY_MAX -> CROSS_DAY_REAPPEARANCE_ON_LOW
+                familiarity <= CROSS_DAY_MID_FAMILIARITY_MAX -> CROSS_DAY_REAPPEARANCE_ON_MID
+                else -> 0
+            }
+            return Transition(
+                familiarity = familiarity,
+                remainingToday = remaining,
+                everMarkedVeryFamiliar = action == StudyAction.VERY_FAMILIAR ||
+                    (before?.everMarkedVeryFamiliar ?: false),
+            )
+        }
         return when (action) {
             StudyAction.KNOWN, StudyAction.QUICK_LEARN ->
                 if (reappearance) {

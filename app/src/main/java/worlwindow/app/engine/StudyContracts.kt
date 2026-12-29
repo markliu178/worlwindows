@@ -91,7 +91,7 @@ interface StudyDataProvider {
     /**
      * 词典全部单词（wordKey，词典原顺序，按单词去重）。
      *
-     * [filter] 的内容类条件（如筛除跳转词）在数据层生效：未检查的词条默认保留。
+     * [filter] 的内容类条件（如筛除无释义单词）在数据层生效：未检查或超长词条默认保留。
      */
     suspend fun dictionaryWordKeys(dictionaryId: String, filter: SmartFilter): List<String>
 

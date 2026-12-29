@@ -106,8 +106,16 @@ class StudySessionController(
         val before = progress.findProgress(card.wordKey)
         // 当日已操作过的卡按重现卡规则处理（含“今日内容复习”中的重复操作）。
         val reappearance = card.reappearance || before?.lastActionEpochDay == today
-        val transition = FamiliarityRules.transition(before, action, reappearance)
+        // 跨日到期复习的首卡：非当日重现卡且此前已学过，按计划 m 分档生成当日新重现卡。
+        val crossDayReview = !reappearance && before != null
+        val transition = FamiliarityRules.transition(
+            before = before,
+            action = action,
+            reappearance = reappearance,
+            crossDayReview = crossDayReview,
+        )
         // SM-2 长期排期：熟悉度规则决定“学多少”，调度器决定“多久后再见”。
+        // 跨日复习首卡不是当日重现卡，仍走正常的 SM-2 间隔增长。
         val schedule = scheduler.schedule(
             before = before,
             action = action,

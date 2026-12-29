@@ -79,6 +79,13 @@ class SettingsRepository(
     suspend fun setSrsAlgorithmVersion(version: Int) =
         put(SettingsKeys.SRS_ALGORITHM_VERSION, version.toString())
 
+    /** 内容检查口径版本（变化时重跑词条检查）。 */
+    suspend fun contentCheckVersion(): Int =
+        settingDao.get(SettingsKeys.CONTENT_CHECK_VERSION)?.toIntOrNull() ?: 1
+
+    suspend fun setContentCheckVersion(version: Int) =
+        put(SettingsKeys.CONTENT_CHECK_VERSION, version.toString())
+
     /** 智能筛选器整体保存；各项范围会被校正，长度与熟悉度区间保证下限 ≤ 上限。 */
     suspend fun setSmartFilter(filter: SmartFilterSettings) {
         val normalized = normalizeFilter(filter)
@@ -94,8 +101,8 @@ class SettingsRepository(
         put(SettingsKeys.FILTER_EXCLUDED_PREFIXES, normalized.excludedPrefixes)
         put(SettingsKeys.FILTER_EXCLUDED_SUFFIXES, normalized.excludedSuffixes)
         put(
-            SettingsKeys.FILTER_EXCLUDE_REDIRECT_WORDS,
-            normalized.excludeRedirectWords.toString(),
+            SettingsKeys.FILTER_EXCLUDE_NO_DEFINITION_WORDS,
+            normalized.excludeNoDefinitionWords.toString(),
         )
     }
 
@@ -371,9 +378,12 @@ class SettingsRepository(
                 ?.filter { it.isNotEmpty() && it != "\r" }
                 ?.joinToString("'")
                 ?: defaultFilter.excludedSuffixes,
-            excludeRedirectWords = values.boolean(
-                SettingsKeys.FILTER_EXCLUDE_REDIRECT_WORDS,
-                defaultFilter.excludeRedirectWords,
+            excludeNoDefinitionWords = values.boolean(
+                SettingsKeys.FILTER_EXCLUDE_NO_DEFINITION_WORDS,
+                values.boolean(
+                    SettingsKeys.FILTER_EXCLUDE_REDIRECT_WORDS,
+                    defaultFilter.excludeNoDefinitionWords,
+                ),
             ),
         )
 

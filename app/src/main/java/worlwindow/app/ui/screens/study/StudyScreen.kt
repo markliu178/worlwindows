@@ -268,7 +268,7 @@ fun StudyScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("筛选器（字符 / 长度 / 开头结尾 / 熟悉度 / 跳转词）")
+                    Text("筛选器（字符 / 长度 / 开头结尾 / 熟悉度 / 无释义）")
                 }
                 SliderRow(
                     label = "自动推进间隔",
@@ -1098,9 +1098,9 @@ private fun SmartFilterDialog(
 
                     Text("内容筛选", style = MaterialTheme.typography.titleSmall)
                     SwitchRow(
-                        label = "筛除跳转单词（只有跳转、没有正文）",
-                        checked = filter.excludeRedirectWords,
-                        onChange = { onUpdate(filter.copy(excludeRedirectWords = it)) },
+                        label = "筛除无释义单词（跳转 / Refer to / 无中文）",
+                        checked = filter.excludeNoDefinitionWords,
+                        onChange = { onUpdate(filter.copy(excludeNoDefinitionWords = it)) },
                     )
 
                     Text("熟悉度区间", style = MaterialTheme.typography.titleSmall)

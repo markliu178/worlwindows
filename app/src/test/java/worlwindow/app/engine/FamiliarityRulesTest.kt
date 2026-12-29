@@ -147,4 +147,70 @@ class FamiliarityRulesTest {
         )
         assertTrue(result.everMarkedVeryFamiliar)
     }
+
+    // ------------------------------------------------------------ 异日复习分档（计划 m）
+
+    @Test
+    fun `异日复习操作后熟悉度小于等于3时生成2张重现卡`() {
+        val low = FamiliarityRules.transition(
+            WordProgressSnapshot("w", familiarity = 1, remainingToday = 3),
+            StudyAction.KNOWN,
+            reappearance = false,
+            crossDayReview = true,
+        )
+        assertEquals(2, low.familiarity)
+        assertEquals(2, low.remainingToday)
+
+        val unknown = FamiliarityRules.transition(
+            WordProgressSnapshot("w", familiarity = 10),
+            StudyAction.UNKNOWN,
+            reappearance = false,
+            crossDayReview = true,
+        )
+        assertEquals(FamiliarityRules.MIN, unknown.familiarity)
+        assertEquals(2, unknown.remainingToday)
+    }
+
+    @Test
+    fun `异日复习操作后熟悉度为4或5时生成1张重现卡`() {
+        val four = FamiliarityRules.transition(
+            WordProgressSnapshot("w", familiarity = 3),
+            StudyAction.KNOWN,
+            reappearance = false,
+            crossDayReview = true,
+        )
+        assertEquals(4, four.familiarity)
+        assertEquals(1, four.remainingToday)
+
+        val five = FamiliarityRules.transition(
+            WordProgressSnapshot("w", familiarity = 4),
+            StudyAction.QUICK_LEARN,
+            reappearance = false,
+            crossDayReview = true,
+        )
+        assertEquals(5, five.familiarity)
+        assertEquals(1, five.remainingToday)
+    }
+
+    @Test
+    fun `异日复习操作后熟悉度大于5时不生成重现卡`() {
+        val six = FamiliarityRules.transition(
+            WordProgressSnapshot("w", familiarity = 5),
+            StudyAction.KNOWN,
+            reappearance = false,
+            crossDayReview = true,
+        )
+        assertEquals(6, six.familiarity)
+        assertEquals(0, six.remainingToday)
+
+        val veryFamiliar = FamiliarityRules.transition(
+            WordProgressSnapshot("w", familiarity = 5),
+            StudyAction.VERY_FAMILIAR,
+            reappearance = false,
+            crossDayReview = true,
+        )
+        assertEquals(20, veryFamiliar.familiarity)
+        assertEquals(0, veryFamiliar.remainingToday)
+        assertTrue(veryFamiliar.everMarkedVeryFamiliar)
+    }
 }

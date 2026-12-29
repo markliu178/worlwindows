@@ -22,6 +22,7 @@ import worlwindow.app.data.repository.toSnapshot
 import worlwindow.app.data.saf.StorageAccess
 import worlwindow.app.data.search.HeadwordIndexStore
 import worlwindow.app.data.search.SearchHistoryStore
+import worlwindow.app.data.session.ActiveStudySession
 import worlwindow.app.data.session.FilterStatsCache
 import worlwindow.app.data.session.StudySessionCache
 import worlwindow.app.data.session.TemporaryReviewHolder
@@ -124,6 +125,9 @@ class AppContainer(context: Context) {
 
     /** 词表发起的临时复习队列：与每日目标会话隔离，进程内有效。 */
     val temporaryReviewHolder: TemporaryReviewHolder = TemporaryReviewHolder()
+
+    /** 进行中的卡片学习会话：锁定会话日，跨 00:00 不自动结算。 */
+    val activeStudySession: ActiveStudySession = ActiveStudySession()
 
     /** 智能筛选统计缓存：只在筛选设置/词典集合变化时重新过滤。 */
     val filterStatsCache: FilterStatsCache = FilterStatsCache(appContext)
@@ -270,6 +274,7 @@ class AppContainer(context: Context) {
             dictionaryRepository.recoverInterruptedImports()
             backfillDictionaryResourceFolders()
             resetCachesForNewSrsIfNeeded()
+            resetContentFlagsForNewCheckIfNeeded()
         }
     }
 
@@ -284,6 +289,15 @@ class AppContainer(context: Context) {
         studySessionCache.clear()
         filterStatsCache.clear()
         settingsRepository.setSrsAlgorithmVersion(SRS_ALGORITHM_VERSION)
+    }
+
+    /** 内容检查口径升级为「无释义（含无中文）」后，清一次旧结论并重跑检查。 */
+    private suspend fun resetContentFlagsForNewCheckIfNeeded() {
+        if (settingsRepository.contentCheckVersion() >= CONTENT_CHECK_VERSION) return
+        dictionaryRepository.resetContentFlags()
+        studySessionCache.clear()
+        filterStatsCache.clear()
+        settingsRepository.setContentCheckVersion(CONTENT_CHECK_VERSION)
     }
 
     /**
@@ -324,6 +338,9 @@ class AppContainer(context: Context) {
         /** 当前学习算法版本（SM-2 = 2）；升级时清空旧缓存。 */
         private const val SRS_ALGORITHM_VERSION = 2
 
+        /** 内容检查口径版本（2 = 无释义：跳转 / Refer to / 无中文）。 */
+        private const val CONTENT_CHECK_VERSION = 2
+
         @Volatile
         private var instance: AppContainer? = null
 
@@ -348,8 +365,8 @@ private class RepositoryStudyDataProvider(
 
     override suspend fun dictionaryWordKeys(dictionaryId: String, filter: SmartFilter): List<String> {
         val words = dictionaries.getDictionaryWordKeys(dictionaryId)
-        if (!filter.excludeRedirectWords) return words
-        val excluded = dictionaries.getRedirectOnlyWordKeys(dictionaryId)
+        if (!filter.excludeNoDefinitionWords) return words
+        val excluded = dictionaries.getNoDefinitionWordKeys(dictionaryId)
         return if (excluded.isEmpty()) words else words.filterNot { it in excluded }
     }
 

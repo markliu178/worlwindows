@@ -26,7 +26,7 @@ class SessionManager(
      *   不能因为整场会话没学完就被拉回次日；
      * - 完全未操作的目标卡：不产生进度，仍算“从未学过”，继续进入新学池。
      *
-     * 无后台权限时，由 UI 在前台到点或下次打开应用时调用（需求 六.6）。
+     * 卡片会话进行中时结算延后到退出卡片页执行；其余情况由 UI 在前台或下次打开应用时调用（需求 六.6）。
      */
     suspend fun settleIfNeeded(todayEpochDay: Long) {
         val unsettled = sessions.unsettledBefore(todayEpochDay)
@@ -39,7 +39,9 @@ class SessionManager(
                     !DailyGoalEvaluator.isWordCompleted(snapshot, session.dateEpochDay)
             }
             if (operatedWords.isNotEmpty()) {
-                data.pullReviewForward(operatedWords, session.dateEpochDay + 1)
+                // 跨 00:00 后可能到退出卡片页才结算，提前目标日不得早于结算当天。
+                val targetDay = maxOf(session.dateEpochDay + 1, todayEpochDay)
+                data.pullReviewForward(operatedWords, targetDay)
             }
             sessions.saveSession(session.copy(settled = true))
         }
@@ -50,8 +52,8 @@ class SessionManager(
      *
      * 当日已存在且未被要求重建时保持原目标队列：
      * 学习中断的恢复沿用原队列，不因设置变化重建（需求 六.8）。
-     * [forceRegenerate] 由 UI 在“当日尚未开始学习（无目标缓存且无完成记录）”时传入，
-     * 保证修改筛选器/目标后，未开始的当日队列按最新设置生成。
+     * [forceRegenerate] 在“当日尚未开始学习”或“筛选条件变化”时传入，
+     * 保证队列按最新设置重新生成（不合格词从一开始就不入队）。
      */
     suspend fun ensureTodayPlan(
         todayEpochDay: Long,
@@ -105,24 +107,6 @@ class SessionManager(
         val updated = snapshot.copy(completedCount = completed)
         sessions.saveSession(updated)
         return updated
-    }
-
-    /**
-     * 筛选器收紧后从当日目标队列移除被删除进度的单词，并重算完成数。
-     * 词表/进度的删除由调用方完成；这里只保证会话快照不再引用它们。
-     */
-    suspend fun removeWordsFromToday(
-        todayEpochDay: Long,
-        wordKeys: Collection<String>,
-    ): SessionSnapshot? {
-        val session = sessions.findSession(todayEpochDay) ?: return null
-        if (wordKeys.isEmpty()) return session
-        val removed = wordKeys.toSet()
-        val goalWords = session.goalWords.filterNot { it in removed }
-        if (goalWords.size == session.goalWords.size) return session
-        val updated = session.copy(goalWords = goalWords, plannedTotal = goalWords.size)
-        sessions.saveSession(updated)
-        return refreshCompletion(updated, todayEpochDay)
     }
 
     /** 每日目标是否完成（需求 六.4）。 */

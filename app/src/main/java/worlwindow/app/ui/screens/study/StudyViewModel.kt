@@ -41,12 +41,12 @@ import worlwindow.app.util.AppLog
 import worlwindow.app.util.TimeUtils
 import kotlin.random.Random
 
-/** 学习词典跳转词预处理状态（就绪前置条件，一次性完成）。 */
+/** 学习词典无释义检查预处理状态（就绪前置条件，一次性完成）。 */
 data class ContentCheckState(
     val running: Boolean = false,
     val checked: Int = 0,
     val total: Int = 0,
-    /** 仍有未完成的跳转词判定；完成前不允许进入学习。 */
+    /** 仍有未完成的无释义判定；完成前不允许进入学习。 */
     val pending: Boolean = false,
     /** 词典正文读取失败，需要重试。 */
     val failed: Boolean = false,
@@ -143,7 +143,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     /** 最近一次生效的筛选器：设置流是异步的，比较时同步维护。 */
     private var currentFilter: SmartFilterSettings? = null
 
-    /** 筛选条件或预处理结论变化后需要刷新词表。 */
+    /** 最近一次生效的筛选签名；变化时按新条件重建当日队列与缓存。 */
+    private var lastFilterSignature: String? = null
+
+    /** 预处理结论变化后需要刷新词表。 */
     private var filterChangePending = false
 
     /** 学习词典就绪前置预处理状态（一次性完成，无后台常驻任务）。 */
@@ -244,46 +247,28 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setSmartFilter(filter) }
     }
 
-    /**
-     * 筛选条件变更后立刻生效：把不符合当前完整筛选条件的单词从今日目标队列
-     * 和学习缓存中移除；已产生的学习进度原样保留，不做任何删除或提示。
-     */
-    private suspend fun enforceFilterOnCurrentQueue(filter: SmartFilterSettings) {
-        val dictionaryId = latestSettings.studyDictionaryId ?: return
-        val today = TimeUtils.todayEpochDay()
-        val engineFilter = filter.toEngineFilter()
-        val session = sessionManager.todaySnapshot(today) ?: latestSession ?: return
-        val cached = cache.restore(today, dictionaryId)
-        val candidates = LinkedHashSet<String>().apply {
-            addAll(session.goalWords)
-            cached?.queueWords?.let { addAll(it) }
-        }
-        if (candidates.isEmpty()) return
-        val familiarities = withContext(Dispatchers.IO) {
-            container.progressRepository.getAll().associate { it.wordKey to it.familiarity }
-        }
-        val redirectExcluded = if (filter.excludeRedirectWords) {
-            withContext(Dispatchers.IO) { dictionaryRepository.getRedirectOnlyWordKeys(dictionaryId) }
-        } else {
-            emptySet()
-        }
-        val toRemove = candidates.filterTo(LinkedHashSet()) { word ->
-            !SmartFilterEvaluator.matches(word, familiarities[word], engineFilter) ||
-                word in redirectExcluded
-        }
-        if (toRemove.isEmpty()) return
-        sessionManager.removeWordsFromToday(today, toRemove)
-        cache.restore(today, dictionaryId)?.let { current ->
-            cache.save(current.updatedWords(removed = toRemove))
-        }
-    }
+    /** 筛选签名：任一条件变化即按新条件重建当日队列与缓存。 */
+    private fun filterSignature(filter: SmartFilterSettings): String = listOf(
+        filter.maxSpaces,
+        filter.maxHyphens,
+        filter.maxApostrophes,
+        filter.maxOtherChars,
+        filter.maxDigits,
+        filter.minLength,
+        filter.maxLength,
+        filter.minFamiliarity,
+        filter.maxFamiliarity,
+        filter.excludedPrefixes,
+        filter.excludedSuffixes,
+        filter.excludeNoDefinitionWords,
+    ).joinToString("|")
 
-    // ------------------------------------------------------- 学习词典就绪预处理（跳转词）
+    // ------------------------------------------------------- 学习词典就绪预处理（无释义）
 
     /**
-     * 学习词典就绪时一次性完成跳转词判定，结论落库到 contentFlags（可断点续跑）。
+     * 学习词典就绪时一次性完成无释义判定，结论落库到 contentFlags（可断点续跑）。
      *
-     * 完成后跳转排除集合与结构条件一样是确定值，不再有后台任务或事后删除流程。
+     * 完成后排除集合与结构条件一样是确定值，队列从源头按该集合生成，不再事后删除。
      * 返回 true 表示预处理已完成，可以生成学习队列。
      */
     private suspend fun ensureStudyDictionaryPreprocessed(dictionaryId: String): Boolean {
@@ -682,8 +667,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         if (it.id == currentId) -1 else it.priority
                     }
                     val engineFilter = latestSettings.smartFilter.toEngineFilter()
-                    val redirectExcluded = if (engineFilter.excludeRedirectWords && currentId != null) {
-                        dictionaryRepository.getRedirectOnlyWordKeys(currentId)
+                    val noDefinitionExcluded = if (
+                        engineFilter.excludeNoDefinitionWords && currentId != null
+                    ) {
+                        dictionaryRepository.getNoDefinitionWordKeys(currentId)
                     } else {
                         emptySet()
                     }
@@ -694,8 +681,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                 it.intervalDays > 0
                         }
                         .filter {
-                            it.wordKey !in redirectExcluded &&
-                                SmartFilterEvaluator.matches(it.wordKey, it.familiarity, engineFilter)
+                            it.wordKey !in noDefinitionExcluded &&
+                                SmartFilterEvaluator.matchesStructure(it.wordKey, engineFilter)
                         }
                     if (progress.isEmpty()) return@withContext emptyList()
 
@@ -762,23 +749,35 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * 刷新全页状态：结算 → 当日目标会话 → a/b、x/y、筛选统计。
      *
-     * 当日尚未开始学习（无目标缓存且无完成记录）时允许按最新设置重建队列；
-     * 已开始的队列保持不变，用于中断恢复（需求 六.8）。
+     * 当日尚未开始学习（无目标缓存且无完成记录）或筛选条件变化时按最新设置重建队列；
+     * 其余情况已开始的队列保持不变，用于中断恢复（需求 六.8）。
      */
     private suspend fun refresh(settings: AppSettings, dicts: List<DictionarySummary>) {
         latestSettings = settings
         currentFilter = settings.smartFilter
         val today = TimeUtils.todayEpochDay()
 
+        // 卡片会话进行中（可能跨 00:00）：结算与次日计划生成统一延后到退出卡片页。
+        if (container.activeStudySession.isActive) return
+
         // 00:00 未完成自动结算（前台到点或下次打开时检查，需求 六.6）。
         sessionManager.settleIfNeeded(today)
+
+        // 筛选条件变化：先清缓存、强制重建当日队列，不合格词从一开始就不入队。
+        val signature = filterSignature(settings.smartFilter)
+        val filterChanged = lastFilterSignature != null && lastFilterSignature != signature
+        lastFilterSignature = signature
+        if (filterChanged) {
+            cache.clear()
+            filterChangePending = true
+        }
 
         val filter = settings.smartFilter.toEngineFilter()
         val studyDictionaryId = settings.studyDictionaryId
         val selected = dicts.firstOrNull { it.id == studyDictionaryId }
         val ready = selected?.status == ParseStatus.READY && studyDictionaryId != null
 
-        // 学习词典就绪前置条件：一次性完成跳转词判定，完成后才生成队列与统计。
+        // 学习词典就绪前置条件：一次性完成无释义检查，完成后才生成队列与统计。
         val preprocessed = if (ready && studyDictionaryId != null) {
             ensureStudyDictionaryPreprocessed(studyDictionaryId)
         } else {
@@ -796,7 +795,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         !existing.completionCelebrated &&
                         existing.extraCount == 0
                     )
-            val forceRegenerate = untouched && cached?.mode != StudyMode.GOAL
+            val forceRegenerate = filterChanged || (untouched && cached?.mode != StudyMode.GOAL)
             sessionManager.ensureTodayPlan(
                 todayEpochDay = today,
                 dictionaryId = dictionaryId,
@@ -831,14 +830,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        var refreshed = (adjustment?.session ?: session)
+        val refreshed = (adjustment?.session ?: session)
             ?.let { sessionManager.refreshCompletion(it, today) }
-        if (refreshed != null && studyDictionaryId != null) {
-            enforceFilterOnCurrentQueue(settings.smartFilter)
-            refreshed = sessionManager.todaySnapshot(today)
-                ?.let { sessionManager.refreshCompletion(it, today) }
-                ?: refreshed
-        }
         latestSession = refreshed
 
         val completed = refreshed?.let { sessionManager.isGoalCompleted(it, today) } ?: false

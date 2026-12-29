@@ -278,7 +278,7 @@ class StudySessionControllerTest {
     }
 
     @Test
-    fun `操作前熟悉度大于15时首次认识只重现1次`() = runBlocking {
+    fun `异日复习后熟悉度大于5时不生成当日重现卡`() = runBlocking {
         val f = fixture("apple")
         f.progress.data["apple"] = WordProgressSnapshot(
             wordKey = "apple",
@@ -290,8 +290,9 @@ class StudySessionControllerTest {
         f.start()
         f.controller.perform(StudyAction.KNOWN, 1000)
         assertEquals(17, f.progress.data["apple"]!!.familiarity)
-        assertEquals(1, f.progress.data["apple"]!!.remainingToday)
-        assertEquals(2, f.controller.state.cards.size)
+        // 计划 m：异日复习首卡按操作后熟悉度分档，>5 不再生成当日重现卡。
+        assertEquals(0, f.progress.data["apple"]!!.remainingToday)
+        assertEquals(1, f.controller.state.cards.size)
         // 展示文本沿用已有记录
         assertEquals("Apple", f.progress.data["apple"]!!.displayWord)
     }
@@ -477,5 +478,63 @@ class StudySessionControllerTest {
         // 很熟悉后当日重现被移除，队列中不再有该词
         assertFalse(f.controller.state.cards.drop(f.controller.state.currentIndex)
             .any { it.wordKey == "apple" })
+    }
+
+    // ------------------------------------------------------------ 异日复习分档（计划 m）
+
+    private fun crossDayFixture(word: String, familiarityBefore: Int): Fixture {
+        val f = Fixture(listOf(word))
+        f.progress.data[word] = WordProgressSnapshot(
+            wordKey = word,
+            familiarity = familiarityBefore,
+            remainingToday = 0,
+            lastActionEpochDay = TODAY,
+            nextReviewEpochDay = TODAY + 1,
+            efactor = ReviewScheduler.DEFAULT_EFACTOR,
+            intervalDays = 2,
+        )
+        return f
+    }
+
+    private suspend fun Fixture.startOn(epochDay: Long): StudySessionState {
+        val daySession = session.copy(dateEpochDay = epochDay)
+        return controller.start(daySession, mode, daySession.goalWords)
+    }
+
+    @Test
+    fun `异日复习后熟悉度小于等于3时插入2张当日重现卡且SM2正常增长`() = runBlocking {
+        val f = crossDayFixture("apple", familiarityBefore = 1)
+        val state = f.startOn(TODAY + 1)
+        assertFalse(state.currentCard!!.reappearance)
+        val after = f.controller.perform(StudyAction.KNOWN, 1000)
+        assertEquals(2, f.progress.data["apple"]!!.familiarity)
+        assertEquals(2, f.progress.data["apple"]!!.remainingToday)
+        assertEquals(2, after.cards.count { it.reappearance })
+        assertEquals(3, after.cards.count { it.wordKey == "apple" })
+        // 跨日复习首卡不属于当日重现卡，长期间隔照常按 SM-2 增长。
+        assertTrue(f.progress.data["apple"]!!.intervalDays >= 5)
+    }
+
+    @Test
+    fun `异日复习后熟悉度大于5时不插入当日重现卡`() = runBlocking {
+        val f = crossDayFixture("apple", familiarityBefore = 5)
+        f.startOn(TODAY + 1)
+        val after = f.controller.perform(StudyAction.KNOWN, 1000)
+        assertEquals(6, f.progress.data["apple"]!!.familiarity)
+        assertEquals(0, f.progress.data["apple"]!!.remainingToday)
+        assertEquals(0, after.cards.count { it.reappearance })
+        assertEquals(1, after.cards.count { it.wordKey == "apple" })
+        assertTrue(f.progress.data["apple"]!!.intervalDays >= 7)
+    }
+
+    @Test
+    fun `异日复习点不认识后熟悉度为负3时插入2张当日重现卡`() = runBlocking {
+        val f = crossDayFixture("apple", familiarityBefore = 8)
+        f.startOn(TODAY + 1)
+        val after = f.controller.perform(StudyAction.UNKNOWN, 1000)
+        assertEquals(-3, f.progress.data["apple"]!!.familiarity)
+        assertEquals(2, f.progress.data["apple"]!!.remainingToday)
+        assertEquals(2, after.cards.count { it.reappearance })
+        assertEquals(TODAY + 2, f.progress.data["apple"]!!.nextReviewEpochDay)
     }
 }

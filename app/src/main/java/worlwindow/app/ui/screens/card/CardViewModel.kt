@@ -37,13 +37,10 @@ import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.QuickButton
-import worlwindow.app.data.settings.toEngineFilter
 import worlwindow.app.data.settings.toSrsConfig
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.engine.QuickLearnController
 import worlwindow.app.engine.SessionSnapshot
-import worlwindow.app.engine.SmartFilter
-import worlwindow.app.engine.SmartFilterEvaluator
 import worlwindow.app.engine.StudyAction
 import worlwindow.app.engine.StudyCard
 import worlwindow.app.engine.StudyMode
@@ -833,8 +830,28 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             // 等在途的学习操作落库：否则返回后 ViewModel 被清理，最后一次写入会被取消。
             withTimeoutOrNull(EXIT_DRAIN_TIMEOUT_MS) { actionMutex.withLock { } }
             persistCacheAsync()
+            settleOnExit()
             audioRepository.release()
             sendExitEvent()
+        }
+    }
+
+    /**
+     * 退出卡片学习界面时结算跨日会话（计划 n）。
+     *
+     * 结算后清除活跃标记，学习页恢复时 [worlwindow.app.ui.screens.study.StudyViewModel.refresh]
+     * 会在已结算的基础上生成次日计划，保证「先结算、后建计划」的顺序。
+     * 幂等：同日退出时 unsettledBefore 为空；异常清理路径也可能再次调用。
+     */
+    private suspend fun settleOnExit() {
+        val sessionDay = container.activeStudySession.sessionEpochDay ?: return
+        try {
+            val exitDay = TimeUtils.todayEpochDay()
+            sessionManager.settleIfNeeded(exitDay)
+            // 会话跨日时，会话日缓存不再适用于退出当天。
+            if (exitDay > sessionDay) cache.clear()
+        } finally {
+            container.activeStudySession.end()
         }
     }
 
@@ -852,6 +869,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             // 进程被杀等非返回键退出路径：同样保存缓存并释放播放器。
             persistCacheAsync()
         }
+        // 非正常退出路径（ViewModel 被清理）同样结算并解除冻结，用 appScope 避免协程取消。
+        container.appScope.launch { settleOnExit() }
         audioRepository.release()
         super.onCleared()
     }
@@ -885,33 +904,13 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         container.appScope.launch { cache.save(snapshot) }
     }
 
-    /** 学习前最后一道防线：任何入口（含恢复缓存与临时复习）都按完整筛选条件再核验一次。 */
-    private suspend fun filteredQueue(
-        queue: List<String>,
-        dictionaryId: String?,
-        filter: SmartFilter,
-    ): List<String> {
-        if (queue.isEmpty()) return emptyList()
-        val familiarities = withContext(Dispatchers.IO) {
-            progressRepository.getAll().associate { it.wordKey to it.familiarity }
-        }
-        val redirectExcluded = if (filter.excludeRedirectWords && dictionaryId != null) {
-            withContext(Dispatchers.IO) { dictionaryRepository.getRedirectOnlyWordKeys(dictionaryId) }
-        } else {
-            emptySet()
-        }
-        return queue.filter { word ->
-            word !in redirectExcluded &&
-                SmartFilterEvaluator.matches(word, familiarities[word], filter)
-        }
-    }
-
     private suspend fun setup() {
         settings = settingsRepository.load()
         // SM-2 参数：进入会话时应用一次，设置变化时在下面的观察者中实时同步。
         controller.configureSrs(settings.toSrsConfig())
         today = TimeUtils.todayEpochDay()
-        sessionManager.settleIfNeeded(today)
+        // 锁定会话日：跨 00:00 仍归属该日，结算与次日计划延后到退出卡片页。
+        container.activeStudySession.start(today)
 
         val temp = container.temporaryReviewHolder.session
         temporaryReview = temp != null
@@ -924,18 +923,15 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val engineFilter = settings.smartFilter.toEngineFilter()
         if (temp != null) {
             // 临时复习：队列来自词表，复用“今日内容复习”的计数语义，
             // 不读写每日会话缓存；固定队列、每张卡只记第一次操作。
-            val selectedWord = temp.queue.getOrNull(temp.startIndex)
-            val queue = filteredQueue(temp.queue, dictionaryId, engineFilter)
+            val queue = temp.queue
             if (queue.isEmpty()) {
                 exitWithNothingToStudy()
                 return
             }
-            val startIndex = selectedWord?.let { queue.indexOf(it) }
-                ?.takeIf { it >= 0 } ?: 0
+            val startIndex = temp.startIndex.coerceIn(0, queue.lastIndex)
             val session = sessionManager.todaySnapshot(today)
                 ?: SessionSnapshot(dateEpochDay = today, sourceDictionaryId = dictionaryId)
             AppLog.i(
@@ -959,7 +955,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                     sourceDictionaryId = dictionaryId,
                 )
             val mode = cached?.mode ?: StudyMode.GOAL
-            val queue = filteredQueue(cached?.queueWords ?: session.goalWords, dictionaryId, engineFilter)
+            val queue = cached?.queueWords ?: session.goalWords
             if (queue.isEmpty()) {
                 exitWithNothingToStudy()
                 return

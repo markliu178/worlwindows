@@ -348,6 +348,20 @@ internal object MdxArticleParser {
         return referenceTarget(word, parsed.definitions, html)
     }
 
+    /**
+     * 内容筛选口径：词条是否无释义（用于「筛除无释义单词」）。
+     *
+     * 命中任一条件即判无释义：
+     * 1) 含 `@@@LINK=` 重定向标记；
+     * 2) 含 `>Refer to<` 一类引用标签；
+     * 3) 整个词条正文完全不含中文。
+     */
+    fun isNoDefinitionArticle(html: String): Boolean {
+        if (html.contains("@@@LINK=", ignoreCase = true)) return true
+        if (REFER_TO_TAG.containsMatchIn(html)) return true
+        return !DefinitionFilter.containsChinese(htmlToText(html))
+    }
+
     fun htmlToText(html: String): String {
         val withoutComments = removeComments(html)
         val withoutNonContent = removeNonContent(withoutComments)
@@ -1367,6 +1381,9 @@ internal object MdxArticleParser {
 
     /** 引用式跳转检查的长度上限：引用词条都很短，长词条不做无谓解析。 */
     private const val MAX_JUMP_INSPECT_LENGTH = 400
+
+    /** `>Refer to<` 一类标签内引用（大小写与空白不敏感）。 */
+    private val REFER_TO_TAG = Regex("(?i)>\\s*refer\\s+to\\s*<")
 
     /** 可能是引用式跳转的廉价线索；命中后才做完整解析确认。 */
     private val REFERENCE_HINT = Regex(

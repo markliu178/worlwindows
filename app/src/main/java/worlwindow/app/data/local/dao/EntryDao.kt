@@ -160,10 +160,10 @@ interface EntryDao {
     @Query("DELETE FROM entries WHERE dictionaryId = :dictionaryId")
     suspend fun deleteByDictionary(dictionaryId: String)
 
-    // ------------------------------------------------------ 内容检查（跳转词）
+    // ------------------------------------------------------ 内容检查（无释义）
 
     /**
-     * 参与内容检查的候选词条数：已解析正文，或原文足够短（跳转别名通常很短）。
+     * 参与内容检查的候选词条数：已解析正文，或原文足够短（无释义词条通常很短）。
      */
     @Query(
         "SELECT COUNT(*) FROM entries WHERE dictionaryId = :dictionaryId " +
@@ -200,16 +200,19 @@ interface EntryDao {
     @Query("UPDATE entries SET contentFlags = :flags WHERE id IN (:ids)")
     suspend fun updateContentFlags(ids: List<Long>, flags: Int)
 
+    @Query("UPDATE entries SET contentFlags = 0 WHERE contentFlags != 0")
+    suspend fun clearContentFlags()
+
     /**
-     * 纯跳转单词：该词头下所有词条都已检查且均为跳转。
-     * 未检查的词条视为非跳转。
+     * 无释义单词：该词头下所有词条都已检查且均为无释义（含超长合格词条时不成立）。
+     * 未检查的词条按合格保留，不进入排除集合。
      */
     @Query(
         "SELECT wordFolded FROM entries WHERE dictionaryId = :dictionaryId " +
             "GROUP BY wordFolded HAVING " +
             "SUM(CASE WHEN (contentFlags & 1) != 0 AND (contentFlags & 2) != 0 THEN 1 ELSE 0 END) = COUNT(*)",
     )
-    suspend fun getRedirectOnlyWordKeys(dictionaryId: String): List<String>
+    suspend fun getNoDefinitionWordKeys(dictionaryId: String): List<String>
 
     /** 已完成内容检查的词条总数（用于筛选统计缓存版本）。 */
     @Query("SELECT COUNT(*) FROM entries WHERE (contentFlags & 1) != 0")

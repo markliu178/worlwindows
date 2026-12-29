@@ -17,8 +17,8 @@ class SessionManagerTest {
         var dictionaryWords: Map<String, List<String>> = emptyMap(),
         var progress: List<WordProgressSnapshot> = emptyList(),
         var dueWords: Set<String> = emptySet(),
-        /** 模拟内容检查出的纯跳转词（只在筛选器开启时生效）。 */
-        var redirectOnlyWords: Map<String, Set<String>> = emptyMap(),
+        /** 模拟内容检查出的无释义词（只在筛选器开启时生效）。 */
+        var noDefinitionWords: Map<String, Set<String>> = emptyMap(),
     ) : StudyDataProvider {
         val pulledForward = mutableListOf<Pair<Collection<String>, Long>>()
 
@@ -29,8 +29,8 @@ class SessionManagerTest {
             filter: SmartFilter,
         ): List<String> {
             val words = dictionaryWords[dictionaryId] ?: emptyList()
-            if (!filter.excludeRedirectWords) return words
-            val excluded = redirectOnlyWords[dictionaryId] ?: return words
+            if (!filter.excludeNoDefinitionWords) return words
+            val excluded = noDefinitionWords[dictionaryId] ?: return words
             return words.filterNot { it in excluded }
         }
 
@@ -139,19 +139,19 @@ class SessionManagerTest {
     }
 
     @Test
-    fun `筛除跳转词后队列与统计都不含这些词`() = runBlocking {
+    fun `筛除无释义词后队列与统计都不含这些词`() = runBlocking {
         val data = FakeDataProvider(
             dictionaries = listOf(DictionaryRef("d1", "词典一")),
             dictionaryWords = mapOf("d1" to listOf("alias", "apple", "banana")),
-            redirectOnlyWords = mapOf("d1" to setOf("alias")),
+            noDefinitionWords = mapOf("d1" to setOf("alias")),
         )
         val manager = manager(data, InMemorySessionStore())
-        val redirectFilter = filter.copy(excludeRedirectWords = true)
+        val noDefFilter = filter.copy(excludeNoDefinitionWords = true)
 
         // 关闭时不剔除。
         assertEquals(3, manager.studyStats("d1", filter).totalWords)
         // 开启后词表与统计都只剩两个。
-        val stats = manager.studyStats("d1", redirectFilter)
+        val stats = manager.studyStats("d1", noDefFilter)
         assertEquals(2, stats.totalWords)
         assertEquals(2, stats.remainingWords)
 
@@ -159,7 +159,7 @@ class SessionManagerTest {
             todayEpochDay = 100,
             dictionaryId = "d1",
             newTarget = 2,
-            filter = redirectFilter,
+            filter = noDefFilter,
             order = StudyOrder.DICTIONARY_ORDER,
             random = random,
         )
@@ -167,17 +167,17 @@ class SessionManagerTest {
     }
 
     @Test
-    fun `结构熟悉度与跳转词统一作用于当日计划与统计`() = runBlocking {
+    fun `结构与无释义统一作用于当日计划与统计且熟悉度不剔除`() = runBlocking {
         val data = FakeDataProvider(
             dictionaryWords = mapOf("d1" to listOf("alias", "old", "ab1", "apple", "banana")),
-            redirectOnlyWords = mapOf("d1" to setOf("alias")),
+            noDefinitionWords = mapOf("d1" to setOf("alias")),
             progress = listOf(
                 WordProgressSnapshot("old", familiarity = 20, nextReviewEpochDay = 100),
             ),
             dueWords = setOf("old"),
         )
         val manager = manager(data, InMemorySessionStore())
-        val activeFilter = filter.copy(excludeRedirectWords = true, familiarityMin = 0, familiarityMax = 10)
+        val activeFilter = filter.copy(excludeNoDefinitionWords = true)
 
         val plan = manager.ensureTodayPlan(
             todayEpochDay = 100,
@@ -187,11 +187,11 @@ class SessionManagerTest {
             order = StudyOrder.DICTIONARY_ORDER,
             random = random,
         )
-        assertEquals(listOf("apple", "banana"), plan.goalWords)
+        // 熟悉度 20 的到期复习词不再被剔除；alias（无释义）与 ab1（数字）不入队。
+        assertEquals(listOf("old", "apple", "banana"), plan.goalWords)
         val stats = manager.studyStats("d1", activeFilter)
-        // alias 因跳转筛选剔除，dictionaryWordKeys 返回 4 个词。
         assertEquals(4, stats.totalWords)
-        assertEquals(2, stats.remainingWords)
+        assertEquals(3, stats.remainingWords)
         assertEquals(2, stats.filteredUnlearnedWords)
     }
 
@@ -241,6 +241,37 @@ class SessionManagerTest {
         assertEquals(setOf("apple", "banana"), data.pulledForward[0].first.toSet())
         assertEquals(yesterday + 1, data.pulledForward[0].second)
         assertTrue(store.sessions[yesterday]!!.settled)
+    }
+
+    @Test
+    fun `跨多日延后结算时未完成词提前到结算当天`() = runBlocking {
+        val sessionDay = 99L
+        val exitDay = 102L
+        val data = FakeDataProvider(
+            progress = listOf(
+                WordProgressSnapshot(
+                    "apple",
+                    lastAction = "KNOWN",
+                    lastActionEpochDay = sessionDay,
+                    remainingToday = 1,
+                ),
+            ),
+        )
+        val store = InMemorySessionStore()
+        store.saveSession(
+            SessionSnapshot(
+                dateEpochDay = sessionDay,
+                goalWords = listOf("apple"),
+                sourceDictionaryId = "d1",
+            ),
+        )
+
+        manager(data, store).settleIfNeeded(exitDay)
+
+        assertEquals(1, data.pulledForward.size)
+        assertEquals(setOf("apple"), data.pulledForward[0].first.toSet())
+        assertEquals(exitDay, data.pulledForward[0].second)
+        assertTrue(store.sessions[sessionDay]!!.settled)
     }
 
     @Test
@@ -436,8 +467,8 @@ class SessionManagerTest {
 
         val stats = manager.studyStats("d1", filter)
         assertEquals(2, stats.totalWords)
-        // apple 熟悉度 20 超出默认上限 19，不计入筛选结果。
-        assertEquals(1, stats.remainingWords)
+        // 熟悉度不参与筛选，apple 仍计入剩余。
+        assertEquals(2, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
 
         // 另一本词典单独查询：只看自己的单词，不受 d1 的筛选影响。

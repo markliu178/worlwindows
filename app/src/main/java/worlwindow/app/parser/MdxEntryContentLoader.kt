@@ -105,17 +105,14 @@ class MdxEntryContentLoader(
     }
 
     /**
-     * 内容检查：只给词条打上“已检查 / 纯跳转”结论，不提取释义、不写回数据库。
+     * 内容检查：只给词条打上“已检查 / 无释义”结论，不提取释义、不写回数据库。
      *
-     * - 已解析过的词条直接使用库内 redirectTarget（权威结论），不再读 MDX；
-     * - 其余词条按记录位置批量读取原文后检查；读不到的词条保持未检查，下次再试。
+     * 统一按 MDX 原文判定（含已解析词条），以覆盖「整个词条完全无中文」口径；
+     * 读不到正文的词条保持未检查，下次再试。
      */
     override suspend fun inspect(mdxUri: String, entries: List<EntryEntity>): List<EntryEntity> {
         if (entries.isEmpty()) return emptyList()
-        // 只有“未解析且没有原文”的词条需要读 MDX（旧版本导入的数据可能还留着原文）。
-        val pendingIndices = entries.indices.filter {
-            !entries[it].contentParsed && entries[it].rawHtml.isBlank()
-        }
+        val pendingIndices = entries.indices.filter { entries[it].rawHtml.isBlank() }
         val articles: Map<Int, String> = if (pendingIndices.isEmpty()) {
             emptyMap()
         } else {
@@ -138,24 +135,9 @@ class MdxEntryContentLoader(
             }.toMap()
         }
         return entries.mapIndexed { index, entry ->
-            if (entry.contentParsed) {
-                // 已解析词条的跳转结论已在库里；保留其它已检查位（如中文）。
-                entry.copy(
-                    contentFlags = (entry.contentFlags and EntryContentFlags.HAS_CHINESE) or
-                        EntryContentFlags.CHECKED or
-                        (if (entry.redirectTarget.isNullOrBlank()) 0 else EntryContentFlags.REDIRECT),
-                )
-            } else {
-                val article = articles[index] ?: entry.rawHtml.takeIf { it.isNotBlank() }
-                if (article == null) entry else entry.copy(contentFlags = inspectFlags(entry.word, article))
-            }
+            val article = articles[index] ?: entry.rawHtml.takeIf { it.isNotBlank() }
+            if (article == null) entry else entry.copy(contentFlags = inspectFlags(article))
         }
-    }
-
-    /** 检查一条原文：是否纯跳转（引用式跳转只对短词条完整确认，见 [MdxArticleParser.jumpTarget]）。 */
-    private fun inspectFlags(word: String, article: String): Int {
-        val redirect = MdxArticleParser.jumpTarget(word, article) != null
-        return EntryContentFlags.CHECKED or (if (redirect) EntryContentFlags.REDIRECT else 0)
     }
 
     private fun EntryEntity.withParsedArticle(article: String): EntryEntity {
@@ -195,10 +177,25 @@ class MdxEntryContentLoader(
         )
     }
 
-    private companion object {
+    companion object {
         const val TAG = "MDX"
+
+        /**
+         * 检查一条原文：仅正文字符数不超过 [MAX_INSPECT_ARTICLE_CHARS] 时判定无释义。
+         * 超长词条只标记已检查、按合格保留，避免预处理无限 pending；
+         * 词头下存在超长词条时该词也不会进入排除集合。
+         */
+        internal fun inspectFlags(article: String): Int {
+            val flags = EntryContentFlags.CHECKED
+            if (article.length > MAX_INSPECT_ARTICLE_CHARS) return flags
+            val noDefinition = MdxArticleParser.isNoDefinitionArticle(article)
+            return flags or (if (noDefinition) EntryContentFlags.NO_DEFINITION else 0)
+        }
 
         /** 单批读取+解析超过该耗时才写分段日志（正常只需几十毫秒）。 */
         const val SLOW_BATCH_MS = 300L
+
+        /** 内容检查的正文字符上限：超过该长度的词条按合格保留，不做无释义判定。 */
+        const val MAX_INSPECT_ARTICLE_CHARS = 500
     }
 }

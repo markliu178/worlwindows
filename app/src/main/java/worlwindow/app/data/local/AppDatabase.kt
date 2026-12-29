@@ -272,7 +272,7 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         /**
-         * 内容筛选：词条增加检查结论位图（已检查 / 跳转 / 含中文）。
+         * 内容筛选：词条增加检查结论位图（已检查 / 无释义）。
          * 旧词条默认未检查，由学习页按需分批检查并写回。
          */
         private val MIGRATION_16_17 = object : Migration(16, 17) {

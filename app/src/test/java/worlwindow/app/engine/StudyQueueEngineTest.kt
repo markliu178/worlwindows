@@ -80,7 +80,7 @@ class StudyQueueEngineTest {
     }
 
     @Test
-    fun `熟悉度区间作为入队前置条件影响目标补充与统计`() {
+    fun `熟悉度区间不参与入队与统计`() {
         val dict = words("apple", "banana", "cherry")
         val narrow = filter.copy(familiarityMin = 0, familiarityMax = 5)
         val progress = progressOf(
@@ -91,20 +91,20 @@ class StudyQueueEngineTest {
             dict, progress, setOf("apple", "banana"), 5, narrow,
             StudyOrder.DICTIONARY_ORDER, random,
         )
-        assertEquals(listOf("banana"), plan.reviewWords)
+        assertEquals(setOf("apple", "banana"), plan.reviewWords.toSet())
         assertEquals(listOf("cherry"), plan.newWords)
         assertEquals(
             emptyList<String>(),
             engine.buildExtraQueue(dict, progress, plan.goalWords, 5, narrow, StudyOrder.DICTIONARY_ORDER, random),
         )
         val stats = engine.evaluateStats(dict, progress, narrow)
-        assertEquals(2, stats.remainingWords)
+        assertEquals(3, stats.remainingWords)
         assertEquals(1, stats.filteredUnlearnedWords)
 
-        // 未学词按熟悉度 0 处理，下限高于 0 时不会进入学习队列。
+        // 未学词不受熟悉度下限影响，仍可进入学习队列。
         val highMin = filter.copy(familiarityMin = 2, familiarityMax = 19)
         val newPlan = engine.buildDayPlan(dict, emptyMap(), emptySet(), 5, highMin, StudyOrder.DICTIONARY_ORDER, random)
-        assertEquals(emptyList<String>(), newPlan.newWords)
+        assertEquals(dict, newPlan.newWords)
     }
 
     @Test
@@ -206,8 +206,8 @@ class StudyQueueEngineTest {
         )
         val stats = engine.evaluateStats(dict, progress, filter)
         assertEquals(4, stats.totalWords)
-        // 熟悉度上限默认 19：apple/cherry（20）被筛除，剩余 banana/date 2 个。
-        assertEquals(2, stats.remainingWords)
+        // 熟悉度不参与筛选，结构条件全部通过。
+        assertEquals(4, stats.remainingWords)
         assertEquals(1, stats.everVeryFamiliarCount)
         // 新口径：apple/banana/cherry 学过；apple/cherry 已掌握（熟悉度 >13）。
         assertEquals(3, stats.learnedWords)
@@ -217,7 +217,7 @@ class StudyQueueEngineTest {
     }
 
     @Test
-    fun `y 随熟悉度变化而 x 不减少`() {
+    fun `y 不随熟悉度变化且 x 不减少`() {
         val dict = words("apple", "banana")
         val before = progressOf(
             "apple" to WordProgressSnapshot("apple", familiarity = 5, everMarkedVeryFamiliar = true),
@@ -226,7 +226,7 @@ class StudyQueueEngineTest {
             "apple" to WordProgressSnapshot("apple", familiarity = 20, everMarkedVeryFamiliar = true),
         )
         assertEquals(2, engine.evaluateStats(dict, before, filter).remainingWords)
-        assertEquals(1, engine.evaluateStats(dict, after, filter).remainingWords)
+        assertEquals(2, engine.evaluateStats(dict, after, filter).remainingWords)
         // x 不受熟悉度变化影响
         assertEquals(1, engine.evaluateStats(dict, after, filter).everVeryFamiliarCount)
     }
