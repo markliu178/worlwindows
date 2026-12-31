@@ -58,7 +58,4 @@ interface DictionaryDao {
             "WHERE id = :id AND resourceFolderUri = ''",
     )
     suspend fun fillResourceFolderUriIfBlank(id: String, folderUri: String, updatedAt: Long)
-
-    @Query("UPDATE dictionaries SET priority = :priority, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updatePriority(id: String, priority: Int, updatedAt: Long)
 }

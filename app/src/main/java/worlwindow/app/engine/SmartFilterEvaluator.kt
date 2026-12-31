@@ -27,22 +27,21 @@ object SmartFilterEvaluator {
     )
 
     /**
-     * 判断单词是否通过筛选。
+     * 判断单词是否通过筛选（结构条件 + 熟悉度区间）。
      *
-     * @param word 归一化 wordKey（小写、去首尾空白）
-     * @param familiarity 当前全局熟悉度；null 表示从未学习（按初始值 0 处理）
+     * 含熟悉度区间，仅用于复习卡队列（今日内容复习 / 词表页进入的卡片复习）；
+     * 常规学习计划与统计使用 [matchesStructure]。
      */
     fun matches(word: String, familiarity: Int?, filter: SmartFilter): Boolean {
         if (!matchesStructure(word, filter)) return false
-        // 熟悉度区间最后判定。
         val value = familiarity ?: 0
         return value in filter.familiarityMin..filter.familiarityMax
     }
 
     /**
-     * 只看结构条件（字符数、长度、开头/结尾），不看熟悉度。
+     * 只看结构条件（字符数、长度、开头/结尾、纯大写词），不看熟悉度。
      *
-     * 熟悉度会随学习变化，因此只作为入队前置条件，不参与任何进度处理。
+     * 常规学习计划/统计使用此规则，避免因熟悉度变化把词从计划中意外剔除。
      */
     fun matchesStructure(word: String, filter: SmartFilter): Boolean {
         val stats = analyze(word)
@@ -51,6 +50,7 @@ object SmartFilterEvaluator {
         if (stats.apostrophes > filter.maxApostrophes) return false
         if (stats.others > filter.maxOtherChars) return false
         if (stats.digits > filter.maxDigits) return false
+        if (filter.excludeAllCaps && isAllCapsWord(word)) return false
         if (stats.effectiveLength < filter.minLength ||
             stats.effectiveLength > filter.maxLength
         ) {
@@ -110,5 +110,18 @@ object SmartFilterEvaluator {
             if (trimmed.isNotEmpty() && lower.startsWith(trimmed)) return true
         }
         return false
+    }
+
+    /** 纯大写词：至少包含 1 个字母，且所有字母都是 A-Z。 */
+    fun isAllCapsWord(word: String): Boolean {
+        var hasLetter = false
+        for (char in word) {
+            if (char in 'A'..'Z') {
+                hasLetter = true
+            } else if (char in 'a'..'z') {
+                return false
+            }
+        }
+        return hasLetter
     }
 }

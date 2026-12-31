@@ -9,10 +9,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import worlwindow.app.engine.StudyMode
 import java.io.IOException
 
@@ -39,11 +37,6 @@ data class CachedStudySession(
 class StudySessionCache(context: Context) {
 
     private val dataStore = context.applicationContext.studySessionDataStore
-
-    /** 缓存日期（用于 UI 判断缓存是否属于今天）。 */
-    fun observeDate(): Flow<Long?> = dataStore.data
-        .catch { error -> if (error is IOException) emit(emptyPreferences()) else throw error }
-        .map { preferences -> preferences[KEY_DATE] }
 
     /** 保存队列与当前卡（返回键退出学习 / 中断时调用）。 */
     suspend fun save(session: CachedStudySession) {

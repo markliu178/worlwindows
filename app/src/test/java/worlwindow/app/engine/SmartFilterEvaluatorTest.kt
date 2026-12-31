@@ -89,12 +89,12 @@ class SmartFilterEvaluatorTest {
     fun `熟悉度区间筛选且未学按 0 处理`() {
         // 未学（null）按初始 0 处理，默认区间内
         assertTrue(SmartFilterEvaluator.matches("apple", null, filter))
-        assertTrue(SmartFilterEvaluator.matches("apple", 19, filter))
-        assertFalse(SmartFilterEvaluator.matches("apple", 20, filter)) // 超出上限被剔除
+        assertTrue(SmartFilterEvaluator.matches("apple", 13, filter))
+        assertFalse(SmartFilterEvaluator.matches("apple", 14, filter)) // 超出上限被剔除
         // 下限默认 -3：不排除“不认识”的词。
         assertTrue(SmartFilterEvaluator.matches("apple", -3, filter))
         assertFalse(SmartFilterEvaluator.matches("apple", -3, filter.copy(familiarityMin = 0)))
-        // 熟悉度区间可自定义上下限（默认 0–13）
+        // 熟悉度区间可自定义上下限
         val wide = filter.copy(familiarityMin = -3, familiarityMax = 100)
         assertTrue(SmartFilterEvaluator.matches("apple", -3, wide))
         assertTrue(SmartFilterEvaluator.matches("apple", 30, wide))

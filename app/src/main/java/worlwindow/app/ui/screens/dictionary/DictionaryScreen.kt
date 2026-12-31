@@ -1,6 +1,5 @@
 package worlwindow.app.ui.screens.dictionary
 
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,17 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -58,7 +56,6 @@ import worlwindow.app.data.settings.Accent
 import worlwindow.app.ui.common.rememberCreateDocumentPicker
 import worlwindow.app.ui.common.rememberDocumentPicker
 import worlwindow.app.ui.common.rememberFolderPicker
-import worlwindow.app.ui.common.rememberMultipleDocumentsPicker
 import worlwindow.app.ui.common.rememberStoragePermissionRequest
 import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.ui.components.AppearanceSettingsPanel
@@ -228,13 +225,25 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                             createBackupFile(viewModel.prepareExport(dictionaryId = null))
                         },
                         enabled = !importing,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
                     ) {
                         Icon(AppIcons.BackupProgress, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.backup_all_progress), maxLines = 1)
                     }
-                    OutlinedButton(onClick = importPicker, enabled = !importing, modifier = Modifier.weight(1f)) {
+                    FilledTonalButton(
+                        onClick = importPicker,
+                        enabled = !importing,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
                         Icon(AppIcons.ImportBackup, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.backup_import), maxLines = 1)
@@ -246,7 +255,10 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                 Button(
                     onClick = requestStoragePermission,
                     enabled = !importing,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Text(if (importing) "正在扫描导入…" else "选择词典文件夹")
                 }
@@ -311,13 +323,19 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     ) {
                         Button(
                             onClick = { viewModel.openGlobalAudioDialog(Accent.BRITISH) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(16.dp),
                         ) {
                             Text("英式")
                         }
                         Button(
                             onClick = { viewModel.openGlobalAudioDialog(Accent.AMERICAN) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(16.dp),
                         ) {
                             Text("美式")
                         }
@@ -336,7 +354,7 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = AppIcons.Search,
+                        imageVector = AppIcons.Log,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp),
@@ -346,6 +364,12 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                         text = "诊断与日志",
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = AppIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -357,12 +381,16 @@ fun DictionaryScreen(viewModel: DictionaryViewModel = viewModel()) {
                     title = "百家词典",
                     expanded = showAllDictionaries,
                     onToggle = { showAllDictionaries = !showAllDictionaries },
-                    // 上边距是其他分组的两倍：刻意留出更大的间隔。
-                    topPadding = 16.dp,
                     action = {
-                        // 清除进度：两步确认（见下方弹窗），入口固定在栏目右侧。
+                        // 清除进度：两步确认（见下方弹窗），入口固定在栏目右侧；
+                        // 用 onSurfaceVariant 静音，避免和标题、展开箭头抢视觉。
                         IconButton(onClick = { showClearStep1 = true }) {
-                            Icon(AppIcons.Sparkle, contentDescription = "清除进度")
+                            Icon(
+                                imageVector = AppIcons.Sparkle,
+                                contentDescription = "清除进度",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     },
                 )

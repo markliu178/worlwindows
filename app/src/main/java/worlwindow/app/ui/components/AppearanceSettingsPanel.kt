@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -35,16 +34,11 @@ import androidx.compose.ui.unit.dp
 import worlwindow.app.R
 import worlwindow.app.data.settings.AppearanceSettings
 
-/** 预设底色已改为颜色编辑器（见 [AppearanceSettingsPanel]）。 */
-
 /**
  * 外观设置面板（第 12 层，需求 十四.3、三 词典 Tab 7）。
  *
- * 词典 Tab 的“外观设置”入口与学习 Tab 的“外观”分组共用本面板，
- * 两者指向同一份设置：底色、图片背景（SAF 选择，持久化 URI）、可读性遮罩强度。
- * 亮/暗模式跟随系统，不提供手动切换。
- *
- * [showBaseColor] = false 时隐藏“软件底色”（学习 Tab 不再展示，只在词典 Tab 提供）。
+ * 仅用于词典 Tab 的“外观设置”入口：软件底色、图片背景（SAF 选择，持久化 URI）、
+ * 可读性遮罩强度。学习 Tab 只保留标题顺序、字母间隔、字号与单词颜色，不再复用本面板。
  */
 @Composable
 fun AppearanceSettingsPanel(
@@ -54,67 +48,64 @@ fun AppearanceSettingsPanel(
     onClearImage: () -> Unit,
     onMaskOpacity: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    showBaseColor: Boolean = true,
 ) {
     var pickingDarkColor by remember { mutableStateOf<Boolean?>(null) }
     var showResetConfirm by remember { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (showBaseColor) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.appearance_base_color),
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { showResetConfirm = true }) {
-                    Icon(
-                        imageVector = AppIcons.Droplet,
-                        contentDescription = "恢复默认底色",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            BaseColorRow(
-                label = "浅色模式",
-                argb = appearance.baseColorLightArgb,
-                onPick = { pickingDarkColor = false },
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.appearance_base_color),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
             )
-            BaseColorRow(
-                label = "深色模式",
-                argb = appearance.baseColorDarkArgb,
-                onPick = { pickingDarkColor = true },
+            IconButton(onClick = { showResetConfirm = true }) {
+                Icon(
+                    imageVector = AppIcons.Droplet,
+                    contentDescription = "恢复默认底色",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        BaseColorRow(
+            label = "浅色模式",
+            argb = appearance.baseColorLightArgb,
+            onPick = { pickingDarkColor = false },
+        )
+        BaseColorRow(
+            label = "深色模式",
+            argb = appearance.baseColorDarkArgb,
+            onPick = { pickingDarkColor = true },
+        )
+        pickingDarkColor?.let { dark ->
+            ColorPickerDialog(
+                title = if (dark) "深色模式软件底色" else "浅色模式软件底色",
+                initialArgb = appearance.baseColorFor(dark),
+                onDismiss = { pickingDarkColor = null },
+                onConfirm = { argb ->
+                    onBaseColor(dark, argb)
+                    pickingDarkColor = null
+                },
             )
-            pickingDarkColor?.let { dark ->
-                ColorPickerDialog(
-                    title = if (dark) "深色模式软件底色" else "浅色模式软件底色",
-                    initialArgb = appearance.baseColorFor(dark),
-                    onDismiss = { pickingDarkColor = null },
-                    onConfirm = { argb ->
-                        onBaseColor(dark, argb)
-                        pickingDarkColor = null
-                    },
-                )
-            }
-            if (showResetConfirm) {
-                AlertDialog(
-                    onDismissRequest = { showResetConfirm = false },
-                    text = { Text("是否恢复软件底色为默认？") },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            onBaseColor(false, null)
-                            onBaseColor(true, null)
-                            showResetConfirm = false
-                        }) { Text("恢复") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showResetConfirm = false }) { Text("取消") }
-                    },
-                )
-            }
+        }
+        if (showResetConfirm) {
+            AlertDialog(
+                onDismissRequest = { showResetConfirm = false },
+                text = { Text("是否恢复软件底色为默认？") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onBaseColor(false, null)
+                        onBaseColor(true, null)
+                        showResetConfirm = false
+                    }) { Text("恢复") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showResetConfirm = false }) { Text("取消") }
+                },
+            )
         }
 
         Spacer(Modifier.height(2.dp))

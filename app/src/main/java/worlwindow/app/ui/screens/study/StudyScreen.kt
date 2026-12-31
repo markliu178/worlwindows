@@ -1,46 +1,47 @@
 package worlwindow.app.ui.screens.study
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,7 +52,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -72,13 +72,19 @@ import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.data.settings.SmartFilterSettings
 import worlwindow.app.data.settings.StudyMixOrder
 import worlwindow.app.data.settings.StudyOrder
-import worlwindow.app.ui.components.AppearanceSettingsPanel
 import worlwindow.app.ui.components.AppIcons
 import worlwindow.app.ui.components.BookStat
 import worlwindow.app.ui.components.ColorPickerDialog
 import worlwindow.app.ui.components.DictionaryBookHeader
+import worlwindow.app.ui.components.SettingChoiceRow
+import worlwindow.app.ui.components.SettingGroupCard
+import worlwindow.app.ui.components.SettingNavRow
+import worlwindow.app.ui.components.SettingNoteBlock
+import worlwindow.app.ui.components.SettingSingleChoiceDialog
+import worlwindow.app.ui.components.SettingSliderRow
+import worlwindow.app.ui.components.SettingStepperRow
+import worlwindow.app.ui.components.SettingSwitchRow
 import worlwindow.app.util.AppConstants
-import java.util.Locale
 import java.util.Locale.US
 import kotlin.math.roundToInt
 
@@ -92,6 +98,8 @@ import kotlin.math.roundToInt
 fun StudyScreen(
     onStartStudy: () -> Unit,
     onOpenWordList: () -> Unit = {},
+    // 每次递增表示用户再次点击了已选中的“学习”Tab：收起所有设置分组。
+    collapseSettingsSignal: Int = 0,
 ) {
     val viewModel: StudyViewModel = viewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -101,6 +109,20 @@ fun StudyScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showDictionaryPicker by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
+    var showSoundPicker by remember { mutableStateOf(false) }
+    // 手风琴：同一时间只展开一个设置分组；用 remember 而非 rememberSaveable，
+    // 离开学习 Tab（页面离开组合）后再回来自然全部收起。
+    var expandedGroup by remember { mutableStateOf<String?>(null) }
+    val toggleGroup: (String) -> Unit = { name ->
+        expandedGroup = if (expandedGroup == name) null else name
+    }
+    LaunchedEffect(collapseSettingsSignal) {
+        if (collapseSettingsSignal > 0) expandedGroup = null
+    }
+    // 文件选择器在页面顶层注册：分组折叠或页面重组时不丢失回调。
+    val soundPickerLauncher = worlwindow.app.ui.common.rememberDocumentPicker(
+        onPicked = { uri -> viewModel.setSwipeSoundUri(uri) },
+    )
 
     // 回到学习 Tab（含首次进入与从卡片页返回）：结算检查 + 补充学习退出提示
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -143,6 +165,24 @@ fun StudyScreen(
             onUpdate = viewModel::setSmartFilter,
             onRefreshStats = viewModel::refreshFilterStats,
             onDismiss = { showFilterDialog = false },
+        )
+    }
+
+    if (showSoundPicker) {
+        SwipeSoundDialog(
+            currentBuiltInId = settings.builtInSwipeSoundId,
+            hasCustomSound = settings.swipeSoundUri != null,
+            onSelectBuiltIn = { id ->
+                // 自定义音效优先于内置；选了内置就同时清除自定义，避免“选了没生效”。
+                if (settings.swipeSoundUri != null) viewModel.clearSwipeSoundUri()
+                viewModel.setBuiltInSwipeSoundId(id)
+            },
+            onImportCustom = {
+                showSoundPicker = false
+                soundPickerLauncher()
+            },
+            onClearCustom = { viewModel.clearSwipeSoundUri() },
+            onDismiss = { showSoundPicker = false },
         )
     }
 
@@ -205,27 +245,38 @@ fun StudyScreen(
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
-            HorizontalDivider()
             Spacer(Modifier.height(4.dp))
 
-            // ------------------------------------------------ 下方分组滚动设置
-            SettingsGroup(title = "学习", icon = AppIcons.Filter) {
-                StepperRow(
+            // ------------------------------------------------ 设置卡片（统一行规格，分组可折叠）
+            SettingsGroup(
+                icon = AppIcons.StudyPlan,
+                title = "学习计划",
+                expanded = expandedGroup == "学习计划",
+                onToggle = { toggleGroup("学习计划") },
+            ) {
+                SettingStepperRow(
                     label = "每日新学数量",
                     value = settings.dailyNewTarget,
                     min = 1,
                     max = AppSettings.MAX_DAILY_NEW_TARGET,
                     onChange = viewModel::setDailyNewTarget,
+                    showDivider = false,
                 )
-                SegmentedRow(
+                SettingStepperRow(
+                    label = "补充学习数量",
+                    value = settings.extraStudyCount,
+                    min = AppSettings.MIN_EXTRA_STUDY_COUNT,
+                    max = AppSettings.MAX_EXTRA_STUDY_COUNT,
+                    display = { "$it 个" },
+                    onChange = viewModel::setExtraStudyCount,
+                )
+                SettingChoiceRow(
                     label = "学习顺序",
                     options = listOf("随机" to StudyOrder.RANDOM, "词典原顺序" to StudyOrder.DICTIONARY_ORDER),
                     current = settings.studyOrder,
-                    display = { order -> if (order == StudyOrder.RANDOM) "随机" else "词典原顺序" },
                     onSelect = viewModel::setStudyOrder,
                 )
-                SegmentedRow(
+                SettingChoiceRow(
                     label = "新词与复习",
                     options = listOf(
                         "先复习" to StudyMixOrder.REVIEW_FIRST,
@@ -233,23 +284,16 @@ fun StudyScreen(
                         "先新词" to StudyMixOrder.NEW_FIRST,
                     ),
                     current = settings.studyMixOrder,
-                    display = { order ->
-                        when (order) {
-                            StudyMixOrder.REVIEW_FIRST -> "先复习"
-                            StudyMixOrder.MIXED -> "交错"
-                            StudyMixOrder.NEW_FIRST -> "先新词"
-                        }
-                    },
                     onSelect = viewModel::setStudyMixOrder,
                 )
-                SliderRow(
+                SettingSliderRow(
                     label = "每日复习上限",
                     initial = settings.reviewLimit.toFloat(),
                     valueRange = 0f..AppSettings.MAX_REVIEW_LIMIT.toFloat(),
                     display = { if (it.toInt() <= 0) "不限" else "${it.toInt()} 个" },
                     onCommit = { viewModel.setReviewLimit(it.toInt()) },
                 )
-                SliderRow(
+                SettingSliderRow(
                     label = "最长复习间隔",
                     initial = settings.maxIntervalDays.toFloat(),
                     valueRange = AppSettings.MIN_MAX_INTERVAL_DAYS.toFloat()..
@@ -257,20 +301,7 @@ fun StudyScreen(
                     display = { "${it.toInt()} 天" },
                     onCommit = { viewModel.setMaxIntervalDays(it.toInt()) },
                 )
-                // 筛选器收成一行入口，点开后在弹窗里逐项调整。
-                TextButton(
-                    onClick = { showFilterDialog = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        AppIcons.Filter,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("筛选器（字符 / 长度 / 开头结尾 / 熟悉度 / 无释义）")
-                }
-                SliderRow(
+                SettingSliderRow(
                     label = "自动推进间隔",
                     initial = settings.quickLearnIntervalMs.toFloat(),
                     valueRange = AppConstants.MIN_QUICK_LEARN_INTERVAL_MS.toFloat()..
@@ -278,150 +309,86 @@ fun StudyScreen(
                     display = { "${it.toInt()} 毫秒" },
                     onCommit = { viewModel.setQuickLearnIntervalMs(it.toInt()) },
                 )
-                SwitchRow(
+                SettingNavRow(
+                    label = "筛选器",
+                    onClick = { showFilterDialog = true },
+                )
+            }
+
+            SettingsGroup(
+                icon = AppIcons.AutoPronounce,
+                title = "发音与音效",
+                expanded = expandedGroup == "发音与音效",
+                onToggle = { toggleGroup("发音与音效") },
+            ) {
+                SettingSwitchRow(
                     label = "自动发音",
                     checked = settings.autoPronounceEnabled,
                     onChange = viewModel::setAutoPronounceEnabled,
-                    icon = AppIcons.AutoPronounce,
+                    showDivider = false,
                 )
-                SegmentedRow(
+                SettingChoiceRow(
                     label = "发音口音",
                     options = listOf("英式" to Accent.BRITISH, "美式" to Accent.AMERICAN),
                     current = settings.accent,
-                    display = { accent -> if (accent == Accent.BRITISH) "英式" else "美式" },
                     onSelect = viewModel::setAccent,
                 )
-                SwitchRow(
+                // 音效名显示在开关左侧；点整行（开关之外）进入音效选择与导入。
+                SettingSwitchRow(
                     label = "滑动音效",
                     checked = settings.swipeSoundEnabled,
                     onChange = viewModel::setSwipeSoundEnabled,
-                    icon = AppIcons.SwipeSound,
-                )
-                // 内置音效多种可选（需求 十.8）；自定义音效优先于内置。
-                if (settings.swipeSoundUri == null) {
-                    var showSoundPicker by remember { mutableStateOf(false) }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showSoundPicker = true }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    trailing = {
                         Text(
-                            text = "内置音效",
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = swipeSoundName(settings.builtInSwipeSoundId),
+                            text = if (settings.swipeSoundUri != null) {
+                                "自定义"
+                            } else {
+                                swipeSoundName(settings.builtInSwipeSoundId)
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "›",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (showSoundPicker) {
-                        AlertDialog(
-                            onDismissRequest = { showSoundPicker = false },
-                            title = { Text("内置音效") },
-                            text = {
-                                Column(Modifier.verticalScroll(rememberScrollState())) {
-                                    BUILT_IN_SWIPE_SOUNDS.forEach { (id, name) ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { viewModel.setBuiltInSwipeSoundId(id) }
-                                                .padding(vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            RadioButton(
-                                                selected = settings.builtInSwipeSoundId == id,
-                                                onClick = null,
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(name)
-                                        }
-                                    }
-                                }
-                            },
-                            confirmButton = {
-                                TextButton(onClick = { showSoundPicker = false }) { Text("完成") }
-                            },
-                        )
-                    }
-                } else {
-                    Text(
-                        text = "音效：使用自定义音效文件（优先于内置音效）",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    TextButton(
-                        onClick = { viewModel.clearSwipeSoundUri() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("恢复内置音效") }
-                }
-                val soundPicker = worlwindow.app.ui.common.rememberDocumentPicker(
-                    onPicked = { uri -> viewModel.setSwipeSoundUri(uri) },
+                    },
+                    onRowClick = { showSoundPicker = true },
                 )
-                TextButton(
-                    onClick = soundPicker,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("导入自定义音效（单个 mp3/ogg/wav）") }
-                SwitchRow(
+                SettingSwitchRow(
                     label = "振动反馈",
                     checked = settings.vibrationEnabled,
                     onChange = viewModel::setVibrationEnabled,
-                    icon = AppIcons.Vibration,
                 )
-                SliderRow(
-                    label = "补充学习数量",
-                    initial = settings.extraStudyCount.toFloat(),
-                    valueRange = AppSettings.MIN_EXTRA_STUDY_COUNT.toFloat()..
-                        AppSettings.MAX_EXTRA_STUDY_COUNT.toFloat(),
-                    display = { "${it.toInt()}" },
-                    // 区间内每个整数一个刻度：中间刻度数 = 取值个数 - 两端。
-                    steps = AppSettings.MAX_EXTRA_STUDY_COUNT -
-                        AppSettings.MIN_EXTRA_STUDY_COUNT - 1,
-                    onCommit = { viewModel.setExtraStudyCount(it.toInt()) },
+            }
+
+            SettingsGroup(
+                icon = AppIcons.LockScreen,
+                title = "背屏与例句",
+                expanded = expandedGroup == "背屏与例句",
+                onToggle = { toggleGroup("背屏与例句") },
+            ) {
+                SettingNoteBlock(
+                    lines = listOf(
+                        "背屏中文朗读：TTS-第一释义",
+                        "背屏英文朗读：MDD 音频",
+                    ),
+                    showDivider = false,
                 )
-                // 背屏学习模式并入“学习”组（原独立分组）。
-                IconRow(icon = AppIcons.Tts, label = "背屏中文朗读：TTS-第一释义")
-                IconRow(icon = AppIcons.AutoPronounce, label = "背屏英文朗读：MDD音频")
-                val englishFirstLabel = stringResource(R.string.backscreen_english_first)
-                val chineseFirstLabel = stringResource(R.string.backscreen_chinese_first)
-                SegmentedRow(
+                SettingChoiceRow(
                     label = stringResource(R.string.backscreen_speech_order),
-                    icon = AppIcons.SpeechOrder,
                     options = listOf(
-                        englishFirstLabel to BackscreenSpeechOrder.ENGLISH_FIRST,
-                        chineseFirstLabel to BackscreenSpeechOrder.CHINESE_FIRST,
+                        stringResource(R.string.backscreen_english_first) to BackscreenSpeechOrder.ENGLISH_FIRST,
+                        stringResource(R.string.backscreen_chinese_first) to BackscreenSpeechOrder.CHINESE_FIRST,
                     ),
                     current = settings.backscreenSpeechOrder,
-                    display = { order ->
-                        if (order == BackscreenSpeechOrder.ENGLISH_FIRST) englishFirstLabel else chineseFirstLabel
-                    },
                     onSelect = viewModel::setBackscreenSpeechOrder,
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "例句学习",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SliderRow(
+                SettingStepperRow(
                     label = "例句学习单词数量",
-                    initial = settings.exampleWordCount.toFloat(),
-                    valueRange = AppSettings.MIN_EXAMPLE_WORD_COUNT.toFloat()..
-                        AppSettings.MAX_EXAMPLE_WORD_COUNT.toFloat(),
-                    display = { "${it.toInt()} 个" },
-                    steps = AppSettings.MAX_EXAMPLE_WORD_COUNT -
-                        AppSettings.MIN_EXAMPLE_WORD_COUNT - 1,
-                    onCommit = { viewModel.setExampleWordCount(it.toInt()) },
+                    value = settings.exampleWordCount,
+                    min = AppSettings.MIN_EXAMPLE_WORD_COUNT,
+                    max = AppSettings.MAX_EXAMPLE_WORD_COUNT,
+                    display = { "$it 个" },
+                    onChange = viewModel::setExampleWordCount,
                 )
-                SliderRow(
+                SettingSliderRow(
                     label = "自动连播间隔",
                     initial = settings.exampleAutoIntervalMs / 1000f,
                     valueRange = AppSettings.MIN_EXAMPLE_AUTO_INTERVAL_MS / 1000f..
@@ -433,64 +400,82 @@ fun StudyScreen(
                 )
             }
 
-            SettingsGroup(title = "手势", icon = AppIcons.Undo) {
-                SliderRow(
+            SettingsGroup(
+                icon = AppIcons.Shake,
+                title = "手势设置",
+                expanded = expandedGroup == "手势设置",
+                onToggle = { toggleGroup("手势设置") },
+            ) {
+                SettingSliderRow(
                     label = "手势角度",
                     initial = settings.gestureAngleDegrees.toFloat(),
                     valueRange = AppSettings.MIN_GESTURE_ANGLE_DEGREES.toFloat()..
                         AppSettings.MAX_GESTURE_ANGLE_DEGREES.toFloat(),
                     display = { "${it.toInt()}°" },
                     onCommit = { viewModel.setGestureAngleDegrees(it.toInt()) },
+                    showDivider = false,
                 )
-                SliderRow(
+                SettingSliderRow(
                     label = "摇一摇灵敏度（0 = 关闭）",
                     initial = settings.shakeSensitivity,
                     valueRange = 0f..1f,
                     display = { if (it <= 0.01f) "关闭" else String.format(US, "%.0f%%", it * 100) },
                     onCommit = { viewModel.setShakeSensitivity(it) },
                 )
-                SegmentedRow(
+                var showShakeStrategy by remember { mutableStateOf(false) }
+                SettingNavRow(
                     label = "摇一摇恢复策略",
-                    options = listOf(
-                        "关闭快速学习，手动恢复" to ShakeRecoveryStrategy.CLOSE_QUICK_LEARN,
-                        "暂停后自动继续" to ShakeRecoveryStrategy.PAUSE_THEN_RESUME,
-                    ),
-                    current = settings.shakeRecoveryStrategy,
-                    display = { strategy ->
-                        if (strategy == ShakeRecoveryStrategy.CLOSE_QUICK_LEARN) {
-                            "关闭快速学习，手动恢复"
-                        } else {
-                            "暂停后自动继续"
-                        }
+                    value = if (settings.shakeRecoveryStrategy == ShakeRecoveryStrategy.CLOSE_QUICK_LEARN) {
+                        "手动恢复"
+                    } else {
+                        "暂停后自动继续"
                     },
-                    onSelect = viewModel::setShakeRecoveryStrategy,
+                    onClick = { showShakeStrategy = true },
                 )
+                if (showShakeStrategy) {
+                    SettingSingleChoiceDialog(
+                        title = "摇一摇恢复策略",
+                        options = listOf(
+                            "关闭快速学习，手动恢复" to ShakeRecoveryStrategy.CLOSE_QUICK_LEARN,
+                            "暂停后自动继续" to ShakeRecoveryStrategy.PAUSE_THEN_RESUME,
+                        ),
+                        current = settings.shakeRecoveryStrategy,
+                        onSelect = { strategy ->
+                            viewModel.setShakeRecoveryStrategy(strategy)
+                            showShakeStrategy = false
+                        },
+                        onDismiss = { showShakeStrategy = false },
+                    )
+                }
                 if (settings.shakeRecoveryStrategy == ShakeRecoveryStrategy.PAUSE_THEN_RESUME) {
-                    SliderRow(
+                    SettingStepperRow(
                         label = "摇一摇暂停时长",
-                        initial = settings.shakePauseSeconds.toFloat(),
-                        valueRange = AppConstants.MIN_BACKSCREEN_PAUSE_SECONDS.toFloat()..
-                            AppConstants.MAX_BACKSCREEN_PAUSE_SECONDS.toFloat(),
-                        steps = AppConstants.MAX_BACKSCREEN_PAUSE_SECONDS -
-                            AppConstants.MIN_BACKSCREEN_PAUSE_SECONDS - 1,
-                        display = { "${it.toInt()} 秒" },
-                        onCommit = { viewModel.setShakePauseSeconds(it.toInt()) },
+                        value = settings.shakePauseSeconds,
+                        min = AppConstants.MIN_BACKSCREEN_PAUSE_SECONDS,
+                        max = AppConstants.MAX_BACKSCREEN_PAUSE_SECONDS,
+                        display = { "$it 秒" },
+                        onChange = viewModel::setShakePauseSeconds,
                     )
                 }
             }
 
-            SettingsGroup(title = "外观", icon = AppIcons.Appearance) {
-                SegmentedRow(
+            SettingsGroup(
+                icon = AppIcons.Appearance,
+                title = "外观设置",
+                expanded = expandedGroup == "外观设置",
+                onToggle = { toggleGroup("外观设置") },
+            ) {
+                SettingChoiceRow(
                     label = "标题/主体顺序",
                     options = listOf(
                         "标题在上" to ContentOrder.TITLE_FIRST,
                         "主体在上" to ContentOrder.BODY_FIRST,
                     ),
                     current = settings.contentOrder,
-                    display = { order -> if (order == ContentOrder.TITLE_FIRST) "标题在上" else "主体在上" },
                     onSelect = viewModel::setContentOrder,
+                    showDivider = false,
                 )
-                SliderRow(
+                SettingSliderRow(
                     label = "单词字母间隔",
                     initial = settings.wordLetterSpacingEm,
                     valueRange = AppSettings.MIN_WORD_LETTER_SPACING_EM..
@@ -498,7 +483,7 @@ fun StudyScreen(
                     display = { String.format(US, "%.2f em", it) },
                     onCommit = { viewModel.setWordLetterSpacingEm(it) },
                 )
-                SliderRow(
+                SettingSliderRow(
                     label = "单词字号",
                     initial = settings.wordFontSizeSp,
                     valueRange = AppSettings.MIN_WORD_FONT_SIZE_SP..
@@ -506,24 +491,36 @@ fun StudyScreen(
                     display = { String.format(US, "%.0f sp", it) },
                     onCommit = { viewModel.setWordFontSizeSp(it) },
                 )
-                WordColorRow(
-                    argb = settings.wordColorArgb,
-                    onPick = viewModel::setWordColorArgb,
+                var showWordColorPicker by remember { mutableStateOf(false) }
+                SettingNavRow(
+                    label = "单词颜色",
+                    onClick = { showWordColorPicker = true },
+                    showChevron = false,
+                    trailing = {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    settings.wordColorArgb?.let(::Color)
+                                        ?: MaterialTheme.colorScheme.surfaceVariant,
+                                ),
+                        )
+                    },
                 )
-                // 底色、图片背景、遮罩强度与词典 Tab 的“外观设置”指向同一份设置（需求 三 词典 Tab 7）。
-                val imagePicker = worlwindow.app.ui.common.rememberDocumentPicker(
-                    mimeTypes = arrayOf("image/*"),
-                    onPicked = { uri -> viewModel.setAppearanceBackgroundImage(uri) },
-                )
-                AppearanceSettingsPanel(
-                    appearance = settings.appearance,
-                    onBaseColor = viewModel::setAppearanceBaseColor,
-                    onPickImage = imagePicker,
-                    onClearImage = viewModel::clearAppearanceBackgroundImage,
-                    onMaskOpacity = viewModel::setAppearanceMaskOpacity,
-                    // 学习 Tab 不再提供“软件底色”，只在词典 Tab 的外观设置里改。
-                    showBaseColor = false,
-                )
+                if (showWordColorPicker) {
+                    ColorPickerDialog(
+                        title = "单词颜色",
+                        initialArgb = settings.wordColorArgb,
+                        onDismiss = { showWordColorPicker = false },
+                        onConfirm = {
+                            viewModel.setWordColorArgb(it)
+                            showWordColorPicker = false
+                        },
+                    )
+                }
+                // 软件底色、图片背景与可读性遮罩只在词典 Tab 的“外观设置”里提供；
+                // 学习页外观只保留单词显示相关设置（顺序、字距、字号、颜色）。
             }
 
             Spacer(Modifier.height(24.dp))
@@ -671,8 +668,11 @@ private fun StudyBookCard(
         if (!state.goalCompleted) {
             Button(
                 onClick = onStartGoal,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
                 enabled = !state.goalWordsEmpty && !preprocessBlocking,
+                shape = RoundedCornerShape(16.dp),
             ) {
                 Text(
                     text = when {
@@ -683,21 +683,27 @@ private fun StudyBookCard(
                 )
             }
         } else {
-            // 每日目标完成后的两个入口，“今日内容复习”在上（需求 三.6）
+            // 每日目标完成后两个入口：“今日内容复习”为主操作（实心），“再学一些”为次操作（tonal）。
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+                Button(
                     onClick = onStartContentReview,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
                     enabled = !preprocessBlocking,
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Icon(AppIcons.ReviewToday, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("今日内容复习")
                 }
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onStartExtra,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
                     enabled = !preprocessBlocking,
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Icon(AppIcons.StudyMore, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -709,245 +715,57 @@ private fun StudyBookCard(
 }
 
 /**
- * 分组设置标题（需求 三.2）；可选图标与全局线性图标风格统一（需求 14.9、14.11）。
+ * 分组标题 + 可折叠设置卡片：展开状态由页面统一持有（手风琴：同时只展开一个）。
  *
- * 可折叠：学习 Tab 只保留“学习 / 手势 / 外观”三组，默认全部收起，点标题展开。
+ * 与词典 Tab 的分组标题同规格：20dp 主题色图标 + titleSmall 文字 + 行尾箭头，
+ * 48dp 行高、无额外左右内边距（左缘与卡片对齐）。
  */
 @Composable
-private fun SettingsGroup(title: String, icon: ImageVector? = null, content: @Composable () -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
+private fun SettingsGroup(
+    icon: ImageVector,
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(vertical = 4.dp),
+                .heightIn(min = 48.dp)
+                .clickable(onClick = onToggle),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
             Icon(
                 imageVector = if (expanded) AppIcons.MoveUp else AppIcons.MoveDown,
-                contentDescription = null,
+                contentDescription = if (expanded) "收起" else "展开",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
         }
-        if (expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp, top = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                content()
-            }
-        }
-    }
-}
-
-/** 带图标的说明行（背屏学习模式设置项，需求 14.11）。 */
-@Composable
-private fun IconRow(icon: ImageVector, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun SwitchRow(
-    label: String,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit,
-    icon: ImageVector? = null,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(text = label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
-    }
-}
-
-/** 数值步进行（点击 ± 提交，避免输入法未提交触发整页重算）。 */
-@Composable
-private fun StepperRow(
-    label: String,
-    value: Int,
-    min: Int,
-    max: Int,
-    display: (Int) -> String = { "$it" },
-    onChange: (Int) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = "$label：${display(value)}",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = { if (value > min) onChange(value - 1) }) {
-            Text("−", style = MaterialTheme.typography.titleLarge)
-        }
-        IconButton(onClick = { if (value < max) onChange(value + 1) }) {
-            Text("+", style = MaterialTheme.typography.titleLarge)
-        }
-    }
-}
-
-/** 单选分段行；可选图标（需求 14.9）。 */
-@Composable
-private fun <T> SegmentedRow(
-    label: String,
-    options: List<Pair<String, T>>,
-    current: T,
-    display: (T) -> String,
-    onSelect: (T) -> Unit,
-    icon: ImageVector? = null,
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                text = "$label：${display(current)}",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
         ) {
-            options.forEach { (optionLabel, optionValue) ->
-                OutlinedButton(
-                    onClick = { onSelect(optionValue) },
-                    enabled = optionValue != current,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(optionLabel, maxLines = 1)
-                }
-            }
+            SettingGroupCard(content = content)
         }
     }
 }
 
-/** 滑动条行：拖动结束才提交，避免重算风暴。 */
-@Composable
-private fun SliderRow(
-    label: String,
-    initial: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    display: (Float) -> String,
-    steps: Int = 0,
-    onCommit: (Float) -> Unit,
-) {
-    var value by remember(initial) { mutableFloatStateOf(initial) }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "$label：${display(value)}",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Slider(
-            value = value,
-            onValueChange = { value = it },
-            valueRange = valueRange,
-            steps = steps,
-            onValueChangeFinished = { onCommit(value) },
-        )
-    }
-}
-
-/** 单词颜色行：色块 + 当前 ARGB，点击打开 HSV 颜色编辑器。 */
-@Composable
-private fun WordColorRow(
-    argb: Int?,
-    onPick: (Int?) -> Unit,
-) {
-    var showPicker by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { showPicker = true }
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "单词颜色",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(argb?.let(::Color) ?: MaterialTheme.colorScheme.surfaceVariant),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = argb?.let { String.format(Locale.ROOT, "#%08X", it) } ?: "默认",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-    if (showPicker) {
-        ColorPickerDialog(
-            title = "单词颜色",
-            initialArgb = argb,
-            onDismiss = { showPicker = false },
-            onConfirm = {
-                onPick(it)
-                showPicker = false
-            },
-        )
-    }
-}
-
-/** 逗号分隔列表输入行（前缀/后缀剔除共用，大小写不敏感）。 */
+/** 英文单引号分隔的 Token 列表输入行（屏蔽开头/结尾共用，大小写不敏感）。 */
 @Composable
 private fun TokenExclusionRow(
     label: String,
@@ -1026,7 +844,7 @@ private fun SmartFilterDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text("各类字符最多出现次数", style = MaterialTheme.typography.titleSmall)
-                    StepperRow(
+                    SettingStepperRow(
                         label = "空格最多出现",
                         value = filter.maxSpaces,
                         min = 0,
@@ -1034,7 +852,7 @@ private fun SmartFilterDialog(
                         display = { "$it 次" },
                         onChange = { onUpdate(filter.copy(maxSpaces = it)) },
                     )
-                    StepperRow(
+                    SettingStepperRow(
                         label = "连字符最多出现",
                         value = filter.maxHyphens,
                         min = 0,
@@ -1042,7 +860,7 @@ private fun SmartFilterDialog(
                         display = { "$it 次" },
                         onChange = { onUpdate(filter.copy(maxHyphens = it)) },
                     )
-                    StepperRow(
+                    SettingStepperRow(
                         label = "单引号最多出现",
                         value = filter.maxApostrophes,
                         min = 0,
@@ -1050,7 +868,7 @@ private fun SmartFilterDialog(
                         display = { "$it 次" },
                         onChange = { onUpdate(filter.copy(maxApostrophes = it)) },
                     )
-                    StepperRow(
+                    SettingStepperRow(
                         label = "其他字符最多出现",
                         value = filter.maxOtherChars,
                         min = 0,
@@ -1058,7 +876,7 @@ private fun SmartFilterDialog(
                         display = { "$it 次" },
                         onChange = { onUpdate(filter.copy(maxOtherChars = it)) },
                     )
-                    StepperRow(
+                    SettingStepperRow(
                         label = "数字最多出现",
                         value = filter.maxDigits,
                         min = 0,
@@ -1068,14 +886,14 @@ private fun SmartFilterDialog(
                     )
 
                     Text("单词长度（不含空格、连字符、单引号）", style = MaterialTheme.typography.titleSmall)
-                    StepperRow(
+                    SettingStepperRow(
                         label = "长度下限",
                         value = filter.minLength,
                         min = 1,
                         max = maxLength,
                         onChange = { onUpdate(filter.copy(minLength = it)) },
                     )
-                    StepperRow(
+                    SettingStepperRow(
                         label = "长度上限",
                         value = filter.maxLength,
                         min = 1,
@@ -1097,25 +915,35 @@ private fun SmartFilterDialog(
                     )
 
                     Text("内容筛选", style = MaterialTheme.typography.titleSmall)
-                    SwitchRow(
+                    SettingSwitchRow(
                         label = "筛除无释义单词（跳转 / Refer to / 无中文）",
                         checked = filter.excludeNoDefinitionWords,
                         onChange = { onUpdate(filter.copy(excludeNoDefinitionWords = it)) },
                     )
+                    SettingSwitchRow(
+                        label = "筛除纯大写词（如 USA / IBM）",
+                        checked = filter.excludeAllCaps,
+                        onChange = { onUpdate(filter.copy(excludeAllCaps = it)) },
+                    )
 
                     Text("熟悉度区间", style = MaterialTheme.typography.titleSmall)
-                    StepperRow(
+                    Text(
+                        text = "仅作用于复习卡队列（今日内容复习、词表页进入的卡片复习）；不影响常规学习计划与已学进度。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SettingStepperRow(
                         label = "熟悉度下限",
                         value = filter.minFamiliarity,
                         min = -3,
-                        max = 100,
+                        max = 13,
                         onChange = { onUpdate(filter.copy(minFamiliarity = it)) },
                     )
-                    StepperRow(
+                    SettingStepperRow(
                         label = "熟悉度上限",
                         value = filter.maxFamiliarity,
                         min = -3,
-                        max = 100,
+                        max = 13,
                         onChange = { onUpdate(filter.copy(maxFamiliarity = it)) },
                     )
 
@@ -1142,6 +970,63 @@ private fun SmartFilterDialog(
             }
         }
     }
+}
+
+/** 滑动音效选择与导入：内置音效单选 + 导入自定义音效 + 恢复内置音效。 */
+@Composable
+private fun SwipeSoundDialog(
+    currentBuiltInId: Int,
+    hasCustomSound: Boolean,
+    onSelectBuiltIn: (Int) -> Unit,
+    onImportCustom: () -> Unit,
+    onClearCustom: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("滑动音效") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (hasCustomSound) {
+                    Text(
+                        text = "当前使用自定义音效（优先于内置音效）；选择内置音效后恢复内置。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                }
+                BUILT_IN_SWIPE_SOUNDS.forEach { (id, name) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectBuiltIn(id) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = !hasCustomSound && currentBuiltInId == id,
+                            onClick = null,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(name)
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                TextButton(
+                    onClick = onImportCustom,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("自定义音效 mp3 / ogg / wav") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+        dismissButton = if (hasCustomSound) {
+            { TextButton(onClick = onClearCustom) { Text("恢复内置音效") } }
+        } else {
+            null
+        },
+    )
 }
 
 /**

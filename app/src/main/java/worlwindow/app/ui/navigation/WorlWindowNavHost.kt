@@ -13,6 +13,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +72,8 @@ fun WorlWindowNavHost(
     }
     // 键盘期间冻结系统栏高度：系统导航栏随键盘出现/隐藏时，页面不上下跳动。
     val systemBars = rememberStableSystemBars()
+    // 再次点击已选中的“学习”Tab 时递增：学习页收到后收起所有设置分组。
+    var studyTabReselectSignal by remember { mutableIntStateOf(0) }
 
     // 进入学习 Tab / 卡片页时回收查词与词典详情遗留的资源缓存，稳定学习内存占用。
     val appContext = LocalContext.current.applicationContext
@@ -95,6 +98,9 @@ fun WorlWindowNavHost(
                     windowInsets = systemBars.only(
                         WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
                     ),
+                    onTabReselected = { destination ->
+                        if (destination == TopLevelDestination.Study) studyTabReselectSignal++
+                    },
                 )
             }
         },
@@ -140,6 +146,7 @@ fun WorlWindowNavHost(
                         onOpenWordList = {
                             navController.navigate(Routes.WORD_LIST) { launchSingleTop = true }
                         },
+                        collapseSettingsSignal = studyTabReselectSignal,
                     )
                 }
                 composable(Routes.WORD_LIST) { entry ->

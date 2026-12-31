@@ -39,6 +39,8 @@ object SettingsKeys {
     const val FILTER_EXCLUDED_SUFFIXES = "filter.excluded_suffixes"
     /** 筛除无释义单词（@@@LINK= / >Refer to< / 完全无中文，需要先做词条内容检查）。 */
     const val FILTER_EXCLUDE_NO_DEFINITION_WORDS = "filter.exclude_no_definition_words"
+    /** 筛除纯大写词（字母全为 A-Z）。 */
+    const val FILTER_EXCLUDE_ALL_CAPS = "filter.exclude_all_caps"
 
     /** 旧键：仅用于读取旧开关值，不再写入。 */
     const val FILTER_EXCLUDE_REDIRECT_WORDS = "filter.exclude_redirect_words"

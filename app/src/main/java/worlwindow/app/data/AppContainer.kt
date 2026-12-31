@@ -239,10 +239,6 @@ class AppContainer(context: Context) {
         }
     }
 
-    /** 仅按 MDD 建立资源读取器（兼容旧调用）。 */
-    fun createMddResourceProvider(mddUris: String): MddResourceProvider =
-        createDictionaryResourceProvider(mddUris)
-
     /**
      * 学习模式内存回收：释放词典资源读取器与文件夹文件列表缓存，
      * 让学习 Tab / 卡片页不背负查词/详情遗留的资源占用；下次查词按需重建。

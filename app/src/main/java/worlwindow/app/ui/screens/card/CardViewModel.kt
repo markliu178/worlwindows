@@ -37,6 +37,8 @@ import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
 import worlwindow.app.data.settings.QuickButton
+import worlwindow.app.data.settings.globalAudioLibraries
+import worlwindow.app.data.settings.globalAudioLibraryAt
 import worlwindow.app.data.settings.toSrsConfig
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.engine.QuickLearnController
@@ -385,8 +387,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 底部喇叭按钮（第 9 层，需求 十.4）：只使用全局发音库（词典 Tab 中设置的文件夹），
-     * 不查当前学习词典；口音按设置。自动发音与音标点击才走词典内音频。
+     * 底部喇叭按钮：使用全局第二发音库。
      */
     fun onPronounce() {
         val current = _card.value ?: return
@@ -395,13 +396,14 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 playTracked {
                     audioRepository.playGlobalPronunciation(
-                        // 全局发音库按头词索引：先试 ironically，再试跟随后的 ironic。
                         wordKeys = AudioAccent.globalWordCandidates(
                             current.wordKey,
                             current.pronounceWord,
                         ),
                         accent = settings.accent,
-                        globalLibraryUris = globalLibrariesFor(settings.accent),
+                        globalLibraryUris = listOfNotNull(
+                            settings.globalAudioLibraryAt(settings.accent, 2),
+                        ),
                     )
                 }
             } catch (error: CancellationException) {
@@ -414,7 +416,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 音标点击发音（第 9 层）：只用当前学习词典对应口音的音频，不查全局库。
+     * 音标点击发音（第 9 层）：当前学习词典对应口音的音频优先，
+     * 词典内没有可用音频时回退到全局发音库（三个库按顺序尝试）。
      */
     fun onPhoneticPronounce(accent: Accent) {
         val current = _card.value ?: return
@@ -443,11 +446,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 卡片发音解析（不播放）：先当前学习词典，再全局发音库。
+     * 卡片发音解析（不播放）：当前学习词典优先，词典内没有可用音频时回退全局发音库。
      *
-     * 词典内优先用卡片词自己的 soundRefs（已按单词归属排序：跳转别名或派生词
-     * 自己的音频在最前）；没有可播放的引用时查全局库
-     * （先别名，后跳转目标词），未配置全局库才静音。
+     * 用于音标点击等词典内发音场景。
      */
     private suspend fun resolveCardPronunciation(
         content: CardContent,
@@ -468,16 +469,31 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 dictionaryId = dictionaryId,
             )?.let { return it }
         }
+        val libraries = settings.globalAudioLibraries(accent)
         audioRepository.resolveGlobalPronunciation(
             wordKeys = listOf(content.wordKey),
             accent = accent,
-            globalLibraryUris = globalLibrariesFor(accent),
+            globalLibraryUris = libraries,
         )?.let { return it }
         if (content.pronounceWord == content.wordKey) return null
         return audioRepository.resolveGlobalPronunciation(
             wordKeys = listOf(content.pronounceWord),
             accent = accent,
-            globalLibraryUris = globalLibrariesFor(accent),
+            globalLibraryUris = libraries,
+        )
+    }
+
+    /** 自动发音：仅使用全局第一发音库。 */
+    private suspend fun resolveAutoPronunciation(
+        content: CardContent,
+        accent: Accent = settings.accent,
+    ): ResolvedPronunciation? {
+        val library = listOfNotNull(settings.globalAudioLibraryAt(accent, 1))
+        if (library.isEmpty()) return null
+        return audioRepository.resolveGlobalPronunciation(
+            wordKeys = AudioAccent.globalWordCandidates(content.wordKey, content.pronounceWord),
+            accent = accent,
+            globalLibraryUris = library,
         )
     }
 
@@ -977,12 +993,16 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         quickLearn = container.createQuickLearnController(settings)
-        // 预热全局发音库（只解析文件夹与 MDD 列表），底部喇叭首次点击不再等待 SAF 扫描。
+        // 预热全局发音库（只解析文件夹与 MDD 列表）：自动发音用第一库、底部喇叭用第二库，
+        // 缓存键按实际传入的库列表区分，所以这里必须按同样的槽位列表预热，否则命不中缓存。
         viewModelScope.launch {
-            audioRepository.prewarmGlobalLibrary(
-                globalLibrariesFor(settings.accent),
-                settings.accent,
-            )
+            val accent = settings.accent
+            listOfNotNull(
+                settings.globalAudioLibraryAt(accent, 1),
+                settings.globalAudioLibraryAt(accent, 2),
+            ).distinct().forEach { uri ->
+                audioRepository.prewarmGlobalLibrary(listOf(uri), accent)
+            }
         }
         // 预热滑动音效：首次滑动不再等 SoundPool 解码，音效与动画同时开始。
         if (settings.swipeSoundEnabled) {
@@ -1040,7 +1060,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }.toMap()
     }
 
-   /**
+    /**
      * 串行执行学习操作。任何异常都在协程内降级处理并尽量刷新界面，
      * 避免 viewModelScope 的未捕获异常直接导致应用闪退。
      */
@@ -1168,11 +1188,21 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun refreshCachedMemory(wordKey: String) {
         val cached = contentCache[wordKey] ?: return
         val progress = progressRepository.findProgress(wordKey)
-        contentCache[wordKey] = cached.copy(
+        val refreshed = cached.copy(
             familiarity = progress?.familiarity ?: 0,
             intervalDays = progress?.intervalDays ?: 0,
             errorCount = progress?.errorCount ?: 0,
         )
+        contentCache[wordKey] = refreshed
+        val shown = _card.value
+        if (shown != null && shown.wordKey == wordKey) {
+            publishCard(
+                refreshed.copy(
+                    presentationId = shown.presentationId,
+                    reappearance = shown.reappearance,
+                ),
+            )
+        }
     }
 
     /** 记录操作后的会话位置，便于从日志还原“卡在哪一步”。 */
@@ -1250,12 +1280,6 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 立即切换显示的卡片：
-     * - 有缓存直接展示；无缓存先展示占位卡（单词即刻可见），完整词条后台解析后回填；
-     * - 同时取消上一张卡尚未开始播放的发音任务（已开始播放的音频不打断，新卡发音等其播完再开始）；
-     * - 预取后续卡片正文，减少首次切新词卡顿。
-     */
-    /**
      * 当前卡内容的唯一写入口：展示序号只增不减。
      *
      * 预览、正式镜像、占位卡补全、撤回、背屏循环都是异步任务，任何一次过期写入
@@ -1275,6 +1299,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         _card.value = content
     }
 
+    /**
+     * 立即切换显示的卡片：
+     * - 有缓存直接展示；无缓存先展示占位卡（单词即刻可见），完整词条后台解析后回填；
+     * - 同时取消上一张卡尚未开始播放的发音任务（已开始播放的音频不打断，新卡发音等其播完再开始）；
+     * - 预取后续卡片正文，减少首次切新词卡顿。
+     */
     private fun showCard(card: StudyCard?, index: Int) {
         if (card == null) {
             cardDisplayGeneration += 1
@@ -1408,7 +1438,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             // 解析结果同时留在局部变量里：取消时（未播放）在 finally 中释放音频流。
             var resolved: ResolvedPronunciation? = null
             val prepared = async {
-                resolveCardPronunciation(content).also { resolved = it }
+                resolveAutoPronunciation(content).also { resolved = it }
             }
             var consumed = false
             try {
@@ -1871,20 +1901,6 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         if (settings.vibrationEnabled) {
             vibrationFeedback.vibrate()
         }
-    }
-
-    /** 全局发音库（第一、第二、第三，按顺序尝试）。 */
-    private fun globalLibrariesFor(accent: Accent): List<String> = when (accent) {
-        Accent.BRITISH -> listOfNotNull(
-            settings.globalBritishAudioLibraryUri,
-            settings.globalBritishAudioLibraryUri2,
-            settings.globalBritishAudioLibraryUri3,
-        )
-        Accent.AMERICAN -> listOfNotNull(
-            settings.globalAmericanAudioLibraryUri,
-            settings.globalAmericanAudioLibraryUri2,
-            settings.globalAmericanAudioLibraryUri3,
-        )
     }
 
     // ------------------------------------------------------------ 快速学习调度

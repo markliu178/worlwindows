@@ -28,7 +28,9 @@ enum class StudyMixOrder {
  * - 有效长度（不含空格、连字符、单引号）在 [minLength]..[maxLength]；
  * - 不以 [excludedPrefixes] 开头、不以 [excludedSuffixes] 结尾（大小写不敏感）；
  * - [excludeNoDefinitionWords] 开启时，无释义词条由数据层从学习词典的完备预处理结果中剔除；
- * - 熟悉度区间只用于统计展示，不参与队列筛选（已学词不会因熟悉度变化被剔出队列）。
+ * - [excludeAllCaps] 开启时，剔除纯大写词（字母全部为 A-Z，如 USA/IBM）；
+ * - [familiarityMin]/[familiarityMax] 仅作用于复习卡队列（今日内容复习 / 词表页进入的卡片复习），
+ *   不影响常规学习计划入队与学习进度。
  */
 data class SmartFilter(
     /** 空格最多出现次数。 */
@@ -53,9 +55,12 @@ data class SmartFilter(
      * 本字段只决定是否启用该过滤。
      */
     val excludeNoDefinitionWords: Boolean = false,
-    /** 熟悉度下限默认 -3（熟悉度最低值），不排除“不认识”的词。 */
+    /** 筛除纯大写词（字母全部为 A-Z，如 USA/IBM）。 */
+    val excludeAllCaps: Boolean = false,
+    /** 熟悉度下限：仅用于复习卡队列。 */
     val familiarityMin: Int = -3,
-    val familiarityMax: Int = 19,
+    /** 熟悉度上限：仅用于复习卡队列（默认 13）。 */
+    val familiarityMax: Int = 13,
 )
 
 /** 词典学习统计（需求 三.5、五.5）。 */

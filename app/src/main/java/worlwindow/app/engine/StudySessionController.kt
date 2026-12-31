@@ -421,7 +421,7 @@ class StudySessionController(
 }
 
 /** 同一单词的重现卡之间至少隔几张其它卡（避免连续出现同一张卡）。 */
-private const val MIN_REAPPEARANCE_GAP = 3
+private const val MIN_REAPPEARANCE_GAP = 7
 
 /** 不熟词重现卡整体前移比例（0.7 = 提前到目标位次的 70%）。 */
 private const val STRUGGLING_PULL_FACTOR = 0.7

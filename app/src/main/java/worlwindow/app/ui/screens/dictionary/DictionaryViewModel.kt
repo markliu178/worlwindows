@@ -25,6 +25,7 @@ import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.settings.Accent
+import worlwindow.app.data.settings.globalAudioLibrarySlots
 import worlwindow.app.parser.ImportResult
 import worlwindow.app.parser.mdd.MddPairing
 import worlwindow.app.util.AppLog
@@ -60,11 +61,11 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     private val _folderUri = MutableStateFlow<String?>(null)
     val folderUri: StateFlow<String?> = _folderUri.asStateFlow()
 
-    /** 英式发音库的两个文件夹（下标 0 = 第一，1 = 第二；null 表示未设置）。 */
+    /** 英式发音库的三个文件夹（下标 0/1/2 对应第一、第二、第三发音库；null 表示未设置）。 */
     private val _globalBritish = MutableStateFlow<List<String?>>(emptyList())
     val globalBritish: StateFlow<List<String?>> = _globalBritish.asStateFlow()
 
-    /** 美式发音库的两个文件夹（下标 0 = 第一，1 = 第二；null 表示未设置）。 */
+    /** 美式发音库的三个文件夹（下标 0/1/2 对应第一、第二、第三发音库；null 表示未设置）。 */
     private val _globalAmerican = MutableStateFlow<List<String?>>(emptyList())
     val globalAmerican: StateFlow<List<String?>> = _globalAmerican.asStateFlow()
 
@@ -92,16 +93,8 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
             val settings = container.settingsRepository.load()
             val folder = settings.dictionaryFolderUri
             _folderUri.value = folder
-            _globalBritish.value = listOf(
-                settings.globalBritishAudioLibraryUri,
-                settings.globalBritishAudioLibraryUri2,
-                settings.globalBritishAudioLibraryUri3,
-            )
-            _globalAmerican.value = listOf(
-                settings.globalAmericanAudioLibraryUri,
-                settings.globalAmericanAudioLibraryUri2,
-                settings.globalAmericanAudioLibraryUri3,
-            )
+            _globalBritish.value = settings.globalAudioLibrarySlots(Accent.BRITISH)
+            _globalAmerican.value = settings.globalAudioLibrarySlots(Accent.AMERICAN)
             // 启动时自动扫描词典文件夹，导入新增的词典（需求：文件夹内所有词典自动可用）。
             folder?.let { scanFolder(Uri.parse(it), userInitiated = false) }
         }
@@ -119,12 +112,6 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
             container.settingsRepository.setDictionaryFolderUri(treeUri.toString())
             scanFolder(treeUri, userInitiated = true)
         }
-    }
-
-    /** 手动重新扫描已设置的词典文件夹。 */
-    fun rescanFolder() {
-        val folder = _folderUri.value ?: return
-        scanFolder(Uri.parse(folder), userInitiated = true)
     }
 
     /** 设置某个口音的第 [slot] 个发音库文件夹（0 = 第一，1 = 第二）；传 null 清除该库。 */
@@ -378,132 +365,104 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
     private fun scanFolder(treeUri: Uri, userInitiated: Boolean) {
         if (_importing.value) return
         viewModelScope.launch {
-            scanMutex.lock()
-            _message.value = null
-            try {
-                val scanned = withContext(Dispatchers.IO) {
-                    container.dictionaryFolderScanner.scan(treeUri)
-                }
-                if (scanned.isEmpty()) {
-                    _message.value = "文件夹内未找到 MDX 词典"
-                    return@launch
-                }
-                // 记录（或更新）每本词典**自己所在**的文件夹，供详情页读取其自带
-                // CSS/JS/图片散文件；不同文件夹的词典互不借用资源，也不变成全局文件。
-                // 按 MDX 原始名索引（显示名可能已被重命名）。
-                val beforeUpdate = repository.getAll()
-                    .associateBy { it.sourceName.ifBlank { it.name } }
-                val now = System.currentTimeMillis()
-                var folderUpdated = false
-                scanned.forEach { scannedDict ->
-                    val baseName = MddPairing.mdxBaseName(scannedDict.mdxName)
-                        ?: return@forEach
-                    val current = beforeUpdate[baseName] ?: return@forEach
-                    val dictFolder = scannedDict.resourceFolderUri
-                    if (current.resourceFolderUri != dictFolder) {
-                        repository.setResourceFolderUri(
-                            id = current.id,
-                            folderUri = dictFolder,
-                            updatedAt = now,
-                        )
-                        folderUpdated = true
-                    }
-                }
-                val existing = if (folderUpdated) {
-                    repository.getAll().associateBy { it.sourceName.ifBlank { it.name } }
-                } else {
-                    beforeUpdate
-                }
-                val pending = scanned.filter { scannedDict ->
-                    val current = existing[MddPairing.mdxBaseName(scannedDict.mdxName)]
-                    current == null || current.parseStatus == ParseStatus.FAILED.name
-                }
-                if (pending.isEmpty()) {
-                    _message.value = if (userInitiated) {
-                        "文件夹内没有新词典，共 ${scanned.size} 本已就绪"
-                    } else {
-                        null
-                    }
-                    return@launch
-                }
-                _importing.value = true
+            scanMutex.withLock {
+                _message.value = null
                 try {
-                    var totalEntries = 0L
-                    var failedCount = 0
-                    var firstFailureReason: String? = null
-                    pending.forEach { scannedDict ->
-                        when (
-                            val result = container.dictionaryImporter.import(
-                                mdxUri = scannedDict.mdxUri,
-                                mddUris = scannedDict.mddUris,
-                                resourceFolderUri = scannedDict.resourceFolderUri,
-                            ) { update ->
-                                _progress.value = _progress.value +
-                                    (update.dictionaryId to update.percent)
-                                clearEntryPreview(update.dictionaryId)
-                            }
-                        ) {
-                            is ImportResult.Success -> {
-                                totalEntries += result.entryCount
-                                clearEntryPreview(result.dictionaryId)
-                            }
-
-                            is ImportResult.Failure -> {
-                                failedCount += 1
-                                if (firstFailureReason.isNullOrBlank()) {
-                                    firstFailureReason = result.message
-                                }
-                                result.dictionaryId?.let(::clearEntryPreview)
-                            }
+                    val scanned = withContext(Dispatchers.IO) {
+                        container.dictionaryFolderScanner.scan(treeUri)
+                    }
+                    if (scanned.isEmpty()) {
+                        _message.value = "文件夹内未找到 MDX 词典"
+                        return@launch
+                    }
+                    // 记录（或更新）每本词典**自己所在**的文件夹，供详情页读取其自带
+                    // CSS/JS/图片散文件；不同文件夹的词典互不借用资源，也不变成全局文件。
+                    // 按 MDX 原始名索引（显示名可能已被重命名）。
+                    val beforeUpdate = repository.getAll()
+                        .associateBy { it.sourceName.ifBlank { it.name } }
+                    val now = System.currentTimeMillis()
+                    var folderUpdated = false
+                    scanned.forEach { scannedDict ->
+                        val baseName = MddPairing.mdxBaseName(scannedDict.mdxName)
+                            ?: return@forEach
+                        val current = beforeUpdate[baseName] ?: return@forEach
+                        val dictFolder = scannedDict.resourceFolderUri
+                        if (current.resourceFolderUri != dictFolder) {
+                            repository.setResourceFolderUri(
+                                id = current.id,
+                                folderUri = dictFolder,
+                                updatedAt = now,
+                            )
+                            folderUpdated = true
                         }
                     }
-                    _message.value = when {
-                        failedCount == 0 ->
-                            "导入完成 ${pending.size} 本，共 $totalEntries 条词条"
-
-                        firstFailureReason.isNullOrBlank() ->
-                            "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败"
-
-                        else ->
-                            "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败：$firstFailureReason"
+                    val existing = if (folderUpdated) {
+                        repository.getAll().associateBy { it.sourceName.ifBlank { it.name } }
+                    } else {
+                        beforeUpdate
                     }
-                } finally {
-                    _importing.value = false
-                    _progress.value = emptyMap()
+                    val pending = scanned.filter { scannedDict ->
+                        val current = existing[MddPairing.mdxBaseName(scannedDict.mdxName)]
+                        current == null || current.parseStatus == ParseStatus.FAILED.name
+                    }
+                    if (pending.isEmpty()) {
+                        _message.value = if (userInitiated) {
+                            "文件夹内没有新词典，共 ${scanned.size} 本已就绪"
+                        } else {
+                            null
+                        }
+                        return@launch
+                    }
+                    _importing.value = true
+                    try {
+                        var totalEntries = 0L
+                        var failedCount = 0
+                        var firstFailureReason: String? = null
+                        pending.forEach { scannedDict ->
+                            when (
+                                val result = container.dictionaryImporter.import(
+                                    mdxUri = scannedDict.mdxUri,
+                                    mddUris = scannedDict.mddUris,
+                                    resourceFolderUri = scannedDict.resourceFolderUri,
+                                ) { update ->
+                                    _progress.value = _progress.value +
+                                        (update.dictionaryId to update.percent)
+                                    clearEntryPreview(update.dictionaryId)
+                                }
+                            ) {
+                                is ImportResult.Success -> {
+                                    totalEntries += result.entryCount
+                                    clearEntryPreview(result.dictionaryId)
+                                }
+
+                                is ImportResult.Failure -> {
+                                    failedCount += 1
+                                    if (firstFailureReason.isNullOrBlank()) {
+                                        firstFailureReason = result.message
+                                    }
+                                    result.dictionaryId?.let(::clearEntryPreview)
+                                }
+                            }
+                        }
+                        _message.value = when {
+                            failedCount == 0 ->
+                                "导入完成 ${pending.size} 本，共 $totalEntries 条词条"
+
+                            firstFailureReason.isNullOrBlank() ->
+                                "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败"
+
+                            else ->
+                                "导入完成 ${pending.size - failedCount} 本，$failedCount 本解析失败：$firstFailureReason"
+                        }
+                    } finally {
+                        _importing.value = false
+                        _progress.value = emptyMap()
+                    }
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    AppLog.e("DICT", "文件夹扫描/导入失败", error)
+                    _message.value = "文件夹扫描失败，请重新选择词典文件夹"
                 }
-            } catch (error: Exception) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                AppLog.e("DICT", "文件夹扫描/导入失败", error)
-                _message.value = "文件夹扫描失败，请重新选择词典文件夹"
-            } finally {
-                scanMutex.unlock()
-            }
-        }
-    }
-
-    /** 保留单文件导入：一次选择一本 MDX 及其 MDD（旧导入方式）。 */
-    fun import(mdxUri: Uri, mddUris: List<Uri>) {
-        if (_importing.value) return
-        viewModelScope.launch {
-            _importing.value = true
-            _message.value = null
-            try {
-                when (val result = container.dictionaryImporter.import(mdxUri, mddUris) { update ->
-                    _progress.value = _progress.value + (update.dictionaryId to update.percent)
-                    clearEntryPreview(update.dictionaryId)
-                }) {
-                    is ImportResult.Success -> {
-                        clearEntryPreview(result.dictionaryId)
-                        _message.value = "导入完成，共 ${result.entryCount} 条词条"
-                    }
-                    is ImportResult.Failure -> {
-                        result.dictionaryId?.let(::clearEntryPreview)
-                        _message.value = result.message
-                    }
-                }
-            } finally {
-                _importing.value = false
-                _progress.value = emptyMap()
             }
         }
     }

@@ -104,6 +104,10 @@ class SettingsRepository(
             SettingsKeys.FILTER_EXCLUDE_NO_DEFINITION_WORDS,
             normalized.excludeNoDefinitionWords.toString(),
         )
+        put(
+            SettingsKeys.FILTER_EXCLUDE_ALL_CAPS,
+            normalized.excludeAllCaps.toString(),
+        )
     }
 
     // ------------------------------------------------------------ 快速学习
@@ -311,8 +315,8 @@ class SettingsRepository(
             minLength = maxLength
             maxLength = swap
         }
-        var minFamiliarity = filter.minFamiliarity
-        var maxFamiliarity = filter.maxFamiliarity
+        var minFamiliarity = filter.minFamiliarity.coerceIn(-3, 13)
+        var maxFamiliarity = filter.maxFamiliarity.coerceIn(-3, 13)
         if (minFamiliarity > maxFamiliarity) {
             val swap = minFamiliarity
             minFamiliarity = maxFamiliarity
@@ -384,6 +388,10 @@ class SettingsRepository(
                     SettingsKeys.FILTER_EXCLUDE_REDIRECT_WORDS,
                     defaultFilter.excludeNoDefinitionWords,
                 ),
+            ),
+            excludeAllCaps = values.boolean(
+                SettingsKeys.FILTER_EXCLUDE_ALL_CAPS,
+                defaultFilter.excludeAllCaps,
             ),
         )
 

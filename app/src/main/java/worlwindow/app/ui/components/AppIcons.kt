@@ -54,6 +54,9 @@ object AppIcons {
     /** 下移。 */
     val MoveDown: ImageVector by lazy { line("app_move_down", "M6,10 L12,16 L18,10") }
 
+    /** 行尾进入箭头（可点击入口行统一使用）。 */
+    val ChevronRight: ImageVector by lazy { line("app_chevron_right", "M9,5 L16,12 L9,19") }
+
     /** 重命名（铅笔）。 */
     val Rename: ImageVector by lazy {
         line("app_rename", "M4,20 h4 L19,9 a2.8,2.8 0 0 0 -4,-4 L4,16 z M13.5,6.5 l4,4")
@@ -164,25 +167,32 @@ object AppIcons {
         )
     }
 
-    /** 智能筛选器（漏斗）。 */
-    val Filter: ImageVector by lazy { line("app_filter", "M4,5 h16 l-6,7 v6 l-4,2 v-8 z") }
-
-    /** 振动反馈（手机 + 振动波）。 */
-    val Vibration: ImageVector by lazy {
+    /** 学习计划（日历 + 勾）。 */
+    val StudyPlan: ImageVector by lazy {
         line(
-            "app_vibration",
-            "M9,5 h6 a1,1 0 0 1 1,1 v12 a1,1 0 0 1 -1,1 h-6 a1,1 0 0 1 -1,-1 v-12 a1,1 0 0 1 1,-1 z",
-            "M5,9 v6 M19,9 v6 M3,10.5 v3 M21,10.5 v3",
+            "app_study_plan",
+            "M5,5 h14 a1,1 0 0 1 1,1 v13 a1,1 0 0 1 -1,1 h-14 a1,1 0 0 1 -1,-1 v-13 a1,1 0 0 1 1,-1 z",
+            "M4,10 h16 M8,3 v4 M16,3 v4",
+            "M9,14.6 l2,2 l4,-4",
         )
     }
 
-    /** 滑动音效（音符）。 */
-    val SwipeSound: ImageVector by lazy {
+    /** 摇一摇/手势（手机 + 两侧晃动弧线）。 */
+    val Shake: ImageVector by lazy {
         line(
-            "app_swipe_sound",
-            "M9,17 V6 l8,-1 v11",
-            "M7,17 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0",
-            "M15,16 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0",
+            "app_shake",
+            "M9.5,7 h5 a1,1 0 0 1 1,1 v8 a1,1 0 0 1 -1,1 h-5 a1,1 0 0 1 -1,-1 v-8 a1,1 0 0 1 1,-1 z",
+            "M6.4,10.4 a4,4 0 0 0 0,3.2 M3.8,9 a7,7 0 0 0 0,6 M17.6,10.4 a4,4 0 0 1 0,3.2 M20.2,9 a7,7 0 0 1 0,6",
+        )
+    }
+
+    /** 诊断与日志（文档 + 文本行）。 */
+    val Log: ImageVector by lazy {
+        line(
+            "app_log",
+            "M6,3.5 h8 l4,4 v13 h-12 z",
+            "M14,3.5 v4 h4",
+            "M8.5,12 h7 M8.5,15.5 h5",
         )
     }
 
@@ -206,20 +216,6 @@ object AppIcons {
         line("app_review_today", "M19,12 a7,7 0 1,1 -2.2,-5.1 M19,4 v4 h-4 M9,12.5 l2,2 l4,-4")
     }
 
-    /** 认识（勾）。 */
-    val Known: ImageVector by lazy { line("app_known", "M5,12.5 L10,17 L19,7") }
-
-    /** 很熟悉（星）。 */
-    val VeryFamiliar: ImageVector by lazy {
-        line(
-            "app_very_familiar",
-            "M12,3.5 l2.6,5.3 5.9,0.9 -4.3,4.1 1,5.9 -5.2,-2.8 -5.2,2.8 1,-5.9 -4.3,-4.1 5.9,-0.9 z",
-        )
-    }
-
-    /** 撤回（左弯箭头）。 */
-    val Undo: ImageVector by lazy { line("app_undo", "M9,14 L4,9 L9,4 M4,9 h9 a6,6 0 0 1 0,12 h-3") }
-
     /** 背屏学习模式（锁屏）。 */
     val LockScreen: ImageVector by lazy {
         line(
@@ -229,64 +225,13 @@ object AppIcons {
         )
     }
 
-    /** 系统 TTS（对话气泡 + 文字线）。 */
-    val Tts: ImageVector by lazy {
-        line(
-            "app_tts",
-            "M4,5 h16 a1,1 0 0 1 1,1 v10 a1,1 0 0 1 -1,1 h-9 l-5,4 v-4 h-2 a1,1 0 0 1 -1,-1 v-10 a1,1 0 0 1 1,-1 z",
-            "M8,9 h8 M8,13 h5",
-        )
-    }
-
-    /** 中英文顺序。 */
-    val SpeechOrder: ImageVector by lazy {
-        line("app_speech_order", "M6,16 L3,19 L6,22 M3,19 h14 M18,8 L21,5 L18,2 M21,5 h-14")
-    }
-
     // ------------------------------------------------------- 底部 Tab（14.7）
-
-    /** 查词：放大镜叠加小词条/书页（线性）。 */
-    val TabSearch: ImageVector by lazy { Search }
-
-    /** 查词（填充）。 */
-    val TabSearchFilled: ImageVector by lazy {
-        filled("app_tab_search_filled", "M5,4 h8 l4,4 v12 h-12 z M13,4 v4 h4", "M9.5,13 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0 M13.5,15.5 l3.2,3.2")
-    }
-
-    /** 学习：打开的书本，书页上有一张卡片（线性）。 */
-    val TabStudy: ImageVector by lazy {
-        line(
-            "app_tab_study",
-            "M3,6 c3,-1.5 6,-1.5 9,0 c3,-1.5 6,-1.5 9,0 v13 c-3,-1.5 -6,-1.5 -9,0 c-3,-1.5 -6,-1.5 -9,0 z M12,6 v13",
-            "M6.5,9.5 h3.5 v4 h-3.5 z",
-        )
-    }
-
-    /** 学习（填充）。 */
-    val TabStudyFilled: ImageVector by lazy {
-        filled(
-            "app_tab_study_filled",
-            "M3,6 c3,-1.5 6,-1.5 9,0 c3,-1.5 6,-1.5 9,0 v13 c-3,-1.5 -6,-1.5 -9,0 c-3,-1.5 -6,-1.5 -9,0 z",
-            "M6.5,9.5 h3.5 v4 h-3.5 z",
-        )
-    }
 
     /** 词典：三本竖立/叠放的书，最前一本有书签（线性）。 */
     val TabDictionary: ImageVector by lazy {
         line(
             "app_tab_dictionary",
             "M4,4 h4 v16 h-4 z M8,4 h4 v16 h-4 z M12,4 h8 v16 h-8 z",
-            "M17,4 v5 l1.5,-1.5 l1.5,1.5 v-5",
-        )
-    }
-
-    /** 词典（填充）。 */
-    val TabDictionaryFilled: ImageVector by lazy {
-        filled(
-            "app_tab_dictionary_filled",
-            "M4,4 h4 v16 h-4 z",
-            "M8,4 h4 v16 h-4 z",
-            "M12,4 h8 v16 h-8 z",
             "M17,4 v5 l1.5,-1.5 l1.5,1.5 v-5",
         )
     }

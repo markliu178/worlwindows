@@ -3,10 +3,8 @@ package worlwindow.app.data.saf
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import androidx.core.content.ContextCompat
 
 /**
  * 存储访问统一封装（需求 一.10、十五.5）。
@@ -26,13 +24,6 @@ class StorageAccess(private val context: Context) {
             )
         } else {
             emptyArray()
-        }
-
-    /** Android 9/10 是否已授予存储权限；Android 11+ 恒为 true（无需该权限）。 */
-    fun hasStoragePermission(): Boolean =
-        requiredStoragePermissions().all { permission ->
-            ContextCompat.checkSelfPermission(context, permission) ==
-                PackageManager.PERMISSION_GRANTED
         }
 
     /** 系统文件选择器；调用方需通过 StartActivityForResult 读取返回 Intent 的 flags。 */
@@ -70,12 +61,6 @@ class StorageAccess(private val context: Context) {
         if (takeFlags == 0) return
         context.contentResolver.takePersistableUriPermission(uri, takeFlags)
     }
-
-    /** 是否仍持有该 URI 的持久化读权限。 */
-    fun hasPersistedPermission(uri: Uri): Boolean =
-        context.contentResolver.persistedUriPermissions.any {
-            it.uri == uri && it.isReadPermission
-        }
 
     /** 释放不再需要的持久化权限（删除词典/更换发音库时调用）。 */
     fun releasePersistedPermission(uri: Uri) {

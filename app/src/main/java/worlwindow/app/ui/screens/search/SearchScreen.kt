@@ -1,6 +1,8 @@
 package worlwindow.app.ui.screens.search
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,7 +60,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,7 +72,9 @@ import worlwindow.app.R
 import worlwindow.app.data.settings.DarkMode
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.ui.components.AppIcons
+import worlwindow.app.ui.components.ColorfulWordmark
 import worlwindow.app.ui.components.RainbowSearchIcon
+import worlwindow.app.ui.theme.rememberBrandPalette
 import kotlin.math.roundToInt
 
 /**
@@ -107,6 +111,8 @@ fun SearchScreen(
     }
     val results = state.results
     val darkMode by viewModel.darkMode.collectAsStateWithLifecycle()
+    // 明暗切换按钮的品牌强调色（浅/深底自动切板，不依赖用户自定义底色）。
+    val brandPalette = rememberBrandPalette()
     var themeMenuExpanded by remember { mutableStateOf(false) }
     // 搜索框是否点开：只有点开时才列出搜索历史；点外面或按返回键收起。
     var searchBoxFocused by remember { mutableStateOf(false) }
@@ -187,15 +193,29 @@ fun SearchScreen(
                     IconButton(
                         onClick = { themeMenuExpanded = true },
                         enabled = !imeVisible,
+                        // 图标用品牌蓝（与字标 W、放大镜手柄同色，浅/深底自动切板），
+                        // 圆底用同色淡叠层；不依赖用户自定义底色，任何底色上都成立。
+                        colors = IconButtonDefaults.iconButtonColors(
+                            contentColor = brandPalette.blue,
+                        ),
                     ) {
-                        Icon(
-                            imageVector = when (darkMode) {
-                                DarkMode.SYSTEM -> AppIcons.AutoMode
-                                DarkMode.LIGHT -> AppIcons.LightMode
-                                DarkMode.DARK -> AppIcons.DarkMode
-                            },
-                            contentDescription = "夜间模式",
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(brandPalette.blue.copy(alpha = 0.08f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = when (darkMode) {
+                                    DarkMode.SYSTEM -> AppIcons.AutoMode
+                                    DarkMode.LIGHT -> AppIcons.LightMode
+                                    DarkMode.DARK -> AppIcons.DarkMode
+                                },
+                                contentDescription = "夜间模式",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                     DropdownMenu(
                         expanded = themeMenuExpanded,
@@ -229,15 +249,14 @@ fun SearchScreen(
                         }
                     }
                 }
-                // 品牌标题贴近搜索框上方（参照 Google 首页布局）。
-                Text(
-                    text = "Worlwindow",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
+                // 品牌标题贴近搜索框上方（参照 Google 首页布局），逐字母多色。
+                // 字号 42sp（字标帽高约 30dp ≈ 搜索框 46.6dp 的 0.65），
+                // 字标基线到搜索框上缘留约 20dp（≈ 框高的 0.43）；
+                // 行盒底部到基线约 5dp，所以这里 padding 取 15dp，视觉间距正好 20dp。
+                ColorfulWordmark(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 41.dp)
+                        .padding(bottom = 15.dp)
                         .graphicsLayer { alpha = 1f - imeProgress.value },
                 )
             }
@@ -334,6 +353,8 @@ private fun CompactSearchBar(
             .height(SearchBarHeight),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceVariant,
+        // 深色模式没有投影，加一圈很淡的中性描边，让胶囊在任意底色上都有边界。
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)),
     ) {
         Row(
             modifier = Modifier
@@ -348,7 +369,7 @@ private fun CompactSearchBar(
                     .clickable(onClick = onSubmit),
                 contentAlignment = Alignment.Center,
             ) {
-                RainbowSearchIcon(modifier = Modifier.size(22.dp))
+                RainbowSearchIcon(modifier = Modifier.size(24.dp))
             }
             BasicTextField(
                 value = query,

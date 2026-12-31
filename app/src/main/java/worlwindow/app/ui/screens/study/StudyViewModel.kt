@@ -31,6 +31,7 @@ import worlwindow.app.data.session.updatedWords
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.SmartFilterSettings
+import worlwindow.app.data.settings.globalAudioLibraryAt
 import worlwindow.app.data.settings.toEngineFilter
 import worlwindow.app.data.repository.toSnapshot
 import worlwindow.app.engine.SessionSnapshot
@@ -261,6 +262,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         filter.excludedPrefixes,
         filter.excludedSuffixes,
         filter.excludeNoDefinitionWords,
+        filter.excludeAllCaps,
     ).joinToString("|")
 
     // ------------------------------------------------------- 学习词典就绪预处理（无释义）
@@ -527,12 +529,26 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             if (cached == null || cached.mode != StudyMode.CONTENT_REVIEW) {
                 val session = latestSession ?: return@launch
                 if (session.goalWords.isEmpty()) return@launch
+                val engineFilter = latestSettings.smartFilter.toEngineFilter()
+                val progressByWord = container.progressRepository.progressFor(session.goalWords)
+                    .associateBy { it.wordKey }
+                val queueWords = session.goalWords.filter { word ->
+                    SmartFilterEvaluator.matches(
+                        word,
+                        progressByWord[word]?.familiarity,
+                        engineFilter,
+                    )
+                }
+                if (queueWords.isEmpty()) {
+                    _message.value = "筛选后没有可复习的单词"
+                    return@launch
+                }
                 cache.save(
                     CachedStudySession(
                         dateEpochDay = today,
                         dictionaryId = dictionaryId,
                         mode = StudyMode.CONTENT_REVIEW,
-                        queueWords = session.goalWords.shuffled(),
+                        queueWords = queueWords.shuffled(),
                         currentIndex = 0,
                     ),
                 )
@@ -626,22 +642,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    /** 词表喇叭：只查全局发音库（与卡片底部喇叭一致）。 */
+    /** 词表喇叭：使用全局第一发音库。 */
     fun pronounceWord(wordKey: String, displayWord: String) {
         viewModelScope.launch {
             val accent = latestSettings.accent
-            val libraries = when (accent) {
-                Accent.BRITISH -> listOfNotNull(
-                    latestSettings.globalBritishAudioLibraryUri,
-                    latestSettings.globalBritishAudioLibraryUri2,
-                    latestSettings.globalBritishAudioLibraryUri3,
-                )
-                Accent.AMERICAN -> listOfNotNull(
-                    latestSettings.globalAmericanAudioLibraryUri,
-                    latestSettings.globalAmericanAudioLibraryUri2,
-                    latestSettings.globalAmericanAudioLibraryUri3,
-                )
-            }
+            val libraries = listOfNotNull(latestSettings.globalAudioLibraryAt(accent, 1))
             runCatching {
                 container.audioRepository.playGlobalPronunciation(
                     wordKeys = listOf(wordKey, displayWord).distinct(),
@@ -682,7 +687,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         .filter {
                             it.wordKey !in noDefinitionExcluded &&
-                                SmartFilterEvaluator.matchesStructure(it.wordKey, engineFilter)
+                                SmartFilterEvaluator.matches(
+                                    it.wordKey,
+                                    it.familiarity,
+                                    engineFilter,
+                                )
                         }
                     if (progress.isEmpty()) return@withContext emptyList()
 

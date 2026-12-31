@@ -114,9 +114,10 @@ data class SmartFilterSettings(
     val maxDigits: Int = 0,
     val minLength: Int = 1,
     val maxLength: Int = 15,
-    /** 熟悉度下限默认 -3：不排除“不认识”的词，它们仍需继续学习。 */
+    /** 熟悉度下限：仅作用于复习卡队列（今日内容复习 / 词表页进入的卡片复习）。 */
     val minFamiliarity: Int = -3,
-    val maxFamiliarity: Int = 19,
+    /** 熟悉度上限：仅作用于复习卡队列；默认 13（已掌握阈值）。 */
+    val maxFamiliarity: Int = 13,
     /** 屏蔽开头；英文单引号分隔，匹配时大小写不敏感。 */
     val excludedPrefixes: String = "",
     /** 屏蔽结尾；英文单引号分隔，匹配时大小写不敏感。 */
@@ -127,6 +128,8 @@ data class SmartFilterSettings(
      * 需要先做一次词条内容检查（正文 ≤500 字符），未检查的词条默认保留。
      */
     val excludeNoDefinitionWords: Boolean = false,
+    /** 筛除纯大写词（字母全部为 A-Z，如 USA/IBM）。 */
+    val excludeAllCaps: Boolean = false,
 ) {
     companion object {
         /** 字符出现次数上限的可调范围。 */
@@ -158,6 +161,7 @@ fun SmartFilterSettings.toEngineFilter(): worlwindow.app.engine.SmartFilter {
         excludedPrefixes = SmartFilterSettings.splitTokens(excludedPrefixes),
         excludedSuffixes = SmartFilterSettings.splitTokens(excludedSuffixes).toSet(),
         excludeNoDefinitionWords = excludeNoDefinitionWords,
+        excludeAllCaps = excludeAllCaps,
         familiarityMin = minFamiliarity,
         familiarityMax = maxFamiliarity,
     )
@@ -371,3 +375,27 @@ data class AppSettings(
         }
     }
 }
+
+/**
+ * 指定口音的三个全局发音库槽位（下标 0/1/2 对应第一、第二、第三发音库；null = 未设置）。
+ */
+fun AppSettings.globalAudioLibrarySlots(accent: Accent): List<String?> = when (accent) {
+    Accent.BRITISH -> listOf(
+        globalBritishAudioLibraryUri,
+        globalBritishAudioLibraryUri2,
+        globalBritishAudioLibraryUri3,
+    )
+    Accent.AMERICAN -> listOf(
+        globalAmericanAudioLibraryUri,
+        globalAmericanAudioLibraryUri2,
+        globalAmericanAudioLibraryUri3,
+    )
+}
+
+/** 指定口音已设置的全局发音库（按第一、第二、第三的顺序，忽略未设置的槽位）。 */
+fun AppSettings.globalAudioLibraries(accent: Accent): List<String> =
+    globalAudioLibrarySlots(accent).filterNotNull()
+
+/** 指定口音、指定序号（slot 从 1 开始）的全局发音库；未设置或越界返回 null。 */
+fun AppSettings.globalAudioLibraryAt(accent: Accent, slot: Int): String? =
+    globalAudioLibrarySlots(accent).getOrNull(slot - 1)

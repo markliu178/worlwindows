@@ -23,9 +23,11 @@ import java.util.concurrent.ConcurrentHashMap
  * 普通模式绝不调用系统 TTS（需求 一.7）；无音频时静音，不提示、不发音。
  *
  * 发音规则：
- * - 音标点击 / 自动发音 / 背屏英文：只用当前学习词典（词条内 sound:// 引用优先，
- *   其次该词典 MDD 内的同名音频）；
- * - 底部发音按钮：只使用全局发音库（需求 十.4），口音按设置，不查当前词典。
+ * - 音标点击：当前学习词典对应口音的音频优先（词条内 sound:// 引用优先，其次该词典
+ *   MDD 内的同名音频），词典内找不到时回退到全局发音库（三个库按顺序尝试）；
+ * - 自动发音：只使用全局第一发音库；
+ * - 底部发音按钮：只使用全局第二发音库（需求 十.4），不查当前词典；
+ * - 背屏英文朗读：与音标点击同一路径（当前词典优先，缺失时回退全局库）。
  *   全局库是用户选择的词典文件夹：用单词在库内词典自己的 MDX 词条中查出发音
  *   引用，再到同名 MDD 取音频，不依赖不同词典之间的音频命名规则是否一致。
  *
@@ -58,56 +60,9 @@ class AudioRepository(
     // -------------------------------------------------------------- 发音
 
     /**
-     * 当前学习词典内发音（音标点击、自动发音、背屏英文朗读）。
-     *
-     * @param soundRefs 词条 HTML 中 sound:// 引用（可空）；先按口音匹配直接播放。
-     * @return 实际播放的时长毫秒；0 表示静音（无音频不提示）。
-     */
-    suspend fun playPronunciation(
-        wordKey: String,
-        accent: Accent,
-        dictionaryId: String?,
-        soundRefs: List<String> = emptyList(),
-    ): Long {
-        val w = wordKey.trim().lowercase(Locale.ROOT)
-        if (w.isEmpty()) return 0L
-        val startedAt = System.currentTimeMillis()
-
-        // 1. 词条内 sound:// 引用：带目标口音标记的优先，无标记的其次。
-        //    这是详情页发音的同一路径（精确路径，懒查找，毫秒级）。
-        if (dictionaryId != null && soundRefs.isNotEmpty()) {
-            val provider = dictionaryProvider(dictionaryId)
-            if (provider != null) {
-                for (ref in soundRefs.filter { AudioAccent.matches(it, accent) }) {
-                    val played = playFrom(provider, ref)
-                    if (played > 0L) return logPronunciation(w, accent, "soundRef", ref, played, startedAt)
-                }
-                for (ref in soundRefs.filter { !AudioAccent.hasClassified(it) }) {
-                    val played = playFrom(provider, ref)
-                    if (played > 0L) return logPronunciation(w, accent, "soundRef", ref, played, startedAt)
-                }
-            }
-        }
-
-        // 2. 当前词典 MDD 的同名音频（候选名逐个懒查找，不建全量索引）。
-        if (dictionaryId != null) {
-            val provider = dictionaryProvider(dictionaryId)
-            if (provider != null) {
-                val name = withContext(Dispatchers.IO) { findAudioName(provider, w, accent) }
-                if (name != null) {
-                    val played = playFrom(provider, name)
-                    if (played > 0L) return logPronunciation(w, accent, "词典", name, played, startedAt)
-                }
-            }
-        }
-        AppLog.d("AUDIO", "发音 $w ($accent) 未找到音频，耗时 ${System.currentTimeMillis() - startedAt}ms")
-        return 0L
-    }
-
-    /**
      * 解析当前学习词典内的发音音频（不播放）。
      *
-     * 逻辑与 [playPronunciation] 一致：先词条 sound:// 引用，再 MDD 同名音频。
+     * 词典内优先用词条 sound:// 引用，其次词典 MDD 同名音频。
      * 命中时返回已打开的音频流；调用方负责播放或关闭。
      */
     suspend fun resolvePronunciation(
@@ -148,30 +103,6 @@ class AudioRepository(
 
     /** 播放已解析的发音音频并返回时长（毫秒）。 */
     suspend fun playResolved(hit: ResolvedPronunciation): Long = mddPlayer.play(hit.stream)
-
-    /** 一条发音结果日志：来源、文件、耗时、时长（只记关键信息）。 */
-    private fun logPronunciation(
-        word: String,
-        accent: Accent,
-        source: String,
-        name: String,
-        durationMs: Long,
-        startedAt: Long,
-    ): Long {
-        AppLog.d(
-            "AUDIO",
-            "发音 $word ($accent) 来源=$source 文件=$name " +
-                "耗时=${System.currentTimeMillis() - startedAt}ms 时长=${durationMs}ms",
-        )
-        return durationMs
-    }
-
-    /**
-     * 直接播放指定资源提供者中的音频（详情页点击 sound:// 音标链接）。
-     * 提供者由调用方给出当前词典的 MDD / 文件夹资源读取器，不查全局库。
-     */
-    suspend fun playResource(provider: MddResourceProvider, name: String): Long =
-        playFrom(provider, name)
 
     /**
      * 播放某本词典中的例句音频（例句页）：资源名来自该词条例句节点的 sound:// 引用。
@@ -312,12 +243,6 @@ class AudioRepository(
         return 0L
     }
 
-    // -------------------------------------------------------------- 音效
-
-    /**
-     * 滑动音效：自定义 URI 优先，否则播放内置音效（需求 五.8、十.8）。
-     * 返回音效时长毫秒，供快速学习推进计时（需求 八.5）。
-     */
     /**
      * 解析全局发音库中的发音音频（不播放）。
      *
@@ -341,6 +266,12 @@ class AudioRepository(
         return null
     }
 
+    // -------------------------------------------------------------- 音效
+
+    /**
+     * 滑动音效：自定义 URI 优先，否则播放内置音效（需求 五.8、十.8）。
+     * 返回音效时长毫秒，供快速学习推进计时（需求 八.5）。
+     */
     suspend fun playSwipeSound(builtInId: Int, customUri: String?): Long {
         val uri = customUri?.takeIf { it.isNotBlank() }
         return if (uri != null) {

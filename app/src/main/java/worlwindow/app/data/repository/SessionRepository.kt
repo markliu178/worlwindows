@@ -82,10 +82,6 @@ class SessionRepository(
         }
     }
 
-    /** 读取当日操作记录（调试用；容忍未知字段与损坏数据）。 */
-    suspend fun operations(epochDay: Long): List<StudyOperationEntry> =
-        find(epochDay)?.let { parseOperationList(it.operationsJson, epochDay) }.orEmpty()
-
     // ------------------------------------------- 备份导入合并（第 11 层）
 
     /** 全部每日记录（备份导出用）。 */
