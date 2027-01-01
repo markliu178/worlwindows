@@ -88,6 +88,9 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
             worlwindow.app.data.settings.AppearanceSettings(),
         )
 
+    /** 扫描串行化：启动自动扫描与用户手动扫描不会并发，后到的排队执行。 */
+    private val scanMutex = Mutex()
+
     init {
         viewModelScope.launch {
             val settings = container.settingsRepository.load()
@@ -352,9 +355,6 @@ class DictionaryViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
     }
-
-    /** 扫描串行化：启动自动扫描与用户手动扫描不会并发，后到的排队执行。 */
-    private val scanMutex = Mutex()
 
     /**
      * 扫描文件夹：导入新词典、重试失败词典；已就绪词典跳过。

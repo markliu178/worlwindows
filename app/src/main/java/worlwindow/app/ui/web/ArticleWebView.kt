@@ -423,10 +423,10 @@ private fun injectBaseStyle(
     foreground: Color,
     darkMode: Boolean,
 ): String {
-    val colorRule = if (darkMode) "" else "color: ${foreground.toCssHex()};"
+    val colorRule = if (darkMode) "" else "color: ${foreground.toCssHex()} !important;"
     val style = """
         <style id="ww-base-style">
-        html, body { background: ${background.toCssHex()}; $colorRule }
+        html, body { background: ${background.toCssHex()} !important; $colorRule }
         .ww-speaker-fallback {
           display: inline-block; margin: 0 .1em;
           color: #0072cf; vertical-align: -0.1em;
