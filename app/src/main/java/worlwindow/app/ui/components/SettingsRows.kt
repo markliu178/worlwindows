@@ -126,7 +126,10 @@ fun SettingSwitchRow(
     }
 }
 
-/** 单选分段行：选中为 secondaryContainer 填充 + 加粗，未选中为描边胶囊。 */
+/** 单选分段胶囊选中填充透明度；搭档强调色叠在页面底色上，浅深模式下都保持通透。 */
+private const val SELECTED_FILL_ALPHA = 0.36f
+
+/** 单选分段行：选中用搭档强调色半透明填充 + 实色描边 + 加粗，未选中为细描边胶囊。 */
 @Composable
 fun <T> SettingChoiceRow(
     label: String,
@@ -157,19 +160,19 @@ fun <T> SettingChoiceRow(
                             .height(36.dp),
                         shape = RoundedCornerShape(50),
                         color = if (selected) {
-                            MaterialTheme.colorScheme.secondaryContainer
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = SELECTED_FILL_ALPHA)
                         } else {
                             Color.Transparent
                         },
                         contentColor = if (selected) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
+                            MaterialTheme.colorScheme.onTertiaryContainer
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         border = BorderStroke(
                             1.dp,
                             if (selected) {
-                                MaterialTheme.colorScheme.secondaryContainer
+                                MaterialTheme.colorScheme.tertiary
                             } else {
                                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
                             },

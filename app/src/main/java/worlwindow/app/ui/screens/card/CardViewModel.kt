@@ -1462,7 +1462,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     return@launch
                 }
-                val duration = withTimeoutOrNull(AUTO_PRONOUNCE_TIMEOUT_MS) {
+                val timeoutMs = if (dictationMode) {
+                    DICTATION_AUTO_PRONOUNCE_TIMEOUT_MS
+                } else {
+                    AUTO_PRONOUNCE_TIMEOUT_MS
+                }
+                val duration = withTimeoutOrNull(timeoutMs) {
                     playTracked {
                         if (dictationMode) {
                             consumed = true
@@ -1843,18 +1848,22 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 globalLibraryUris = libraries,
             )
         }
-        return when (settings.dictationAccent) {
-            DictationAccent.BRITISH ->
-                play(Accent.BRITISH, preferredGlobalLibraryUris(Accent.BRITISH))
-            DictationAccent.AMERICAN ->
-                play(Accent.AMERICAN, preferredGlobalLibraryUris(Accent.AMERICAN))
-            DictationAccent.BRITISH_THEN_AMERICAN ->
-                play(Accent.BRITISH, settings.globalAudioLibraries(Accent.BRITISH)) +
-                    play(Accent.AMERICAN, settings.globalAudioLibraries(Accent.AMERICAN))
-            DictationAccent.AMERICAN_THEN_BRITISH ->
-                play(Accent.AMERICAN, settings.globalAudioLibraries(Accent.AMERICAN)) +
-                    play(Accent.BRITISH, settings.globalAudioLibraries(Accent.BRITISH))
+        val (first, second) = when (settings.dictationAccent) {
+            DictationAccent.BRITISH -> Accent.BRITISH to null
+            DictationAccent.AMERICAN -> Accent.AMERICAN to null
+            DictationAccent.BRITISH_THEN_AMERICAN -> Accent.BRITISH to Accent.AMERICAN
+            DictationAccent.AMERICAN_THEN_BRITISH -> Accent.AMERICAN to Accent.BRITISH
         }
+        val firstDuration = play(
+            first,
+            if (second == null) preferredGlobalLibraryUris(first)
+            else settings.globalAudioLibraries(first),
+        )
+        if (second == null || firstDuration <= 0L) return firstDuration
+        // MddAudioPlayer.play 只等起播，下一次 play 会打断前一段；
+        // 双口音须等前一口音自然播完再立即接播，不额外留间隔。
+        audioRepository.awaitPlaybackFinished()
+        return firstDuration + play(second, settings.globalAudioLibraries(second))
     }
 
     /** 背屏中文朗读文本：所有释义行中第一个括号外的连续中文串。 */
@@ -2039,6 +2048,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
         /** 单卡自动发音最长等待时间：避免 MDD/音频异常拖住切卡。 */
         const val AUTO_PRONOUNCE_TIMEOUT_MS = 1500L
+        /** 听写双口音需等第一口音播完，超时适当放宽。 */
+        const val DICTATION_AUTO_PRONOUNCE_TIMEOUT_MS = 3000L
         /** 后台预取的后续卡片数量。 */
         const val PREFETCH_CARD_COUNT = 3
         /** 右滑/切换动画时长，作为快速学习推进计时的反馈时长。 */

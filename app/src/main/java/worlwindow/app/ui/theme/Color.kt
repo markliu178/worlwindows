@@ -5,6 +5,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 
 /**
  * 色板（第 12 层，需求 14.1、14.3）。
@@ -20,6 +21,40 @@ val BlueGrey80 = Color(0xFFC4C7C5)
 val SurfaceLight = Color(0xFFFDFBFF)
 val SurfaceDark = Color(0xFF1B1B1F)
 
+/** 主色相 +150°（分裂互补）派生的搭档强调色，给选中态等小面积强调使用。 */
+private fun companionAccent(base: Color, dark: Boolean): CompanionAccent {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(base.toArgb(), hsv)
+    hsv[0] = (hsv[0] + 150f) % 360f
+    hsv[1] = hsv[1].coerceIn(0.35f, 0.65f)
+    hsv[2] = if (dark) hsv[2].coerceIn(0.55f, 0.95f) else hsv[2].coerceIn(0.45f, 0.9f)
+    val accent = Color.hsv(hsv[0], hsv[1], hsv[2])
+    return CompanionAccent(
+        accent = accent,
+        onAccent = onColorFor(accent),
+        container = if (dark) {
+            mix(accent, Color.Black, 0.55f)
+        } else {
+            mix(accent, Color.White, 0.82f)
+        },
+        onContainer = if (dark) {
+            mix(accent, Color.White, 0.85f)
+        } else {
+            mix(accent, Color.Black, 0.65f)
+        },
+    )
+}
+
+private data class CompanionAccent(
+    val accent: Color,
+    val onAccent: Color,
+    val container: Color,
+    val onContainer: Color,
+)
+
+private val LightCompanion = companionAccent(Blue40, dark = false)
+private val DarkCompanion = companionAccent(Blue80, dark = true)
+
 /** 浅色模式默认配色（Material 3 蓝色系）。 */
 val DefaultLightColors: ColorScheme = lightColorScheme(
     primary = Blue40,
@@ -30,10 +65,10 @@ val DefaultLightColors: ColorScheme = lightColorScheme(
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFE8EAF0),
     onSecondaryContainer = Color(0xFF1B1F23),
-    tertiary = Color(0xFF5B5F97),
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFE2E0FF),
-    onTertiaryContainer = Color(0xFF171A4A),
+    tertiary = LightCompanion.accent,
+    onTertiary = LightCompanion.onAccent,
+    tertiaryContainer = LightCompanion.container,
+    onTertiaryContainer = LightCompanion.onContainer,
     error = Color(0xFFBA1A1A),
     onError = Color.White,
     errorContainer = Color(0xFFFFDAD6),
@@ -58,10 +93,10 @@ val DefaultDarkColors: ColorScheme = darkColorScheme(
     onSecondary = Color(0xFF2F3033),
     secondaryContainer = Color(0xFF45464A),
     onSecondaryContainer = Color(0xFFE8EAF0),
-    tertiary = Color(0xFFC5C4FF),
-    onTertiary = Color(0xFF2D2E63),
-    tertiaryContainer = Color(0xFF444579),
-    onTertiaryContainer = Color(0xFFE2E0FF),
+    tertiary = DarkCompanion.accent,
+    onTertiary = DarkCompanion.onAccent,
+    tertiaryContainer = DarkCompanion.container,
+    onTertiaryContainer = DarkCompanion.onContainer,
     error = Color(0xFFFFB4AB),
     onError = Color(0xFF690005),
     errorContainer = Color(0xFF93000A),
@@ -86,6 +121,7 @@ fun deriveColorScheme(baseArgb: Int?, dark: Boolean): ColorScheme {
     if (baseArgb == null) return if (dark) DefaultDarkColors else DefaultLightColors
     val base = Color(baseArgb)
     val defaults = if (dark) DefaultDarkColors else DefaultLightColors
+    val companion = companionAccent(base, dark)
     return if (!dark) {
         lightColorScheme(
             primary = base,
@@ -96,10 +132,10 @@ fun deriveColorScheme(baseArgb: Int?, dark: Boolean): ColorScheme {
             onSecondary = Color.White,
             secondaryContainer = mix(base, Color.White, 0.88f),
             onSecondaryContainer = mix(base, Color.Black, 0.7f),
-            tertiary = mix(base, Color(0xFF5B5F97), 0.5f),
-            onTertiary = Color.White,
-            tertiaryContainer = mix(base, Color(0xFFE2E0FF), 0.6f),
-            onTertiaryContainer = mix(base, Color.Black, 0.7f),
+            tertiary = companion.accent,
+            onTertiary = companion.onAccent,
+            tertiaryContainer = companion.container,
+            onTertiaryContainer = companion.onContainer,
             error = defaults.error,
             onError = defaults.onError,
             errorContainer = defaults.errorContainer,
@@ -123,10 +159,10 @@ fun deriveColorScheme(baseArgb: Int?, dark: Boolean): ColorScheme {
             onSecondary = mix(base, Color.Black, 0.7f),
             secondaryContainer = mix(base, Color.Black, 0.6f),
             onSecondaryContainer = mix(base, Color.White, 0.85f),
-            tertiary = mix(base, Color(0xFFC5C4FF), 0.55f),
-            onTertiary = mix(base, Color.Black, 0.7f),
-            tertiaryContainer = mix(base, Color.Black, 0.6f),
-            onTertiaryContainer = mix(base, Color.White, 0.85f),
+            tertiary = companion.accent,
+            onTertiary = companion.onAccent,
+            tertiaryContainer = companion.container,
+            onTertiaryContainer = companion.onContainer,
             error = defaults.error,
             onError = defaults.onError,
             errorContainer = defaults.errorContainer,

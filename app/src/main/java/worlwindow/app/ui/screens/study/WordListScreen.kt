@@ -78,15 +78,18 @@ fun WordListScreen(
     var showDictionaryPicker by remember { mutableStateOf(false) }
     var showExampleDictionaries by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    // 每次进入本页重新取色：只随机主题色的色相（图1 的彩带），饱和度与明度保持不变。
+    // 两个模式按钮共用同一套取色：保留主题色的饱和度与明度，随机色相与填充透明度。
+    // 按钮2 每次进入页面随机一次；按钮1 随状态切换重新随机一次。
     val primaryColor = MaterialTheme.colorScheme.primary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
     val exampleButtonColor = remember(primaryColor) {
         jitterColor(primaryColor, Random.Default)
     }
-    // 按钮2 的填充透明度：21% 上下浮动 12 个百分点（9%–33%）。
-    val exampleButtonAlpha = remember {
-        (0.21f + (Random.Default.nextFloat() - 0.5f) * 0.24f).coerceIn(0.09f, 0.33f)
+    val exampleButtonAlpha = remember { randomButtonAlpha() }
+    val modeButtonColor = remember(wordListMode, primaryColor) {
+        jitterColor(primaryColor, Random.Default)
     }
+    val modeButtonAlpha = remember(wordListMode) { randomButtonAlpha() }
 
     // 排序切换后列表回到最上方。
     LaunchedEffect(sort) {
@@ -194,15 +197,15 @@ fun WordListScreen(
                         WordListMode.DETAIL -> "单词详情"
                         WordListMode.DICTATION -> "听写练习"
                     },
-                    active = wordListMode != WordListMode.CARD_REVIEW,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = modeButtonColor,
+                    contentColor = primaryColor,
+                    fillAlpha = modeButtonAlpha,
                     onClick = { viewModel.cycleWordListMode() },
                 )
                 ModeButton(
                     text = "例句学习",
-                    active = true,
                     color = exampleButtonColor,
-                    contentColor = MaterialTheme.colorScheme.tertiary,
+                    contentColor = tertiaryColor,
                     fillAlpha = exampleButtonAlpha,
                     onClick = {
                         // 保持默认的“卡片复习”，退出例句学习后不跳回其它模式。
@@ -277,15 +280,18 @@ private fun jitterColor(base: Color, random: Random): Color {
     return Color.hsv(hsv[0], hsv[1], hsv[2])
 }
 
-/** 主题色填充的模式按钮：默认灭 11%、亮 39%，也可指定填充透明度。 */
+/** 模式按钮填充透明度：21% 上下浮动 12 个百分点（9%–33%）。 */
+private fun randomButtonAlpha(): Float =
+    (0.21f + (Random.Default.nextFloat() - 0.5f) * 0.24f).coerceIn(0.09f, 0.33f)
+
+/** 主题色填充的模式按钮：填充色、文字色与透明度由调用方给出。 */
 @Composable
 private fun ModeButton(
     text: String,
-    active: Boolean,
     color: Color,
+    contentColor: Color,
+    fillAlpha: Float,
     onClick: () -> Unit,
-    contentColor: Color = color,
-    fillAlpha: Float = if (active) 0.39f else 0.11f,
 ) {
     Surface(
         onClick = onClick,
