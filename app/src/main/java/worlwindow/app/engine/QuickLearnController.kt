@@ -15,17 +15,19 @@ import worlwindow.app.util.AppConstants
 class QuickLearnController(
     intervalMs: Int = AppConstants.MIN_QUICK_LEARN_INTERVAL_MS,
     private val shakePolicy: ShakeRecoveryPolicy = ShakeRecoveryPolicy(),
+    /** 间隔上限；听写练习可到 9000ms，常规学习仍为 3333ms。 */
+    private val maxIntervalMs: Int = AppConstants.MAX_QUICK_LEARN_INTERVAL_MS,
 ) {
 
-    /** 自动推进间隔，限制在 500–3333ms（需求 八.4）。 */
+    /** 自动推进间隔，限制在 [AppConstants.MIN_QUICK_LEARN_INTERVAL_MS]..[maxIntervalMs]。 */
     var intervalMs: Int = intervalMs.coerceIn(
         AppConstants.MIN_QUICK_LEARN_INTERVAL_MS,
-        AppConstants.MAX_QUICK_LEARN_INTERVAL_MS,
+        maxIntervalMs,
     )
         set(value) {
             field = value.coerceIn(
                 AppConstants.MIN_QUICK_LEARN_INTERVAL_MS,
-                AppConstants.MAX_QUICK_LEARN_INTERVAL_MS,
+                maxIntervalMs,
             )
         }
 

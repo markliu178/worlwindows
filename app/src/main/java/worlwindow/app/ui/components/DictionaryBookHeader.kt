@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -243,15 +244,41 @@ fun DictionaryBookHeader(
     }
 }
 
-/** 从词典文件夹中取封面图片 URI：文件夹内任意图片即封面，不按文件名匹配。 */
+/**
+ * 从词典文件夹中取封面图片 URI：文件夹内任意图片即封面，不按文件名匹配。
+ *
+ * 结果按 (mdxUri, folderUri) 做进程内缓存，避免每次进入学习 Tab 都重新查询 SAF。
+ */
 @Composable
 private fun rememberDictionaryCoverImageUri(mdxUri: String?, folderUri: String?): Uri? {
     val context = LocalContext.current
-    var uri by remember(mdxUri, folderUri) { mutableStateOf<Uri?>(null) }
-    LaunchedEffect(mdxUri, folderUri) {
-        uri = withContext(Dispatchers.IO) { findDictionaryCoverImageUri(context, mdxUri, folderUri) }
+    val key = "${mdxUri.orEmpty()}\n${folderUri.orEmpty()}"
+    var uri by remember(key) { mutableStateOf(cachedCoverUri(key).second) }
+    LaunchedEffect(key) {
+        val cached = cachedCoverUri(key)
+        if (cached.first) {
+            uri = cached.second
+            return@LaunchedEffect
+        }
+        val resolved = withContext(Dispatchers.IO) {
+            findDictionaryCoverImageUri(context, mdxUri, folderUri)
+        }
+        synchronized(coverUriCache) { coverUriCache[key] = resolved }
+        uri = resolved
     }
     return uri
+}
+
+/** 封面 URI 缓存结果：(是否命中缓存, URI)；未找到封面也会缓存 null，避免重复查 SAF。 */
+private fun cachedCoverUri(key: String): Pair<Boolean, Uri?> = synchronized(coverUriCache) {
+    if (coverUriCache.containsKey(key)) true to coverUriCache[key] else false to null
+}
+
+private const val COVER_URI_CACHE_SIZE = 4
+
+private val coverUriCache = object : LinkedHashMap<String, Uri?>(COVER_URI_CACHE_SIZE, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Uri?>?): Boolean =
+        size > COVER_URI_CACHE_SIZE
 }
 
 /**
@@ -396,19 +423,33 @@ private fun isCoverImage(file: DocumentFile): Boolean =
 
 private val CoverImageExtensions = setOf("png", "jpg", "jpeg", "webp")
 
-/** 从 URI 异步加载封面位图。 */
+/** 封面位图内存缓存：避免每次进入学习 Tab 重新读取照片并解码。 */
+private const val COVER_BITMAP_CACHE_SIZE = 8
+
+private val coverBitmapCache =
+    object : LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(COVER_BITMAP_CACHE_SIZE) {}
+
+/** 从 URI 异步加载封面位图（命中内存缓存时首帧直接显示，不再闪默认橙色书封）。 */
 @Composable
 private fun rememberCoverImageBitmap(uri: Uri?): androidx.compose.ui.graphics.ImageBitmap? {
     val context = LocalContext.current
-    var bitmap by remember(uri) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    LaunchedEffect(uri) {
-        bitmap = if (uri == null) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching { decodeDownsampledBitmap(context, uri)?.asImageBitmap() }.getOrNull()
-            }
+    val key = uri?.toString()
+    var bitmap by remember(key) { mutableStateOf(key?.let { coverBitmapCache.get(it) }) }
+    LaunchedEffect(key) {
+        if (key == null) {
+            bitmap = null
+            return@LaunchedEffect
         }
+        val cached = coverBitmapCache.get(key)
+        if (cached != null) {
+            bitmap = cached
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { decodeDownsampledBitmap(context, uri)?.asImageBitmap() }.getOrNull()
+        }
+        if (loaded != null) coverBitmapCache.put(key, loaded)
+        bitmap = loaded
     }
     return bitmap
 }

@@ -46,6 +46,7 @@ class WorlWindowApplication : Application() {
             MddResourceProviderImpl.clearCaches()
             container.mdxParser.clearCaches()
             container.audioRepository.clearCaches()
+            container.dictionaryRepository.clearWordKeysCache()
             AppLog.i("APP", "内存紧张（level=$level），已释放词典缓存")
         }
     }

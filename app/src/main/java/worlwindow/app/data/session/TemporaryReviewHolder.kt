@@ -17,6 +17,8 @@ class TemporaryReviewHolder {
         val dictionaryByWord: Map<String, String>,
         /** 每个单词的展示文本（词典中的原始大小写）。 */
         val displayWords: Map<String, String>,
+        /** 是否为听写练习：除“不认识”外不更新熟悉度。 */
+        val dictation: Boolean = false,
     )
 
     @Volatile

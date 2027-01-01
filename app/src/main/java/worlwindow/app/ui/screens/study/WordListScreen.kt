@@ -74,7 +74,7 @@ fun WordListScreen(
     val rows by viewModel.wordRows.collectAsStateWithLifecycle()
     val rowsLoading by viewModel.wordRowsLoading.collectAsStateWithLifecycle()
     val sort by viewModel.wordListSort.collectAsStateWithLifecycle()
-    val detailMode by viewModel.wordDetailMode.collectAsStateWithLifecycle()
+    val wordListMode by viewModel.wordListMode.collectAsStateWithLifecycle()
     var showDictionaryPicker by remember { mutableStateOf(false) }
     var showExampleDictionaries by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -97,7 +97,7 @@ fun WordListScreen(
 
     // 每次进入词表页默认“卡片复习”；页面存活期间的切换由 ViewModel 保持。
     LaunchedEffect(Unit) {
-        viewModel.setWordDetailMode(false)
+        viewModel.setWordListMode(WordListMode.CARD_REVIEW)
         viewModel.onWordListResumed()
     }
 
@@ -189,10 +189,14 @@ fun WordListScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ModeButton(
-                    text = if (detailMode) "单词详情" else "卡片复习",
-                    active = detailMode,
+                    text = when (wordListMode) {
+                        WordListMode.CARD_REVIEW -> "卡片复习"
+                        WordListMode.DETAIL -> "单词详情"
+                        WordListMode.DICTATION -> "听写练习"
+                    },
+                    active = wordListMode != WordListMode.CARD_REVIEW,
                     color = MaterialTheme.colorScheme.primary,
-                    onClick = { viewModel.setWordDetailMode(!detailMode) },
+                    onClick = { viewModel.cycleWordListMode() },
                 )
                 ModeButton(
                     text = "例句学习",
@@ -201,8 +205,8 @@ fun WordListScreen(
                     contentColor = MaterialTheme.colorScheme.tertiary,
                     fillAlpha = exampleButtonAlpha,
                     onClick = {
-                        // 保持默认的“卡片复习”，退出例句学习后不跳回“单词详情”。
-                        viewModel.setWordDetailMode(false)
+                        // 保持默认的“卡片复习”，退出例句学习后不跳回其它模式。
+                        viewModel.setWordListMode(WordListMode.CARD_REVIEW)
                         onOpenExampleStudy()
                     },
                 )
@@ -238,12 +242,18 @@ fun WordListScreen(
                     WordRow(
                         row = row,
                         onClick = {
-                            if (detailMode) {
-                                // 词表进详情默认打开第一个词典（按词典优先级），
-                                // 而不是该行释义来源的词典。
-                                onOpenDetail(row.displayWord, null)
-                            } else {
-                                if (viewModel.prepareTemporaryReview(row.wordKey)) onStartReview()
+                            when (wordListMode) {
+                                WordListMode.DETAIL -> {
+                                    // 词表进详情默认打开第一个词典（按词典优先级），
+                                    // 而不是该行释义来源的词典。
+                                    onOpenDetail(row.displayWord, null)
+                                }
+                                WordListMode.DICTATION -> {
+                                    if (viewModel.prepareDictation(row.wordKey)) onStartReview()
+                                }
+                                WordListMode.CARD_REVIEW -> {
+                                    if (viewModel.prepareTemporaryReview(row.wordKey)) onStartReview()
+                                }
                             }
                         },
                         onPronounce = {

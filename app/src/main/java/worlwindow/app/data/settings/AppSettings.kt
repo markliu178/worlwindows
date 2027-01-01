@@ -82,6 +82,32 @@ enum class BackscreenSpeechOrder {
     }
 }
 
+/** 听写练习的队列来源：词表页队列 / 每次进入随机抽取的临时队列。 */
+enum class DictationQueueMode {
+    WORD_LIST,
+    RANDOM,
+    ;
+
+    companion object {
+        fun fromStorage(value: String): DictationQueueMode? =
+            entries.firstOrNull { it.name == value }
+    }
+}
+
+/** 听写练习的英文发音模式（背屏与普通模式共用）。 */
+enum class DictationAccent {
+    BRITISH,
+    AMERICAN,
+    BRITISH_THEN_AMERICAN,
+    AMERICAN_THEN_BRITISH,
+    ;
+
+    companion object {
+        fun fromStorage(value: String): DictationAccent? =
+            entries.firstOrNull { it.name == value }
+    }
+}
+
 /** 四个可自定义顺序的学习快捷按钮（需求 七 底部快捷按钮自定义）。 */
 enum class QuickButton {
     EXCHANGE,
@@ -295,6 +321,12 @@ data class AppSettings(
     // 背屏学习模式（无总开关，需求 九.1；仅中英文发音顺序可配）
     val backscreenSpeechOrder: BackscreenSpeechOrder = BackscreenSpeechOrder.ENGLISH_FIRST,
 
+    // 听写练习
+    val dictationQueueMode: DictationQueueMode = DictationQueueMode.WORD_LIST,
+    val dictationRandomCount: Int = DEFAULT_DICTATION_RANDOM_COUNT,
+    val dictationQuickLearnIntervalMs: Int = DEFAULT_DICTATION_QUICK_LEARN_INTERVAL_MS,
+    val dictationAccent: DictationAccent = DictationAccent.BRITISH,
+
     // 词典文件夹（需求变更：选择文件夹后自动识别并导入其中全部词典）
     val dictionaryFolderUri: String? = null,
 ) {
@@ -324,6 +356,14 @@ data class AppSettings(
 
         /** 需求要求默认值在 500–3333ms 范围内。 */
         const val DEFAULT_QUICK_LEARN_INTERVAL_MS = 2000
+
+        /** 听写练习：随机队列数量 30–130，快速学习间隔 1–9 秒（步进 0.1 秒）。 */
+        const val DEFAULT_DICTATION_RANDOM_COUNT = 30
+        const val MIN_DICTATION_RANDOM_COUNT = 30
+        const val MAX_DICTATION_RANDOM_COUNT = 130
+        const val DEFAULT_DICTATION_QUICK_LEARN_INTERVAL_MS = 2000
+        const val MIN_DICTATION_QUICK_LEARN_INTERVAL_MS = 1000
+        const val MAX_DICTATION_QUICK_LEARN_INTERVAL_MS = 9000
 
         const val DEFAULT_GESTURE_ANGLE_DEGREES = 36
         const val MIN_GESTURE_ANGLE_DEGREES = 10

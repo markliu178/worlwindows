@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 默认浅色页面底色：必须与 Compose 主题 Color.kt 的 SurfaceLight 保持一致。
+         用于冷启动窗口，使首帧之前看到的就是页面本身的颜色。 -->
+    <color name="app_background_default">#FDFBFF</color>
+</resources>

@@ -5,9 +5,12 @@ import kotlinx.coroutines.flow.map
 import worlwindow.app.data.local.dao.SettingDao
 import worlwindow.app.data.local.entity.SettingEntity
 import worlwindow.app.data.settings.Accent
+import worlwindow.app.data.settings.AppearanceMirror
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
+import worlwindow.app.data.settings.DictationAccent
+import worlwindow.app.data.settings.DictationQueueMode
 import worlwindow.app.data.settings.QuickButton
 import worlwindow.app.data.settings.SettingsKeys
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
@@ -24,7 +27,13 @@ import worlwindow.app.util.AppConstants
  */
 class SettingsRepository(
     private val settingDao: SettingDao,
+    /** 外观镜像：仅用于冷启动首帧快速拿到真实外观，可为空（测试场景）。 */
+    private val appearanceMirror: AppearanceMirror? = null,
 ) {
+
+    /** 同步读取外观镜像（不访问数据库）；供冷启动首帧设置初始外观。 */
+    fun cachedAppearance(): worlwindow.app.data.settings.AppearanceSettings =
+        appearanceMirror?.read() ?: worlwindow.app.data.settings.AppearanceSettings()
 
     /** 一次性读取全部设置（缺失项使用默认值）。 */
     suspend fun load(): AppSettings {
@@ -219,29 +228,39 @@ class SettingsRepository(
     // ---------------------------------------------------------------- 外观（第 12 层）
 
     /** 浅色模式的软件底色（ARGB）；传 null 恢复默认配色。 */
-    suspend fun setAppearanceBaseColorLight(argb: Int?) =
+    suspend fun setAppearanceBaseColorLight(argb: Int?) {
         putOrDelete(SettingsKeys.APPEARANCE_BASE_COLOR_LIGHT, argb?.toString())
+        appearanceMirror?.update { it.copy(baseColorLightArgb = argb) }
+    }
 
     /** 深色模式的软件底色（ARGB）；传 null 恢复默认配色。 */
-    suspend fun setAppearanceBaseColorDark(argb: Int?) =
+    suspend fun setAppearanceBaseColorDark(argb: Int?) {
         putOrDelete(SettingsKeys.APPEARANCE_BASE_COLOR_DARK, argb?.toString())
+        appearanceMirror?.update { it.copy(baseColorDarkArgb = argb) }
+    }
 
     /** 图片背景（SAF 持久化 URI）；传 null 清除。 */
-    suspend fun setAppearanceBackgroundImageUri(uri: String?) =
-        putOrDelete(SettingsKeys.APPEARANCE_BACKGROUND_IMAGE_URI, uri?.takeIf { it.isNotBlank() })
+    suspend fun setAppearanceBackgroundImageUri(uri: String?) {
+        val normalized = uri?.takeIf { it.isNotBlank() }
+        putOrDelete(SettingsKeys.APPEARANCE_BACKGROUND_IMAGE_URI, normalized)
+        appearanceMirror?.update { it.copy(backgroundImageUri = normalized) }
+    }
 
     /** 图片背景可读性遮罩强度（0–90）。 */
-    suspend fun setAppearanceMaskOpacity(percent: Int) = put(
-        SettingsKeys.APPEARANCE_MASK_OPACITY,
-        percent.coerceIn(
+    suspend fun setAppearanceMaskOpacity(percent: Int) {
+        val normalized = percent.coerceIn(
             worlwindow.app.data.settings.AppearanceSettings.MIN_MASK_OPACITY_PERCENT,
             worlwindow.app.data.settings.AppearanceSettings.MAX_MASK_OPACITY_PERCENT,
-        ).toString(),
-    )
+        )
+        put(SettingsKeys.APPEARANCE_MASK_OPACITY, normalized.toString())
+        appearanceMirror?.update { it.copy(maskOpacityPercent = normalized) }
+    }
 
     /** 夜间模式：跟随系统 / 浅色 / 深色。 */
-    suspend fun setDarkMode(mode: worlwindow.app.data.settings.DarkMode) =
+    suspend fun setDarkMode(mode: worlwindow.app.data.settings.DarkMode) {
         put(SettingsKeys.APPEARANCE_DARK_MODE, mode.name)
+        appearanceMirror?.update { it.copy(darkMode = mode) }
+    }
 
     /** 学习卡片单词字母间隔（em）。 */
     suspend fun setWordLetterSpacingEm(em: Float) = put(
@@ -289,6 +308,32 @@ class SettingsRepository(
 
     suspend fun setBackscreenSpeechOrder(order: BackscreenSpeechOrder) =
         put(SettingsKeys.BACKSCREEN_SPEECH_ORDER, order.name)
+
+    // ------------------------------------------------------------ 听写练习
+
+    suspend fun setDictationQueueMode(mode: DictationQueueMode) =
+        put(SettingsKeys.DICTATION_QUEUE_MODE, mode.name)
+
+    suspend fun setDictationRandomCount(count: Int) =
+        put(
+            SettingsKeys.DICTATION_RANDOM_COUNT,
+            count.coerceIn(
+                AppSettings.MIN_DICTATION_RANDOM_COUNT,
+                AppSettings.MAX_DICTATION_RANDOM_COUNT,
+            ).toString(),
+        )
+
+    suspend fun setDictationQuickLearnIntervalMs(intervalMs: Int) =
+        put(
+            SettingsKeys.DICTATION_QUICK_LEARN_INTERVAL_MS,
+            intervalMs.coerceIn(
+                AppSettings.MIN_DICTATION_QUICK_LEARN_INTERVAL_MS,
+                AppSettings.MAX_DICTATION_QUICK_LEARN_INTERVAL_MS,
+            ).toString(),
+        )
+
+    suspend fun setDictationAccent(accent: DictationAccent) =
+        put(SettingsKeys.DICTATION_ACCENT, accent.name)
 
     // ------------------------------------------------------------ 词典文件夹
 
@@ -395,7 +440,7 @@ class SettingsRepository(
             ),
         )
 
-        return AppSettings(
+        val settings = AppSettings(
             studyDictionaryId = values[SettingsKeys.STUDY_DICTIONARY_ID]
                 ?.takeIf { it.isNotBlank() },
             dailyNewTarget = values.int(SettingsKeys.DAILY_NEW_TARGET, defaults.dailyNewTarget)
@@ -552,6 +597,26 @@ class SettingsRepository(
             backscreenSpeechOrder = values[SettingsKeys.BACKSCREEN_SPEECH_ORDER]
                 ?.let { BackscreenSpeechOrder.fromStorage(it) }
                 ?: defaults.backscreenSpeechOrder,
+            dictationQueueMode = values[SettingsKeys.DICTATION_QUEUE_MODE]
+                ?.let { DictationQueueMode.fromStorage(it) }
+                ?: defaults.dictationQueueMode,
+            dictationRandomCount = values.int(
+                SettingsKeys.DICTATION_RANDOM_COUNT,
+                defaults.dictationRandomCount,
+            ).coerceIn(
+                AppSettings.MIN_DICTATION_RANDOM_COUNT,
+                AppSettings.MAX_DICTATION_RANDOM_COUNT,
+            ),
+            dictationQuickLearnIntervalMs = values.int(
+                SettingsKeys.DICTATION_QUICK_LEARN_INTERVAL_MS,
+                defaults.dictationQuickLearnIntervalMs,
+            ).coerceIn(
+                AppSettings.MIN_DICTATION_QUICK_LEARN_INTERVAL_MS,
+                AppSettings.MAX_DICTATION_QUICK_LEARN_INTERVAL_MS,
+            ),
+            dictationAccent = values[SettingsKeys.DICTATION_ACCENT]
+                ?.let { DictationAccent.fromStorage(it) }
+                ?: defaults.dictationAccent,
             dictionaryFolderUri = values[SettingsKeys.DICTIONARY_FOLDER_URI]
                 ?.takeIf { it.isNotBlank() },
             wordLetterSpacingEm = values.float(
@@ -570,6 +635,12 @@ class SettingsRepository(
             ),
             wordColorArgb = values[SettingsKeys.WORD_COLOR_ARGB]?.toIntOrNull(),
         )
+        // 旧版本升级上来、镜像还没写入过时，用数据库里的真实外观补种一次；
+        // 之后的外观变更都由写入入口同步镜像，不再回头覆盖。
+        if (appearanceMirror?.isInitialized() == false) {
+            appearanceMirror.write(settings.appearance)
+        }
+        return settings
     }
 }
 

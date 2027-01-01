@@ -36,9 +36,9 @@ import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
+import worlwindow.app.data.settings.DictationAccent
 import worlwindow.app.data.settings.QuickButton
 import worlwindow.app.data.settings.globalAudioLibraries
-import worlwindow.app.data.settings.globalAudioLibraryAt
 import worlwindow.app.data.settings.toSrsConfig
 import worlwindow.app.domain.search.SearchEntry
 import worlwindow.app.engine.QuickLearnController
@@ -184,6 +184,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 从词表发起的临时复习：不读写每日会话缓存，进程内有效。 */
     private var temporaryReview = false
+    private var dictationMode = false
     private var tempDictionaryByWord: Map<String, String> = emptyMap()
 
     /** 搜索期间被暂停的快速学习开关状态（退出搜索后恢复）。 */
@@ -387,7 +388,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 底部喇叭按钮：使用全局第二发音库。
+     * 底部喇叭按钮：使用全局发音库（当前口音 1-2-3，顺延另一口音 1-2-3）。
      */
     fun onPronounce() {
         val current = _card.value ?: return
@@ -395,16 +396,18 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 playTracked {
-                    audioRepository.playGlobalPronunciation(
-                        wordKeys = AudioAccent.globalWordCandidates(
-                            current.wordKey,
-                            current.pronounceWord,
-                        ),
-                        accent = settings.accent,
-                        globalLibraryUris = listOfNotNull(
-                            settings.globalAudioLibraryAt(settings.accent, 2),
-                        ),
-                    )
+                    if (dictationMode) {
+                        playDictationAccents(current)
+                    } else {
+                        audioRepository.playGlobalPronunciation(
+                            wordKeys = AudioAccent.globalWordCandidates(
+                                current.wordKey,
+                                current.pronounceWord,
+                            ),
+                            accent = settings.accent,
+                            globalLibraryUris = preferredGlobalLibraryUris(settings.accent),
+                        )
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -469,7 +472,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 dictionaryId = dictionaryId,
             )?.let { return it }
         }
-        val libraries = settings.globalAudioLibraries(accent)
+        val libraries = preferredGlobalLibraryUris(accent)
         audioRepository.resolveGlobalPronunciation(
             wordKeys = listOf(content.wordKey),
             accent = accent,
@@ -483,17 +486,22 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    /** 自动发音：仅使用全局第一发音库。 */
-    private suspend fun resolveAutoPronunciation(
+    /** 自动发音与底部发音按钮共用：按设置口音优先，顺延到另一口音（1-2-3）。 */
+    private fun preferredGlobalLibraryUris(accent: Accent): List<String> {
+        val other = if (accent == Accent.BRITISH) Accent.AMERICAN else Accent.BRITISH
+        return settings.globalAudioLibraries(accent) + settings.globalAudioLibraries(other)
+    }
+
+    private suspend fun resolveGlobalCardPronunciation(
         content: CardContent,
         accent: Accent = settings.accent,
     ): ResolvedPronunciation? {
-        val library = listOfNotNull(settings.globalAudioLibraryAt(accent, 1))
-        if (library.isEmpty()) return null
+        val libraries = preferredGlobalLibraryUris(accent)
+        if (libraries.isEmpty()) return null
         return audioRepository.resolveGlobalPronunciation(
             wordKeys = AudioAccent.globalWordCandidates(content.wordKey, content.pronounceWord),
             accent = accent,
-            globalLibraryUris = library,
+            globalLibraryUris = libraries,
         )
     }
 
@@ -930,6 +938,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
 
         val temp = container.temporaryReviewHolder.session
         temporaryReview = temp != null
+        dictationMode = temp?.dictation == true
         tempDictionaryByWord = temp?.dictionaryByWord.orEmpty()
         val dictionaryId = temp?.dictionaryByWord?.values?.firstOrNull()
             ?: settings.studyDictionaryId
@@ -952,7 +961,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 ?: SessionSnapshot(dateEpochDay = today, sourceDictionaryId = dictionaryId)
             AppLog.i(
                 TAG,
-                "开始临时复习 队列=${queue.size} 起始=$startIndex 词典=${dictionaryId.orEmpty()}",
+                "开始临时复习 队列=${queue.size} 起始=$startIndex 词典=${dictionaryId.orEmpty()} " +
+                    "听写=$dictationMode",
             )
             controller.start(
                 session = session,
@@ -961,7 +971,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 currentIndex = startIndex,
                 displayWords = temp.displayWords,
                 allowReappearance = false,
-                rateOnce = true,
+                rateOnce = !dictationMode,
+                dictationMode = dictationMode,
             )
         } else {
             val cached = cache.restore(today, dictionaryId!!)
@@ -992,17 +1003,17 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 displayWords = displayWords,
             )
         }
-        quickLearn = container.createQuickLearnController(settings)
-        // 预热全局发音库（只解析文件夹与 MDD 列表）：自动发音用第一库、底部喇叭用第二库，
-        // 缓存键按实际传入的库列表区分，所以这里必须按同样的槽位列表预热，否则命不中缓存。
+        quickLearn = container.createQuickLearnController(settings, dictation = dictationMode)
+        // 预热全局发音库（只解析文件夹与 MDD 列表），按统一回退顺序预热。
         viewModelScope.launch {
             val accent = settings.accent
-            listOfNotNull(
-                settings.globalAudioLibraryAt(accent, 1),
-                settings.globalAudioLibraryAt(accent, 2),
-            ).distinct().forEach { uri ->
-                audioRepository.prewarmGlobalLibrary(listOf(uri), accent)
+            val libraries = if (dictationMode) {
+                preferredGlobalLibraryUris(Accent.BRITISH) +
+                    preferredGlobalLibraryUris(Accent.AMERICAN)
+            } else {
+                preferredGlobalLibraryUris(accent)
             }
+            audioRepository.prewarmGlobalLibrary(libraries.distinct(), accent)
         }
         // 预热滑动音效：首次滑动不再等 SoundPool 解码，音效与动画同时开始。
         if (settings.swipeSoundEnabled) {
@@ -1438,7 +1449,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             // 解析结果同时留在局部变量里：取消时（未播放）在 finally 中释放音频流。
             var resolved: ResolvedPronunciation? = null
             val prepared = async {
-                resolveAutoPronunciation(content).also { resolved = it }
+                if (dictationMode) null
+                else resolveGlobalCardPronunciation(content).also { resolved = it }
             }
             var consumed = false
             try {
@@ -1452,9 +1464,14 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val duration = withTimeoutOrNull(AUTO_PRONOUNCE_TIMEOUT_MS) {
                     playTracked {
-                        val hit = prepared.await() ?: return@playTracked 0L
-                        consumed = true
-                        audioRepository.playResolved(hit)
+                        if (dictationMode) {
+                            consumed = true
+                            playDictationAccents(content)
+                        } else {
+                            val hit = prepared.await() ?: return@playTracked 0L
+                            consumed = true
+                            audioRepository.playResolved(hit)
+                        }
                     }
                 }
                 lastAutoPronounceDurationMs = duration ?: 0L
@@ -1744,7 +1761,13 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (!backScreenActive) break
 
-                delay(settings.quickLearnIntervalMs.toLong())
+                delay(
+                    (if (dictationMode) {
+                        settings.dictationQuickLearnIntervalMs
+                    } else {
+                        settings.quickLearnIntervalMs
+                    }).toLong(),
+                )
                 if (!backScreenActive) break
                 if (!ql.enabled) continue
 
@@ -1775,8 +1798,12 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 按设置的顺序朗读当前卡：英文用 MDD（优先级同普通模式），中文用系统 TTS 读第一个括号外的连续中文串。 */
+    /** 按设置的顺序朗读当前卡：听写模式只读英文单词；普通模式英文 MDD + 中文 TTS。 */
     private suspend fun speakBackScreenCard(content: CardContent) {
+        if (dictationMode) {
+            speakDictationCard(content)
+            return
+        }
         val english: suspend () -> Unit = {
             val durationMs = playTracked { playCardPronunciation(content) }
             // 无英文音频时静音（durationMs = 0）。
@@ -1793,6 +1820,40 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             chinese()
             english()
+        }
+    }
+
+    /** 听写背屏朗读：不读中文释义，只朗读英文单词。 */
+    private suspend fun speakDictationCard(content: CardContent) {
+        playTracked { playDictationAccents(content) }
+    }
+
+    /**
+     * 听写英文读音（普通自动发音与背屏共用）：
+     * 单选口音沿用完整顺延（当前口音 1-2-3 → 另一口音 1-2-3）；
+     * 英美式/美英式分别沿本口音 1-2-3 顺延取一次音频，无间隔连播，缺一档只发一次音。
+     */
+    private suspend fun playDictationAccents(content: CardContent): Long {
+        val wordKeys = AudioAccent.globalWordCandidates(content.wordKey, content.pronounceWord)
+        suspend fun play(accent: Accent, libraries: List<String>): Long {
+            if (libraries.isEmpty()) return 0L
+            return audioRepository.playGlobalPronunciation(
+                wordKeys = wordKeys,
+                accent = accent,
+                globalLibraryUris = libraries,
+            )
+        }
+        return when (settings.dictationAccent) {
+            DictationAccent.BRITISH ->
+                play(Accent.BRITISH, preferredGlobalLibraryUris(Accent.BRITISH))
+            DictationAccent.AMERICAN ->
+                play(Accent.AMERICAN, preferredGlobalLibraryUris(Accent.AMERICAN))
+            DictationAccent.BRITISH_THEN_AMERICAN ->
+                play(Accent.BRITISH, settings.globalAudioLibraries(Accent.BRITISH)) +
+                    play(Accent.AMERICAN, settings.globalAudioLibraries(Accent.AMERICAN))
+            DictationAccent.AMERICAN_THEN_BRITISH ->
+                play(Accent.AMERICAN, settings.globalAudioLibraries(Accent.AMERICAN)) +
+                    play(Accent.BRITISH, settings.globalAudioLibraries(Accent.BRITISH))
         }
     }
 

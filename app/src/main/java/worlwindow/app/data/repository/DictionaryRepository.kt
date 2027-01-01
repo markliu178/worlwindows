@@ -19,6 +19,7 @@ import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
 import worlwindow.app.data.model.toSummary
+import worlwindow.app.data.session.ContentCheckMetaStore
 import worlwindow.app.util.AppLog
 import worlwindow.app.util.WordKey
 import java.util.concurrent.ConcurrentHashMap
@@ -58,6 +59,7 @@ interface EntryContentLoader {
 class DictionaryRepository(
     private val database: AppDatabase,
     private val contentLoader: EntryContentLoader? = null,
+    private val contentCheckMeta: ContentCheckMetaStore? = null,
 ) {
     private val dictionaryDao = database.dictionaryDao()
     private val entryDao = database.entryDao()
@@ -65,6 +67,9 @@ class DictionaryRepository(
 
     /** 无释义单词集合缓存：内容标记写入或词条被删除时整体清空。 */
     private val noDefinitionCache = ConcurrentHashMap<String, Set<String>>()
+
+    /** 每本词典去重后的词头列表缓存：避免每次统计/建队列都做整表 GROUP BY。 */
+    private val wordKeysCache = ConcurrentHashMap<String, List<String>>()
 
     /**
      * 正在解析正文的词条（按词条 id）：查词页与详情页常同时请求同一个词，
@@ -106,7 +111,14 @@ class DictionaryRepository(
 
     /** 词典全部单词（wordKey，词典原顺序，按单词去重），供学习队列生成使用。 */
     suspend fun getDictionaryWordKeys(dictionaryId: String): List<String> =
-        entryDao.getDistinctWordKeys(dictionaryId)
+        wordKeysCache[dictionaryId] ?: entryDao.getDistinctWordKeys(dictionaryId).also {
+            wordKeysCache[dictionaryId] = it
+        }
+
+    /** 内存紧张时释放词头列表缓存（下次需要时重新查库）。 */
+    fun clearWordKeysCache() {
+        wordKeysCache.clear()
+    }
 
     suspend fun findById(id: String): DictionaryEntity? = dictionaryDao.findById(id)
 
@@ -134,10 +146,14 @@ class DictionaryRepository(
         dictionaryDao.fillResourceFolderUriIfBlank(id, folderUri, updatedAt)
 
     /** 开始覆盖导入：状态与旧词条清理原子完成，绝不触碰 word_progress。 */
-    suspend fun beginImport(dictionary: DictionaryEntity) = database.withTransaction {
-        dictionaryDao.upsert(dictionary)
-        entryDao.deleteByDictionary(dictionary.id)
+    suspend fun beginImport(dictionary: DictionaryEntity) {
+        database.withTransaction {
+            dictionaryDao.upsert(dictionary)
+            entryDao.deleteByDictionary(dictionary.id)
+        }
         noDefinitionCache.clear()
+        wordKeysCache.remove(dictionary.id)
+        contentCheckMeta?.invalidateDictionary(dictionary.id)
     }
 
     suspend fun appendEntries(entries: List<EntryEntity>) {
@@ -171,6 +187,9 @@ class DictionaryRepository(
             CONTENT_CHECK_SQL_MAX_BYTES,
         )
         onProgress(ContentCheckProgress(checked = total - pending, total = total))
+        val meta = contentCheckMeta
+        // 标记即将写入：先推进内容版本，让筛选统计缓存失效（检查期间学习 Tab 在等待，不会并发读）。
+        if (pending > 0) meta?.bumpRevision()
         var checked = 0
         while (pending > 0) {
             currentCoroutineContext().ensureActive()
@@ -196,15 +215,28 @@ class DictionaryRepository(
             checked += written
             onProgress(ContentCheckProgress(checked = total - pending, total = total))
         }
+        // 全部检查完成：写入完成标记，之后进入学习 Tab 直接命中标记，不再扫表。
+        if (pending == 0) meta?.markCompleted(dictionaryId, contentCheckSignature(dictionary))
         return checked > 0
     }
 
     /** 学习词典是否还有未完成的内容检查（就绪前置条件）。 */
-    suspend fun hasPendingContentCheck(dictionaryId: String): Boolean =
-        entryDao.countEntriesPendingContentCheck(
+    suspend fun hasPendingContentCheck(dictionaryId: String): Boolean {
+        val dictionary = dictionaryDao.findById(dictionaryId) ?: return false
+        val meta = contentCheckMeta
+        val signature = contentCheckSignature(dictionary)
+        if (meta != null && meta.isCompleted(dictionaryId, signature)) return false
+        val pending = entryDao.countEntriesPendingContentCheck(
             dictionaryId,
             CONTENT_CHECK_SQL_MAX_BYTES,
         ) > 0
+        if (!pending && meta != null) meta.markCompleted(dictionaryId, signature)
+        return pending
+    }
+
+    /** 内容检查完成标记的签名：口径版本 + 词条数 + 词典更新时间（重导入后自动失效）。 */
+    private fun contentCheckSignature(dictionary: DictionaryEntity): String =
+        "$CONTENT_CHECK_VERSION:${dictionary.entryCount}:${dictionary.updatedAt}"
 
     /**
      * 无释义单词：该词头的全部词条检查完成且均为无释义。
@@ -224,28 +256,40 @@ class DictionaryRepository(
     suspend fun resetContentFlags() {
         entryDao.clearContentFlags()
         noDefinitionCache.clear()
+        contentCheckMeta?.resetAll()
     }
 
-    /** 内容检查版本（已检查词条数）：标记位变化时筛选统计缓存据此失效。 */
-    suspend fun contentRevision(): String = entryDao.countCheckedEntries().toString()
+    /** 内容版本（检查结论变化时递增）：筛选统计缓存按它失效，无需再扫表 COUNT。 */
+    suspend fun contentRevision(): String =
+        contentCheckMeta?.revision()?.toString()
+            ?: entryDao.countCheckedEntries().toString()
 
     suspend fun markReady(id: String, entryCount: Long, updatedAt: Long) {
         dictionaryDao.updateParseStatus(id, ParseStatus.READY.name, entryCount, updatedAt)
     }
 
     /** 清除失败导入的部分词条，失败状态与清理在同一事务落库。 */
-    suspend fun markFailed(id: String, updatedAt: Long) = database.withTransaction {
-        entryDao.deleteByDictionary(id)
-        dictionaryDao.updateParseStatus(id, ParseStatus.FAILED.name, 0, updatedAt)
+    suspend fun markFailed(id: String, updatedAt: Long) {
+        database.withTransaction {
+            dictionaryDao.updateParseStatus(id, ParseStatus.FAILED.name, 0, updatedAt)
+            entryDao.deleteByDictionary(id)
+        }
         noDefinitionCache.clear()
+        wordKeysCache.remove(id)
+        contentCheckMeta?.invalidateDictionary(id)
     }
 
     /** entries 依赖外键级联删除；word_progress 无此外键，因此完整保留。 */
-    suspend fun deleteById(id: String): DictionaryEntity? = database.withTransaction {
-        val dictionary = dictionaryDao.findById(id)
-        if (dictionary != null) dictionaryDao.deleteById(id)
+    suspend fun deleteById(id: String): DictionaryEntity? {
+        val dictionary = database.withTransaction {
+            val row = dictionaryDao.findById(id)
+            if (row != null) dictionaryDao.deleteById(id)
+            row
+        }
         noDefinitionCache.clear()
-        dictionary
+        wordKeysCache.remove(id)
+        if (dictionary != null) contentCheckMeta?.invalidateDictionary(id)
+        return dictionary
     }
 
     suspend fun getEntries(
@@ -667,7 +711,10 @@ class DictionaryRepository(
         .replace("%", "\\%")
         .replace("_", "\\_")
 
-    private companion object {
+    companion object {
+        /** 内容检查口径版本（2 = 无释义：跳转 / Refer to / 无中文）；升级时清旧结论并重跑。 */
+        const val CONTENT_CHECK_VERSION = 2
+
         /** @@@LINK 链最大跟随深度（防止异常数据导致无限跳转）。 */
         const val MAX_REDIRECT_DEPTH = 5
 

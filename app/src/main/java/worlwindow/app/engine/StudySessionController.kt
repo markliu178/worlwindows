@@ -37,6 +37,9 @@ class StudySessionController(
     private var rateOnce = false
     private val ratedWords = HashSet<String>()
 
+    /** 听写练习：除“不认识”外只推进卡片，不写熟悉度与排期。 */
+    private var dictationMode = false
+
     /**
      * 开始（或恢复）一个学习会话。
      *
@@ -52,10 +55,12 @@ class StudySessionController(
         displayWords: Map<String, String> = emptyMap(),
         allowReappearance: Boolean = true,
         rateOnce: Boolean = false,
+        dictationMode: Boolean = false,
     ): StudySessionState {
         this.session = session
         this.allowReappearance = allowReappearance
         this.rateOnce = rateOnce
+        this.dictationMode = dictationMode
         ratedWords.clear()
         undoRecord = null
         val seen = HashSet<String>()
@@ -100,6 +105,24 @@ class StudySessionController(
                 currentIndex = (state.currentIndex + 1).coerceAtMost(state.cards.size),
                 goalJustCompleted = false,
             )
+            return state
+        }
+        // 听写练习：认识 / 很熟悉 / 快速学习只推进卡片，不改熟悉度与复习排期；
+        // 选择“不认识”则继续走下方的正常不认识处理路径。
+        if (dictationMode && action != StudyAction.UNKNOWN) {
+            undoRecord = UndoRecord(
+                wordKey = card.wordKey,
+                cardsBefore = state.cards,
+                indexBefore = state.currentIndex,
+                progressBefore = null,
+                wroteProgress = false,
+            )
+            state = state.copy(
+                currentIndex = state.currentIndex + 1,
+                canUndo = true,
+                goalJustCompleted = false,
+            )
+            onAdvanced?.invoke(state)
             return state
         }
         val today = state.dateEpochDay
@@ -148,6 +171,7 @@ class StudySessionController(
             cardsBefore = state.cards,
             indexBefore = state.currentIndex,
             progressBefore = before,
+            wroteProgress = true,
         )
 
         val cards = state.cards.toMutableList()
@@ -213,8 +237,10 @@ class StudySessionController(
         try {
             onAdvanced?.invoke(state)
         } finally {
-            progress.restoreProgress(record.wordKey, record.progressBefore)
-            operations?.markLastOperationUndone(state.dateEpochDay, record.wordKey)
+            if (record.wroteProgress) {
+                progress.restoreProgress(record.wordKey, record.progressBefore)
+                operations?.markLastOperationUndone(state.dateEpochDay, record.wordKey)
+            }
         }
         if (state.mode == StudyMode.GOAL) refreshGoalProgress()
         return state
@@ -417,6 +443,8 @@ class StudySessionController(
         val cardsBefore: List<StudyCard>,
         val indexBefore: Int,
         val progressBefore: WordProgressSnapshot?,
+        /** 本次操作是否写过进度；听写中仅推进卡片时为 false，撤回不得删除已有进度。 */
+        val wroteProgress: Boolean = true,
     )
 }
 

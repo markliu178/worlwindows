@@ -54,7 +54,8 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             .stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(5_000),
-                worlwindow.app.data.settings.DarkMode.SYSTEM,
+                // 初始值取外观镜像，避免首帧先显示“跟随系统”图标再切换。
+                container.settingsRepository.cachedAppearance().darkMode,
             )
 
     fun setDarkMode(mode: worlwindow.app.data.settings.DarkMode) {

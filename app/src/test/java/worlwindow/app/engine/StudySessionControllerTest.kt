@@ -87,6 +87,51 @@ class StudySessionControllerTest {
     private fun fixture(vararg words: String, mode: StudyMode = StudyMode.GOAL) =
         Fixture(words.toList(), mode)
 
+    // ------------------------------------------------------------ 听写练习
+
+    @Test
+    fun `听写认识不改进度但撤回不删已有进度`() = runBlocking {
+        val f = fixture("apple", "banana")
+        f.progress.data["apple"] = WordProgressSnapshot("apple", familiarity = 8)
+        f.controller.start(
+            session = f.session,
+            mode = StudyMode.CONTENT_REVIEW,
+            queueWords = listOf("apple", "banana"),
+            allowReappearance = false,
+            rateOnce = false,
+            dictationMode = true,
+        )
+        f.controller.perform(StudyAction.KNOWN, nowMillis = 1000)
+        assertEquals(8, f.progress.data["apple"]!!.familiarity)
+        assertEquals(1, f.controller.state.currentIndex)
+        assertEquals(0, f.operations.entries.size)
+        // 撤回只回退卡片位置，不删除原有进度
+        f.controller.undoLast()
+        assertEquals(8, f.progress.data["apple"]!!.familiarity)
+        assertEquals(0, f.controller.state.currentIndex)
+    }
+
+    @Test
+    fun `听写选择不认识走正常不认识处理路径`() = runBlocking {
+        val f = fixture("apple", "banana")
+        f.progress.data["apple"] = WordProgressSnapshot("apple", familiarity = 8)
+        f.controller.start(
+            session = f.session,
+            mode = StudyMode.CONTENT_REVIEW,
+            queueWords = listOf("apple", "banana"),
+            allowReappearance = false,
+            rateOnce = false,
+            dictationMode = true,
+        )
+        f.controller.perform(StudyAction.UNKNOWN, nowMillis = 1000)
+        val saved = f.progress.data["apple"]
+        assertNotNull(saved)
+        assertEquals(-3, saved!!.familiarity)
+        assertEquals(TODAY + 1, saved.nextReviewEpochDay)
+        assertEquals(1, f.operations.entries.size)
+        assertEquals(listOf("apple", "banana"), f.controller.state.cards.map { it.wordKey })
+    }
+
     // ------------------------------------------------------------ 首次认识与重现队列
 
     @Test

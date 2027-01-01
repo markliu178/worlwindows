@@ -68,6 +68,8 @@ import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.AppSettings
 import worlwindow.app.data.settings.BackscreenSpeechOrder
 import worlwindow.app.data.settings.ContentOrder
+import worlwindow.app.data.settings.DictationAccent
+import worlwindow.app.data.settings.DictationQueueMode
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.data.settings.SmartFilterSettings
 import worlwindow.app.data.settings.StudyMixOrder
@@ -232,7 +234,13 @@ fun StudyScreen(
 
             // ------------------------------------------------ 上方书籍卡与入口
             if (state.selectedDictionary == null) {
-                DictionaryPicker(state = state, onSelect = viewModel::selectDictionary)
+                if (state.loading) {
+                    // 首屏还没拿到状态（首次安装/无快照）时只显示中性占位，
+                    // 不再先闪“选择学习词典 / 暂无可用词典”再跳成书籍卡。
+                    StudyBookPlaceholder()
+                } else {
+                    DictionaryPicker(state = state, onSelect = viewModel::selectDictionary)
+                }
             } else {
                 StudyBookCard(
                     state = state,
@@ -360,9 +368,9 @@ fun StudyScreen(
 
             SettingsGroup(
                 icon = AppIcons.LockScreen,
-                title = "背屏与例句",
-                expanded = expandedGroup == "背屏与例句",
-                onToggle = { toggleGroup("背屏与例句") },
+                title = "背屏、例句和听写",
+                expanded = expandedGroup == "背屏、例句和听写",
+                onToggle = { toggleGroup("背屏、例句和听写") },
             ) {
                 SettingNoteBlock(
                     lines = listOf(
@@ -397,6 +405,50 @@ fun StudyScreen(
                     steps = (AppSettings.MAX_EXAMPLE_AUTO_INTERVAL_MS -
                         AppSettings.MIN_EXAMPLE_AUTO_INTERVAL_MS) / 100 - 1,
                     onCommit = { viewModel.setExampleAutoIntervalMs((it * 1000).roundToInt()) },
+                )
+
+                Text("听写", style = MaterialTheme.typography.titleSmall)
+                SettingChoiceRow(
+                    label = "听写队列",
+                    options = listOf(
+                        "词表队列" to DictationQueueMode.WORD_LIST,
+                        "随机听写" to DictationQueueMode.RANDOM,
+                    ),
+                    current = settings.dictationQueueMode,
+                    onSelect = viewModel::setDictationQueueMode,
+                )
+                SettingSliderRow(
+                    label = "随机听写数量",
+                    initial = settings.dictationRandomCount.toFloat(),
+                    valueRange = AppSettings.MIN_DICTATION_RANDOM_COUNT.toFloat()..
+                        AppSettings.MAX_DICTATION_RANDOM_COUNT.toFloat(),
+                    display = { "${it.roundToInt()} 个" },
+                    steps = AppSettings.MAX_DICTATION_RANDOM_COUNT -
+                        AppSettings.MIN_DICTATION_RANDOM_COUNT - 1,
+                    onCommit = { viewModel.setDictationRandomCount(it.roundToInt()) },
+                )
+                SettingSliderRow(
+                    label = "听写自动推进间隔",
+                    initial = settings.dictationQuickLearnIntervalMs / 1000f,
+                    valueRange = AppSettings.MIN_DICTATION_QUICK_LEARN_INTERVAL_MS / 1000f..
+                        AppSettings.MAX_DICTATION_QUICK_LEARN_INTERVAL_MS / 1000f,
+                    display = { String.format(US, "%.1f 秒", it) },
+                    steps = (AppSettings.MAX_DICTATION_QUICK_LEARN_INTERVAL_MS -
+                        AppSettings.MIN_DICTATION_QUICK_LEARN_INTERVAL_MS) / 100 - 1,
+                    onCommit = {
+                        viewModel.setDictationQuickLearnIntervalMs((it * 1000).roundToInt())
+                    },
+                )
+                SettingChoiceRow(
+                    label = "听写发音",
+                    options = listOf(
+                        "英式" to DictationAccent.BRITISH,
+                        "美式" to DictationAccent.AMERICAN,
+                        "英美式" to DictationAccent.BRITISH_THEN_AMERICAN,
+                        "美英式" to DictationAccent.AMERICAN_THEN_BRITISH,
+                    ),
+                    current = settings.dictationAccent,
+                    onSelect = viewModel::setDictationAccent,
                 )
             }
 
@@ -526,6 +578,18 @@ fun StudyScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+/** 首屏状态尚未就绪时的书籍卡占位（与书籍卡同高，避免布局跳动）。 */
+@Composable
+private fun StudyBookPlaceholder() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(108.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+    )
 }
 
 /** 未选择学习词典时展示可选词典（只能选一本，需求 三.4）。 */

@@ -23,10 +23,13 @@ import worlwindow.app.data.saf.StorageAccess
 import worlwindow.app.data.search.HeadwordIndexStore
 import worlwindow.app.data.search.SearchHistoryStore
 import worlwindow.app.data.session.ActiveStudySession
+import worlwindow.app.data.session.ContentCheckMetaStore
 import worlwindow.app.data.session.FilterStatsCache
 import worlwindow.app.data.session.StudySessionCache
+import worlwindow.app.data.session.StudyTabSnapshotStore
 import worlwindow.app.data.session.TemporaryReviewHolder
 import worlwindow.app.data.settings.AppSettings
+import worlwindow.app.data.settings.AppearanceMirror
 import worlwindow.app.data.settings.ShakeRecoveryStrategy
 import worlwindow.app.domain.search.SearchUseCase
 import worlwindow.app.engine.DictionaryRef
@@ -39,6 +42,7 @@ import worlwindow.app.engine.StudyQueueEngine
 import worlwindow.app.engine.StudySessionController
 import worlwindow.app.engine.WordProgressSnapshot
 import worlwindow.app.feedback.VibrationFeedback
+import worlwindow.app.util.AppConstants
 import worlwindow.app.parser.DictionaryFolderScanner
 import worlwindow.app.parser.DictionaryImporter
 import worlwindow.app.parser.MddResourceProvider
@@ -80,8 +84,11 @@ class AppContainer(context: Context) {
     /** 词条正文按需解析（索引导入配套）：首次用到某词时回读 MDX 并写回词条行。 */
     val entryContentLoader: EntryContentLoader = MdxEntryContentLoader(mdxParser)
 
+    /** 内容检查元数据：完成标记与内容版本，避免进入学习页时反复全表 COUNT。 */
+    val contentCheckMetaStore: ContentCheckMetaStore = ContentCheckMetaStore(appContext)
+
     val dictionaryRepository: DictionaryRepository =
-        DictionaryRepository(database, entryContentLoader)
+        DictionaryRepository(database, entryContentLoader, contentCheckMetaStore)
 
     val storageAccess: StorageAccess = StorageAccess(appContext)
 
@@ -97,8 +104,11 @@ class AppContainer(context: Context) {
     val sessionRepository: SessionRepository =
         SessionRepository(database.dailySessionDao())
 
+    /** 外观镜像：冷启动首帧同步读取真实外观（深/浅色与自定义底色），不等待数据库。 */
+    val appearanceMirror: AppearanceMirror = AppearanceMirror(appContext)
+
     val settingsRepository: SettingsRepository =
-        SettingsRepository(database.settingDao())
+        SettingsRepository(database.settingDao(), appearanceMirror)
 
     /** 搜索历史（第 4 层）：独立 DataStore，不进入学习设置与备份。 */
     val searchHistoryStore: SearchHistoryStore = SearchHistoryStore(appContext)
@@ -132,9 +142,16 @@ class AppContainer(context: Context) {
     /** 智能筛选统计缓存：只在筛选设置/词典集合变化时重新过滤。 */
     val filterStatsCache: FilterStatsCache = FilterStatsCache(appContext)
 
-    /** 发音与音效仓库（第 9 层）：MDD 优先级回退、全局发音库、滑动音效。 */
-    val audioRepository: AudioRepository =
+    /** 学习 Tab 首屏快照：冷启动先用上次结果渲染书籍卡，后台再校准。 */
+    val studyTabSnapshotStore: StudyTabSnapshotStore = StudyTabSnapshotStore(appContext)
+
+    /**
+     * 发音与音效仓库（第 9 层）：MDD 优先级回退、全局发音库、滑动音效。
+     * 首次使用时才创建：构造函数里的 SoundPool 是 native 资源，不需要为冷启动首帧买单。
+     */
+    val audioRepository: AudioRepository by lazy {
         AudioRepository(appContext, dictionaryRepository, mdxParser)
+    }
 
     /** 振动反馈（第 9 层）：操作时触发，开关由设置控制。 */
     val vibrationFeedback: VibrationFeedback = VibrationFeedback(appContext)
@@ -160,9 +177,21 @@ class AppContainer(context: Context) {
      * 快速学习控制器工厂（第 6 层）：按当前设置创建计时/暂停/恢复状态机。
      * 设置为“每个会话一个实例”，避免不同会话间残留暂停状态。
      */
-    fun createQuickLearnController(settings: AppSettings): QuickLearnController =
+    fun createQuickLearnController(
+        settings: AppSettings,
+        dictation: Boolean = false,
+    ): QuickLearnController =
         QuickLearnController(
-            intervalMs = settings.quickLearnIntervalMs,
+            intervalMs = if (dictation) {
+                settings.dictationQuickLearnIntervalMs
+            } else {
+                settings.quickLearnIntervalMs
+            },
+            maxIntervalMs = if (dictation) {
+                AppSettings.MAX_DICTATION_QUICK_LEARN_INTERVAL_MS
+            } else {
+                AppConstants.MAX_QUICK_LEARN_INTERVAL_MS
+            },
             shakePolicy = ShakeRecoveryPolicy(
                 strategy = when (settings.shakeRecoveryStrategy) {
                     ShakeRecoveryStrategy.CLOSE_QUICK_LEARN ->
@@ -289,11 +318,11 @@ class AppContainer(context: Context) {
 
     /** 内容检查口径升级为「无释义（含无中文）」后，清一次旧结论并重跑检查。 */
     private suspend fun resetContentFlagsForNewCheckIfNeeded() {
-        if (settingsRepository.contentCheckVersion() >= CONTENT_CHECK_VERSION) return
+        if (settingsRepository.contentCheckVersion() >= DictionaryRepository.CONTENT_CHECK_VERSION) return
         dictionaryRepository.resetContentFlags()
         studySessionCache.clear()
         filterStatsCache.clear()
-        settingsRepository.setContentCheckVersion(CONTENT_CHECK_VERSION)
+        settingsRepository.setContentCheckVersion(DictionaryRepository.CONTENT_CHECK_VERSION)
     }
 
     /**
@@ -333,9 +362,6 @@ class AppContainer(context: Context) {
 
         /** 当前学习算法版本（SM-2 = 2）；升级时清空旧缓存。 */
         private const val SRS_ALGORITHM_VERSION = 2
-
-        /** 内容检查口径版本（2 = 无释义：跳转 / Refer to / 无中文）。 */
-        private const val CONTENT_CHECK_VERSION = 2
 
         @Volatile
         private var instance: AppContainer? = null

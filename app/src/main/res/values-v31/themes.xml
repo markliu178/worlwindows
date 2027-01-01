@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 31+：系统启动画面完全透明（无底色、无图标），
+         启动期间直接透出下层，首帧一就绪立即移除启动窗，不播放任何动画。 -->
+    <style name="Theme.WorlWindow" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/app_background_default</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@android:color/transparent</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+</resources>

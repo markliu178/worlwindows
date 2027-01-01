@@ -309,6 +309,24 @@ class SessionManagerTest {
     }
 
     @Test
+    fun `刷新完成状态同时返回目标是否完成`() = runBlocking {
+        val data = FakeDataProvider(
+            progress = listOf(
+                WordProgressSnapshot("apple", lastAction = "KNOWN", lastActionEpochDay = 100),
+                WordProgressSnapshot("banana", lastAction = "KNOWN", lastActionEpochDay = 100),
+            ),
+        )
+        val store = InMemorySessionStore()
+        store.saveSession(SessionSnapshot(dateEpochDay = 100, goalWords = listOf("apple", "banana")))
+        val manager = manager(data, store)
+
+        val (snapshot, completed) = manager.refreshCompletionState(store.sessions[100]!!, 100)
+        assertEquals(2, snapshot.completedCount)
+        assertEquals(2, store.sessions[100]!!.completedCount)
+        assertTrue(completed)
+    }
+
+    @Test
     fun `标记庆祝只改标记不覆盖卡片进度`() = runBlocking {
         val store = InMemorySessionStore()
         store.saveSession(

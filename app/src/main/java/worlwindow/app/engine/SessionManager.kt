@@ -116,6 +116,29 @@ class SessionManager(
     }
 
     /**
+     * 学习页刷新用：一次读取进度同时完成“重算 a 并落库”与“今日目标是否完成”，
+     * 避免 [refreshCompletion] 与 [isGoalCompleted] 各自全量读取一遍 word_progress。
+     */
+    suspend fun refreshCompletionState(
+        snapshot: SessionSnapshot,
+        todayEpochDay: Long,
+    ): Pair<SessionSnapshot, Boolean> {
+        val progress = data.allProgress().associateBy { it.wordKey }
+        val completed = DailyGoalEvaluator.countCompleted(snapshot.goalWords, progress, todayEpochDay)
+        val updated = if (completed == snapshot.completedCount) {
+            snapshot
+        } else {
+            snapshot.copy(completedCount = completed).also { sessions.saveSession(it) }
+        }
+        val goalCompleted = DailyGoalEvaluator.isGoalCompleted(
+            snapshot.goalWords,
+            progress,
+            todayEpochDay,
+        )
+        return updated to goalCompleted
+    }
+
+    /**
      * 标记完成弹窗已展示（仅一次，需求 六.5）。
      *
      * 基于库里最新的会话只改这一个标记：调用方手里的快照可能已过期（如卡片页进入时

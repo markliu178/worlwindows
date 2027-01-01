@@ -10,8 +10,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.stateIn
@@ -22,16 +21,18 @@ import worlwindow.app.WorlWindowApplication
 import worlwindow.app.data.local.entity.EntryEntity
 import worlwindow.app.data.model.DictionarySummary
 import worlwindow.app.data.model.ParseStatus
-import worlwindow.app.data.model.toSummary
 import worlwindow.app.data.session.CachedDictionaryStats
 import worlwindow.app.data.session.CachedStudySession
+import worlwindow.app.data.session.StudyTabSnapshot
 import worlwindow.app.data.session.TemporaryReviewHolder
 import worlwindow.app.data.session.firstUnfinishedIndex
 import worlwindow.app.data.session.updatedWords
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.data.settings.AppSettings
+import worlwindow.app.data.settings.DictationAccent
+import worlwindow.app.data.settings.DictationQueueMode
 import worlwindow.app.data.settings.SmartFilterSettings
-import worlwindow.app.data.settings.globalAudioLibraryAt
+import worlwindow.app.data.settings.globalAudioLibraries
 import worlwindow.app.data.settings.toEngineFilter
 import worlwindow.app.data.repository.toSnapshot
 import worlwindow.app.engine.SessionSnapshot
@@ -92,6 +93,20 @@ data class StudyUiState(
 /** 词表排序：字母顺序 / 学习先后（最近学习时间从晚到早）。 */
 enum class WordListSort { ALPHABETICAL, RECENT }
 
+/** 词表页按钮 1 的三种状态：卡片复习 → 单词详情 → 听写练习。 */
+enum class WordListMode {
+    CARD_REVIEW,
+    DETAIL,
+    DICTATION,
+    ;
+
+    fun next(): WordListMode = when (this) {
+        CARD_REVIEW -> DETAIL
+        DETAIL -> DICTATION
+        DICTATION -> CARD_REVIEW
+    }
+}
+
 private val HTML_TAG_REGEX = Regex("<[^>]+>")
 
 /** 词表一行：全局进度 + 任一词典中的展示词/首条释义。 */
@@ -120,16 +135,24 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val sessionManager = container.sessionManager
     private val cache = container.studySessionCache
     private val filterStatsCache = container.filterStatsCache
+    private val snapshotStore = container.studyTabSnapshotStore
 
     /** 手动“重新统计”后强制忽略一次缓存。 */
+    @Volatile
     private var forceStatsRefresh = false
 
     /** 用于查询 SAF 文件显示名（自定义音效导入校验）。 */
     private val appContext: Application = application
 
-    /** 最新设置快照，供各入口即时读取。 */
+    /** 最新设置快照，供各入口即时读取（后台刷新线程也会更新）。 */
+    @Volatile
     private var latestSettings: AppSettings = AppSettings()
+    @Volatile
     private var latestSession: SessionSnapshot? = null
+
+    /** 设置流是否已发出过首帧；未发出前入口方法按需直接读取设置，避免用默认值误判。 */
+    @Volatile
+    private var dataReady = false
 
     /** 补充学习本次批次（内存态）：杀进程不提示（需求 六.12）。 */
     private var extraBatchActive = false
@@ -141,18 +164,32 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    /** 最近一次生效的筛选器：设置流是异步的，比较时同步维护。 */
+    /** 最近一次生效的筛选器：设置流是异步的，比较时同步维护（刷新在后台线程，需可见性）。 */
+    @Volatile
     private var currentFilter: SmartFilterSettings? = null
 
     /** 最近一次生效的筛选签名；变化时按新条件重建当日队列与缓存。 */
     private var lastFilterSignature: String? = null
 
     /** 预处理结论变化后需要刷新词表。 */
+    @Volatile
     private var filterChangePending = false
 
     /** 学习词典就绪前置预处理状态（一次性完成，无后台常驻任务）。 */
     private val _contentCheck = MutableStateFlow(ContentCheckState())
     val contentCheck: StateFlow<ContentCheckState> = _contentCheck.asStateFlow()
+
+    /** 设置、词典与手动刷新信号合并后的触发源：任意一路变化都排队一次串行刷新。 */
+    private val refreshTick = MutableStateFlow(0)
+
+    /** 首次 ON_RESUME 由初始化刷新覆盖，不重复触发第二次刷新。 */
+    private var resumedBefore = false
+
+    /** 最近一次生效的当日计划签名；设置未变时冷启动直接复用当日会话，不重建队列。 */
+    private var lastPlanSignature: String? = null
+
+    /** 上次写入/读出的首屏快照：避免每次刷新重复写 DataStore。 */
+    private var lastSavedSnapshot: StudyTabSnapshot? = null
 
     /** 进入卡片学习页的一次性导航事件。 */
     // CONFLATED：页面不在前台时最多积压一次导航，返回后不会连续叠加多个卡片页。
@@ -174,9 +211,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val _wordListSort = MutableStateFlow(WordListSort.RECENT)
     val wordListSort: StateFlow<WordListSort> = _wordListSort.asStateFlow()
 
-    /** 按钮 1：true = 单词详情，false = 卡片复习；默认卡片复习，只在本次词表页存活期间保持。 */
-    private val _wordDetailMode = MutableStateFlow(false)
-    val wordDetailMode: StateFlow<Boolean> = _wordDetailMode.asStateFlow()
+    /** 按钮 1 状态：默认卡片复习，只在本次词表页存活期间保持。 */
+    private val _wordListMode = MutableStateFlow(WordListMode.CARD_REVIEW)
+    val wordListMode: StateFlow<WordListMode> = _wordListMode.asStateFlow()
 
     private var rawWordRows: List<WordListRow> = emptyList()
 
@@ -188,12 +225,27 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
     init {
-        combine(
-            settingsRepository.observe(),
-            dictionaryRepository.observeDictionaries(),
-        ) { settings, dicts -> settings to dicts }
-            .onEach { (settings, dicts) -> refresh(settings, dicts) }
-            .launchIn(viewModelScope)
+        viewModelScope.launch {
+            // 首屏先读上次快照并直接渲染书籍卡，不等数据库查询、统计与内容检查。
+            val snapshot = runCatching { snapshotStore.read() }.getOrNull()
+            if (snapshot != null && _state.value.loading && _state.value.selectedDictionary == null) {
+                lastPlanSignature = snapshot.planSignature.takeIf { it.isNotBlank() }
+                lastSavedSnapshot = snapshot
+                _state.value = snapshot.toUiState(TimeUtils.todayEpochDay())
+            }
+            // 设置、词典与手动刷新信号合并后串行刷新；刷新期间的中间变化自动合并为最新一份。
+            combine(
+                settingsRepository.observe(),
+                dictionaryRepository.observeDictionaries(),
+                refreshTick,
+            ) { settings, dicts, _ -> settings to dicts }
+                .conflate()
+                .collect { (settings, dicts) ->
+                    latestSettings = settings
+                    dataReady = true
+                    refresh(settings, dicts)
+                }
+        }
     }
 
     /** 恢复到学习 Tab（含首次进入）时调用：结算检查 + 退出补充学习提示。 */
@@ -208,9 +260,24 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 val count = sessionManager.countExtraOperated(batch, today)
                 _message.value = "今日多学了 $count 个单词，真棒！"
             }
-            val dicts = dictionaryRepository.getAll().map { dict -> dict.toSummary() }
-            refresh(latestSettings, dicts)
+            // 首次进入由初始化刷新覆盖；之后每次回到前台或从卡片页返回再串行刷新一次。
+            if (resumedBefore && dataReady) {
+                requestRefresh()
+            } else {
+                resumedBefore = true
+            }
         }
+    }
+
+    /** 请求一次串行刷新（多次请求在刷新进行中会自动合并为一次）。 */
+    private fun requestRefresh() {
+        refreshTick.value = refreshTick.value + 1
+    }
+
+    /** 取最新设置：首帧设置流尚未发出时直接读库，避免使用默认值误判学习词典。 */
+    private suspend fun currentSettings(): AppSettings {
+        if (dataReady) return latestSettings
+        return settingsRepository.load().also { latestSettings = it }
     }
 
     /** 选择学习词典：只写词典 id，不影响其他学习设置（需求 三.3–3.4）。 */
@@ -310,10 +377,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 预处理失败时手动重试（学习词典就绪前置条件）。 */
     fun retryContentPreprocess() {
-        viewModelScope.launch {
-            val dicts = dictionaryRepository.getAll().map { it.toSummary() }
-            refresh(latestSettings, dicts)
-        }
+        requestRefresh()
     }
 
     /** 预处理未完成时禁止一切学习入口。 */
@@ -428,6 +492,22 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setBackscreenSpeechOrder(order) }
     }
 
+    fun setDictationQueueMode(mode: DictationQueueMode) {
+        viewModelScope.launch { settingsRepository.setDictationQueueMode(mode) }
+    }
+
+    fun setDictationRandomCount(count: Int) {
+        viewModelScope.launch { settingsRepository.setDictationRandomCount(count) }
+    }
+
+    fun setDictationQuickLearnIntervalMs(intervalMs: Int) {
+        viewModelScope.launch { settingsRepository.setDictationQuickLearnIntervalMs(intervalMs) }
+    }
+
+    fun setDictationAccent(accent: DictationAccent) {
+        viewModelScope.launch { settingsRepository.setDictationAccent(accent) }
+    }
+
     // ---------------------------------------------------------------- 外观（第 12 层）
 
     /** 软件底色；null 恢复默认配色。 */
@@ -488,10 +568,13 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         container.temporaryReviewHolder.clear()
         viewModelScope.launch {
             val today = TimeUtils.todayEpochDay()
-            val dictionaryId = latestSettings.studyDictionaryId ?: return@launch
+            val settings = currentSettings()
+            val dictionaryId = settings.studyDictionaryId ?: return@launch
             val cached = cache.restore(today, dictionaryId)
             if (cached == null || cached.mode != StudyMode.GOAL) {
-                val session = latestSession ?: sessionManager.todaySnapshot(today) ?: return@launch
+                val session = latestSession
+                    ?: sessionManager.todaySnapshot(today)
+                    ?: return@launch
                 // 缓存确实丢失时，按今日进度定位到第一张未完成的卡，避免从头重来。
                 val progress = withContext(Dispatchers.IO) {
                     container.progressRepository.getAll()
@@ -524,12 +607,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         container.temporaryReviewHolder.clear()
         viewModelScope.launch {
             val today = TimeUtils.todayEpochDay()
-            val dictionaryId = latestSettings.studyDictionaryId ?: return@launch
+            val settings = currentSettings()
+            val dictionaryId = settings.studyDictionaryId ?: return@launch
             val cached = cache.restore(today, dictionaryId)
             if (cached == null || cached.mode != StudyMode.CONTENT_REVIEW) {
-                val session = latestSession ?: return@launch
+                val session = latestSession
+                    ?: sessionManager.todaySnapshot(today)
+                    ?: return@launch
                 if (session.goalWords.isEmpty()) return@launch
-                val engineFilter = latestSettings.smartFilter.toEngineFilter()
+                val engineFilter = settings.smartFilter.toEngineFilter()
                 val progressByWord = container.progressRepository.progressFor(session.goalWords)
                     .associateBy { it.wordKey }
                 val queueWords = session.goalWords.filter { word ->
@@ -566,19 +652,22 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         container.temporaryReviewHolder.clear()
         viewModelScope.launch {
             val today = TimeUtils.todayEpochDay()
-            val dictionaryId = latestSettings.studyDictionaryId ?: return@launch
+            val settings = currentSettings()
+            val dictionaryId = settings.studyDictionaryId ?: return@launch
             val cached = cache.restore(today, dictionaryId)
             if (cached != null && cached.mode == StudyMode.EXTRA) {
                 navigateEvents.send(Unit)
                 return@launch
             }
-            val session = latestSession ?: return@launch
+            val session = latestSession
+                ?: sessionManager.todaySnapshot(today)
+                ?: return@launch
             val (updated, batch) = sessionManager.startExtraStudy(
                 snapshot = session,
                 dictionaryId = dictionaryId,
-                count = latestSettings.extraStudyCount,
-                filter = latestSettings.smartFilter.toEngineFilter(),
-                order = latestSettings.studyOrder.toEngineOrder(),
+                count = settings.extraStudyCount,
+                filter = settings.smartFilter.toEngineFilter(),
+                order = settings.studyOrder.toEngineOrder(),
                 random = Random.Default,
             )
             latestSession = updated
@@ -617,8 +706,12 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         _wordRows.value = sortRows(rawWordRows)
     }
 
-    fun setWordDetailMode(detail: Boolean) {
-        _wordDetailMode.value = detail
+    fun setWordListMode(mode: WordListMode) {
+        _wordListMode.value = mode
+    }
+
+    fun cycleWordListMode() {
+        _wordListMode.value = _wordListMode.value.next()
     }
 
     /** 从词表某一行发起临时复习：队列为当前排序后的全部单词。 */
@@ -642,16 +735,49 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    /** 词表喇叭：使用全局第一发音库。 */
+    /** 从词表发起听写练习：词表队列从点击词开始，随机队列每次进入重新打乱。 */
+    fun prepareDictation(wordKey: String): Boolean {
+        if (blockedByPreprocess()) return false
+        val rows = _wordRows.value
+        val index = rows.indexOfFirst { it.wordKey == wordKey }
+        if (index < 0) return false
+        val settings = latestSettings
+        val random = settings.dictationQueueMode == DictationQueueMode.RANDOM
+        val picked = if (random) {
+            rows.shuffled(Random.Default).take(settings.dictationRandomCount)
+        } else {
+            rows
+        }
+        container.temporaryReviewHolder.start(
+            TemporaryReviewHolder.Session(
+                queue = picked.map { it.wordKey },
+                startIndex = if (random) 0 else index,
+                dictionaryByWord = rows
+                    .mapNotNull { row ->
+                        row.dictionaryId.takeIf { it.isNotBlank() }?.let { row.wordKey to it }
+                    }
+                    .toMap(),
+                displayWords = rows.associate { it.wordKey to it.displayWord },
+                dictation = true,
+            ),
+        )
+        return true
+    }
+
+    /** 词表喇叭：使用全局发音库（当前口音 1-2-3，顺延另一口音 1-2-3）。 */
     fun pronounceWord(wordKey: String, displayWord: String) {
         viewModelScope.launch {
-            val accent = latestSettings.accent
-            val libraries = listOfNotNull(latestSettings.globalAudioLibraryAt(accent, 1))
+            val settings = currentSettings()
+            val accent = settings.accent
+            val primary = settings.globalAudioLibraries(accent)
+            val secondary = settings.globalAudioLibraries(
+                if (accent == Accent.BRITISH) Accent.AMERICAN else Accent.BRITISH,
+            )
             runCatching {
                 container.audioRepository.playGlobalPronunciation(
                     wordKeys = listOf(wordKey, displayWord).distinct(),
                     accent = accent,
-                    globalLibraryUris = libraries,
+                    globalLibraryUris = primary + secondary,
                 )
             }
         }
@@ -664,14 +790,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         wordRowsJob = viewModelScope.launch {
             _wordRowsLoading.value = true
             try {
+                val settings = currentSettings()
                 val rows = withContext(Dispatchers.IO) {
                     val dictionaries = dictionaryRepository.getReadyDictionaries()
                     if (dictionaries.isEmpty()) return@withContext emptyList()
-                    val currentId = latestSettings.studyDictionaryId
+                    val currentId = settings.studyDictionaryId
                     val ordered = dictionaries.sortedBy {
                         if (it.id == currentId) -1 else it.priority
                     }
-                    val engineFilter = latestSettings.smartFilter.toEngineFilter()
+                    val engineFilter = settings.smartFilter.toEngineFilter()
                     val noDefinitionExcluded = if (
                         engineFilter.excludeNoDefinitionWords && currentId != null
                     ) {
@@ -762,7 +889,13 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
      * 其余情况已开始的队列保持不变，用于中断恢复（需求 六.8）。
      */
     private suspend fun refresh(settings: AppSettings, dicts: List<DictionarySummary>) {
-        latestSettings = settings
+        // 队列构建、统计过滤与进度聚合等 CPU/IO 工作统一在后台线程，主线程只做状态写入。
+        withContext(Dispatchers.Default) {
+            refreshInternal(settings, dicts)
+        }
+    }
+
+    private suspend fun refreshInternal(settings: AppSettings, dicts: List<DictionarySummary>) {
         currentFilter = settings.smartFilter
         val today = TimeUtils.todayEpochDay()
 
@@ -794,6 +927,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             true
         }
 
+        val planSig = studyDictionaryId?.let { planSignature(settings, it) }
         val session: SessionSnapshot? = if (ready && preprocessed && studyDictionaryId != null) {
             val dictionaryId = studyDictionaryId
             val cached = cache.restore(today, dictionaryId)
@@ -804,7 +938,13 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         !existing.completionCelebrated &&
                         existing.extraCount == 0
                     )
-            val forceRegenerate = filterChanged || (untouched && cached?.mode != StudyMode.GOAL)
+            // 冷启动快照已带上次的计划签名：设置没变时直接复用当日会话，不再每次进入
+            // 都重建整日队列（全词典过滤 + 随机洗牌）；设置变化或首次运行才强制重建。
+            val planChanged = lastPlanSignature != null && lastPlanSignature != planSig
+            val forceRegenerate = filterChanged || (
+                untouched && cached?.mode != StudyMode.GOAL &&
+                    (lastPlanSignature == null || planChanged)
+                )
             sessionManager.ensureTodayPlan(
                 todayEpochDay = today,
                 dictionaryId = dictionaryId,
@@ -815,7 +955,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 forceRegenerate = forceRegenerate,
                 reviewLimit = settings.reviewLimit,
                 mixOrder = settings.studyMixOrder.toEngineMixOrder(),
-            )
+            ).also { lastPlanSignature = planSig }
         } else {
             null
         }
@@ -839,30 +979,33 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val refreshed = (adjustment?.session ?: session)
-            ?.let { sessionManager.refreshCompletion(it, today) }
+        // 一次读取进度同时得到 a（并落库）与今日目标完成状态，避免两次全量读取进度表。
+        val completion = (adjustment?.session ?: session)
+            ?.let { sessionManager.refreshCompletionState(it, today) }
+        val refreshed = completion?.first
         latestSession = refreshed
 
-        val completed = refreshed?.let { sessionManager.isGoalCompleted(it, today) } ?: false
+        val completed = completion?.second ?: false
         // 筛选统计只针对当前学习词典：其他词典不参与筛选，也不需要预览。
-        // 签名（筛选设置 + 当前词典 + 进度/内容检查版本）一致时直接用持久化缓存，
-        // 只有改了筛选条目、切换词典或手动“重新统计”才重新过滤。
+        // 未选词典/词典未就绪时直接跳过版本查询与缓存读取。
         val studyDictionary = selected.takeIf { ready && preprocessed }
-        val statsSignature = filterStatsSignature(
-            settings = settings,
-            dictionary = studyDictionary,
-            progressRevision = sessionManager.progressRevision(),
-            contentRevision = sessionManager.contentRevision(),
-        )
-        val cachedStats = if (forceStatsRefresh) {
+        val selectedStats: CachedDictionaryStats? = if (studyDictionary == null) {
             null
         } else {
-            filterStatsCache.read()?.takeIf { it.signature == statsSignature }
-        }
-        val selectedStats: CachedDictionaryStats? = when {
-            studyDictionary == null -> null
-            cachedStats != null -> cachedStats.stat
-            else -> {
+            // 签名（筛选设置 + 当前词典 + 进度/内容检查版本）一致时直接用持久化缓存，
+            // 只有改了筛选条目、切换词典或手动“重新统计”才重新过滤。
+            val statsSignature = filterStatsSignature(
+                settings = settings,
+                dictionary = studyDictionary,
+                progressRevision = sessionManager.progressRevision(),
+                contentRevision = sessionManager.contentRevision(),
+            )
+            val cachedStats = if (forceStatsRefresh) {
+                null
+            } else {
+                filterStatsCache.read()?.takeIf { it.signature == statsSignature }
+            }
+            cachedStats?.stat ?: run {
                 val stat = sessionManager.studyStats(studyDictionary.id, filter)
                 val fresh = CachedDictionaryStats(
                     dictionaryId = studyDictionary.id,
@@ -908,11 +1051,100 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             goalWordsEmpty = refreshed?.goalWords?.isEmpty() ?: true,
             currentFilterStat = currentFilterStat,
         )
+        saveSnapshotIfNeeded(_state.value, today)
         if (filterChangePending) {
             filterChangePending = false
             refreshWordRows()
         }
     }
+
+    /**
+     * 把当前完整状态写入首屏快照；字段没变化时不重复写。
+     * 未选词典时清空快照，避免下次冷启动先闪出旧词典卡。
+     */
+    private suspend fun saveSnapshotIfNeeded(ui: StudyUiState, today: Long) {
+        val selected = ui.selectedDictionary
+        if (selected == null) {
+            if (lastSavedSnapshot != null) {
+                runCatching { snapshotStore.clear() }
+                lastSavedSnapshot = null
+            }
+            return
+        }
+        val stat = ui.currentFilterStat
+        val snapshot = StudyTabSnapshot(
+            dateEpochDay = today,
+            dictionaryId = selected.id,
+            dictionaryName = selected.name,
+            mdxUri = selected.mdxUri,
+            resourceFolderUri = selected.resourceFolderUri,
+            priority = selected.priority,
+            entryCount = selected.entryCount,
+            totalWords = ui.totalWords,
+            learnedWords = ui.learnedWords,
+            masteredWords = ui.masteredWords,
+            filteredUnlearned = ui.filteredUnlearned,
+            a = ui.a,
+            b = ui.b,
+            studyDay = ui.studyDay,
+            goalCompleted = ui.goalCompleted,
+            goalWordsEmpty = ui.goalWordsEmpty,
+            filterRemaining = stat?.remaining ?: -1,
+            filterTotal = stat?.total ?: -1,
+            planSignature = lastPlanSignature.orEmpty(),
+        )
+        if (snapshot == lastSavedSnapshot) return
+        runCatching { snapshotStore.save(snapshot) }
+            .onSuccess { lastSavedSnapshot = snapshot }
+    }
+
+    /** 快照 → 首屏 UI 状态：跨天时只保留词典与长期统计，当日进度等字段归零等后台刷新校准。 */
+    private fun StudyTabSnapshot.toUiState(today: Long): StudyUiState {
+        val sameDay = dateEpochDay == today
+        return StudyUiState(
+            loading = false,
+            dictionaries = emptyList(),
+            selectedDictionary = DictionarySummary(
+                id = dictionaryId,
+                name = dictionaryName,
+                priority = priority,
+                status = ParseStatus.READY,
+                entryCount = entryCount,
+                resourceFolderUri = resourceFolderUri,
+                mdxUri = mdxUri,
+            ),
+            totalWords = totalWords,
+            learnedWords = learnedWords,
+            masteredWords = masteredWords,
+            filteredUnlearned = filteredUnlearned,
+            a = if (sameDay) a else 0,
+            b = if (sameDay) b else 0,
+            studyDay = studyDay,
+            goalCompleted = sameDay && goalCompleted,
+            goalWordsEmpty = if (sameDay) goalWordsEmpty else false,
+            currentFilterStat = if (filterTotal >= 0) {
+                DictionaryFilterStat(
+                    id = dictionaryId,
+                    name = dictionaryName,
+                    remaining = filterRemaining.coerceAtLeast(0),
+                    total = filterTotal,
+                )
+            } else {
+                null
+            },
+        )
+    }
+
+    /** 当日计划签名：学习计划相关设置 + 学习词典；任一变化才需要重建当日队列。 */
+    private fun planSignature(settings: AppSettings, dictionaryId: String): String = listOf(
+        "v1",
+        dictionaryId,
+        settings.dailyNewTarget,
+        settings.studyOrder.name,
+        settings.studyMixOrder.name,
+        settings.reviewLimit,
+        filterSignature(settings.smartFilter),
+    ).joinToString("|")
 
     /**
      * 同步当天 GOAL 学习缓存：新增词追加到队尾；移除词只删当前卡之后的部分，
@@ -933,10 +1165,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     /** 手动重新统计筛选结果（学习后缓存数字可能过期）。 */
     fun refreshFilterStats() {
         forceStatsRefresh = true
-        viewModelScope.launch {
-            val dicts = dictionaryRepository.getAll().map { dict -> dict.toSummary() }
-            refresh(latestSettings, dicts)
-        }
+        requestRefresh()
     }
 
     /** 筛选统计缓存签名：筛选设置 + 当前学习词典 + 学习进度 / 内容检查版本；任一变化即失效。 */
@@ -946,7 +1175,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         progressRevision: String,
         contentRevision: String,
     ): String = buildString {
-        append("v6|")
+        append("v7|")
         append(settings.smartFilter)
         append('|')
         append(progressRevision)
