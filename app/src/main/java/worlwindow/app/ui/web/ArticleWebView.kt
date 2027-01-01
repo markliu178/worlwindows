@@ -86,9 +86,17 @@ fun ArticleWebView(
             // 先修复转换器生成的 <audio>/<video> 标记，再单遍替换发音图标，
             // 最后包成完整文档：不依赖图片加载结果，也没有二次正则扫描。
             var built = prepareSpeakerIcons(rewriteMediaTags(html))
-            built = buildArticleDocument(built, backgroundColor, textColor, linkColor)
+            built = buildArticleDocument(built, backgroundColor, textColor, linkColor, darkMode)
             built = injectBaseStyle(built, backgroundColor, textColor, darkMode)
             built = injectSoundBridge(built)
+            val ownDarkMode = hasOwnDarkMode(built)
+            if (ownDarkMode) {
+                // 词典自带暗色模式（如 oaldpex）：交给词典自己按 App 模式切换，
+                // 不再叠加我们的整页反色，避免双重处理。
+                built = injectOwnDarkModeHint(built, darkMode)
+            } else if (darkMode) {
+                built = injectDarkModeFix(built, backgroundColor)
+            }
             built
         }
     }
@@ -422,11 +430,10 @@ private fun injectBaseStyle(
     foreground: Color,
     darkMode: Boolean,
 ): String {
+    val colorRule = if (darkMode) "" else " color: ${foreground.toCssHex()};"
     val style = """
         <style id="ww-base-style">
-        :root { color-scheme: ${if (darkMode) "dark" else "light"}; }
-        html, body { background: ${background.toCssHex()} !important; color: ${foreground.toCssHex()}; }
-        a { color: inherit; }
+        html, body { background: ${background.toCssHex()};$colorRule }
         .ww-speaker-fallback {
           display: inline-block; margin: 0 .1em;
           color: #0072cf; vertical-align: -0.1em;
@@ -434,6 +441,13 @@ private fun injectBaseStyle(
         /* 我们已经插入图标：关掉词典 CSS 自带的伪元素喇叭，避免一链接两个图标。 */
         a.ww-speaker-filled::before,
         a.ww-speaker-filled::after { content: none !important; }
+        /* LDOCE6++ 词频圆点（.level 内的 ●/○）：词典 CSS 为 font-size:160%，在 WebView 中
+           圆点直径约放大一倍；由下方脚本识别纯圆点文本后打标，缩到欧路词典的显示尺寸与间距。 */
+        .ww-freq-dots {
+          font-size: 80% !important;
+          letter-spacing: .5em !important;
+          line-height: 1 !important;
+        }
         </style>
     """.trimIndent()
     val script = """
@@ -443,6 +457,15 @@ private fun injectBaseStyle(
           window.__wwSpeakerFallbackInstalled = true;
           try { if (window.WWBridge && WWBridge.diag) WWBridge.diag('speaker fallback installed'); } catch (e) {}
           var SPEAKER_SVG = '$SPEAKER_ICON_SVG';
+          // 只给纯 ●/○ 文本的 .level 节点打标，避免误伤其它词典的同名等级标签。
+          var FREQ_DOTS = /^[●○•◦\s]+${'$'}/;
+          function tagFreqDots() {
+            var nodes = document.querySelectorAll('.level');
+            for (var i = 0; i < nodes.length; i++) {
+              var text = (nodes[i].textContent || '').trim();
+              if (text && FREQ_DOTS.test(text)) nodes[i].classList.add('ww-freq-dots');
+            }
+          }
           function speakerContext(img) {
             var node = img;
             for (var depth = 0; node && node.nodeType === 1 && depth < 4; depth++, node = node.parentNode) {
@@ -489,6 +512,7 @@ private fun injectBaseStyle(
           // 兜底扫描：处理监听器安装前就已失败的图片、没有 src 的图片，
           // 以及请求一直 pending（既无 load 也无 error）的图片。
           function sweep(includePending) {
+            tagFreqDots();
             var images = document.querySelectorAll('img');
             for (var i = 0; i < images.length; i++) {
               var img = images[i];
@@ -513,23 +537,72 @@ private fun injectBaseStyle(
 }
 
 /**
- * 深色模式：模仿欧路的做法，对词典原始配色做逐通道反转。
+ * 词典自带暗色模式能力（如 oaldpex：有 data-theme 暗色 CSS + JS 切换）。
+ * 这类词典由自己处理深浅色，App 不再叠加整页反色。
  *
- * 依据：`ldoce6ec.css` 没有任何暗色规则，而欧路夜间截图里的颜色正好是原色取反
- * （#0000aa 蓝 → 黄、#004090 深蓝 → 橙、green 词性 → 品红、purple 语域 → 绿）。
+ * 注意：不能匹配我们通用注入的 __oaldpexReady（所有词典都会注入），
+ * 否则会误伤无自带暗色模式的词典。
+ */
+private fun hasOwnDarkMode(document: String): Boolean {
+    val lower = document.lowercase(Locale.ROOT)
+    return "oaldpex.js" in lower ||
+        "oaldpexconfig" in lower ||
+        "oaldpex-nav" in lower ||
+        "class=\"oaldpex" in lower ||
+        "class='oaldpex" in lower
+}
+
+/**
+ * 对自带暗色模式的词典，按 App 当前模式强制其主题，避免其脚本按系统自动检测。
+ */
+private fun injectOwnDarkModeHint(document: String, darkMode: Boolean): String {
+    val theme = if (darkMode) "dark" else "light"
+    val forceValue = if (darkMode) 2 else 0
+    val script = """
+        <script>
+        (function () {
+          var theme = '$theme';
+          function apply() {
+            try {
+              var cfg = window.oaldpexConfig;
+              if (cfg && cfg.otherFeatures && cfg.otherFeatures.autoDarkMode) {
+                cfg.otherFeatures.autoDarkMode.selectedValue = $forceValue;
+              }
+              var nodes = document.querySelectorAll('.oaldpex');
+              for (var i = 0; i < nodes.length; i++) {
+                nodes[i].setAttribute('data-theme', theme);
+              }
+              var root = document.documentElement;
+              if (root) root.style.colorScheme = theme;
+            } catch (e) {}
+          }
+          apply();
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', apply);
+          }
+          window.addEventListener('load', apply);
+          var tries = 0;
+          var timer = setInterval(function () {
+            apply();
+            if (++tries > 40) clearInterval(timer);
+          }, 50);
+        })();
+        </script>
+    """.trimIndent()
+    return insertIntoHead(document, script)
+}
+
+/**
+ * 深色模式：模仿欧路，对词典原始配色逐通道反转（含渐变与半透明色）。
  *
- * 1. 先一次性采集全部元素的原始颜色，再统一应用：避免父元素改色后子元素被二次反转；
- * 2. 文字色取反；浅色背景（白底 tab 等）取反为深色；
- * 3. 反转后仍低对比度的文字再做可读性兜底；
- * 4. 每个元素只处理一次；词典脚本后加的元素只做可读性修正，不重复反转。
+ * 不设 color-scheme: dark，否则未显式声明颜色的正文会先被浏览器变成浅色，
+ * 再被反转成黑字；近黑文字反色后压到柔和灰白，避免纯白刺眼。
+ * 先采集后应用，避免父元素改色影响子元素取值；每个元素只处理一次，
+ * 并通过 MutationObserver / toggle 覆盖动态插入与折叠展开的内容。
  */
 private fun injectDarkModeFix(document: String, background: Color): String {
-    val backgroundR = (background.red * 255).toInt()
-    val backgroundG = (background.green * 255).toInt()
-    val backgroundB = (background.blue * 255).toInt()
     val style = """
         <style id="ww-dark-mode">
-        :root { color-scheme: dark; }
         html, body { background: ${background.toCssHex()} !important; }
         </style>
     """.trimIndent()
@@ -538,125 +611,111 @@ private fun injectDarkModeFix(document: String, background: Color): String {
         (function () {
           if (window.__wwDarkFixInstalled) return;
           window.__wwDarkFixInstalled = true;
-          var FALLBACK_BG = { r: $backgroundR, g: $backgroundG, b: $backgroundB, a: 1 };
+          var MARK = 'data-ww-dark';
           var MAX_ELEMENTS = 8000;
+
           function parseColor(value) {
             if (!value) return null;
-            var m = value.match(/rgba?\(([^)]+)\)/);
-            if (!m) return null;
-            var parts = m[1].split(',').map(function (v) { return parseFloat(v); });
-            if (parts.length < 3) return null;
-            return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
-          }
-          function channel(c) {
-            c = c / 255;
-            return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-          }
-          function luminance(c) {
-            return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
-          }
-          function contrast(a, b) {
-            var la = luminance(a), lb = luminance(b);
-            var hi = Math.max(la, lb), lo = Math.min(la, lb);
-            return (hi + 0.05) / (lo + 0.05);
-          }
-          function effectiveBackground(el) {
-            var node = el;
-            while (node && node.nodeType === 1) {
-              var c = parseColor(getComputedStyle(node).backgroundColor);
-              if (c && c.a > 0.5) return c;
-              node = node.parentElement;
-            }
-            return FALLBACK_BG;
-          }
-          function hasOwnText(el) {
-            for (var i = 0; i < el.childNodes.length; i++) {
-              var n = el.childNodes[i];
-              if (n.nodeType === 3 && n.nodeValue && n.nodeValue.trim()) return true;
-            }
-            return false;
-          }
-          function readable(fg, bg) {
-            // 深底向白色提亮，浅底向黑色压暗。
-            var target = luminance(bg) > 0.5 ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 };
-            var best = fg;
-            for (var step = 0; step <= 8; step++) {
-              best = {
-                r: fg.r + (target.r - fg.r) * step / 8,
-                g: fg.g + (target.g - fg.g) * step / 8,
-                b: fg.b + (target.b - fg.b) * step / 8,
-                a: 1
+            var hex = value.match(/^#([0-9a-f]{3,8})$/i);
+            if (hex) {
+              var h = hex[1];
+              if (h.length <= 4) h = h.replace(/./g, function (c) { return c + c; });
+              return {
+                r: parseInt(h.slice(0, 2), 16),
+                g: parseInt(h.slice(2, 4), 16),
+                b: parseInt(h.slice(4, 6), 16),
+                a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1
               };
-              if (contrast(best, bg) >= 4.5) break;
             }
-            return css(best);
+            var m = value.match(/rgba?\(([^)]+)\)/i);
+            if (!m) return null;
+            var p = m[1].split(',').map(parseFloat);
+            if (p.length < 3 || isNaN(p[0])) return null;
+            return { r: p[0], g: p[1], b: p[2], a: p.length > 3 && !isNaN(p[3]) ? p[3] : 1 };
           }
           function invert(c) { return { r: 255 - c.r, g: 255 - c.g, b: 255 - c.b, a: c.a }; }
+          // 近黑文字（如词典默认继承的黑色）反色后压到欧路的柔和灰白，而非刺眼纯白。
+          function invertText(c) {
+            var v = invert(c);
+            if (c.r < 40 && c.g < 40 && c.b < 40) {
+              v.r = Math.min(v.r, 209);
+              v.g = Math.min(v.g, 209);
+              v.b = Math.min(v.b, 209);
+            }
+            return v;
+          }
           function css(c) {
-            return 'rgb(' + Math.round(c.r) + ',' + Math.round(c.g) + ',' + Math.round(c.b) + ')';
+            var rgb = Math.round(c.r) + ',' + Math.round(c.g) + ',' + Math.round(c.b);
+            return c.a < 1 ? 'rgba(' + rgb + ',' + c.a + ')' : 'rgb(' + rgb + ')';
           }
-          function apply(entry, invertColors) {
-            var el = entry.el;
-            var fg = entry.fg;
-            var bg = entry.bg;
+          function invertGradient(value) {
+            if (!value || value.indexOf('gradient(') < 0) return null;
             var changed = false;
-            if (invertColors && fg && fg.a > 0 && entry.text) {
-              fg = invert(fg);
-              el.style.setProperty('color', css(fg), 'important');
-              changed = true;
-            }
-            if (bg && bg.a > 0.5 && luminance(bg) > 0.5) {
-              bg = invert(bg);
-              el.style.setProperty('background-color', css(bg), 'important');
-              changed = true;
-            }
-            if (entry.text && fg) {
-              var effectiveBg = (bg && bg.a > 0.5) ? bg : effectiveBackground(el);
-              if (contrast(fg, effectiveBg) < 3) {
-                el.style.setProperty('color', readable(fg, effectiveBg), 'important');
-              }
-            }
-            if (changed && el.dataset) el.dataset.wwDark = '1';
-          }
-          function snapshot() {
-            if (!document.body) return [];
-            var elements = document.body.querySelectorAll('*');
-            var limit = Math.min(elements.length, MAX_ELEMENTS);
-            var result = [];
-            for (var i = 0; i < limit; i++) {
-              var el = elements[i];
-              if (el.dataset && el.dataset.wwDark) continue;
-              var style = getComputedStyle(el);
-              if (style.visibility === 'hidden' || style.display === 'none') continue;
-              result.push({
-                el: el,
-                text: hasOwnText(el),
-                fg: parseColor(style.color),
-                bg: parseColor(style.backgroundColor)
+            // 跳过 url(...) 里的图片数据，只反转渐变色标。
+            var parts = value.split(/(url\([^)]*\))/gi);
+            for (var i = 0; i < parts.length; i++) {
+              if (/^url\(/i.test(parts[i])) continue;
+              parts[i] = parts[i].replace(/(#[0-9a-f]{3,8}|rgba?\([^)]+\))/gi, function (token) {
+                var c = parseColor(token);
+                if (!c) return token;
+                changed = true;
+                return css(invert(c));
               });
             }
-            return result;
+            return changed ? parts.join('') : null;
+          }
+          function apply(entry) {
+            var el = entry.el;
+            if (entry.fg && entry.fg.a > 0) {
+              el.style.setProperty('color', css(invertText(entry.fg)), 'important');
+            }
+            if (entry.bg && entry.bg.a > 0.01) {
+              el.style.setProperty('background-color', css(invert(entry.bg)), 'important');
+            }
+            if (entry.grad) el.style.setProperty('background-image', entry.grad, 'important');
+            el.setAttribute(MARK, '1');
           }
           // 先采集后应用：父元素改色不会影响子元素拿到的原始颜色。
           function run() {
             try {
-              var entries = snapshot();
-              for (var i = 0; i < entries.length; i++) apply(entries[i], true);
+              if (!document.body) return;
+              var nodes = document.body.querySelectorAll('*');
+              var limit = Math.min(nodes.length, MAX_ELEMENTS);
+              var entries = [];
+              for (var i = 0; i < limit; i++) {
+                var el = nodes[i];
+                if (el.hasAttribute(MARK)) continue;
+                var style = getComputedStyle(el);
+                if (style.visibility === 'hidden' || style.display === 'none') continue;
+                entries.push({
+                  el: el,
+                  fg: parseColor(style.color),
+                  bg: parseColor(style.backgroundColor),
+                  grad: invertGradient(style.backgroundImage)
+                });
+              }
+              for (var j = 0; j < entries.length; j++) apply(entries[j]);
             } catch (err) {}
           }
-          // 词典脚本后加的元素：只修正可读性/浅色背景，不重复反转。
-          function runLate() {
-            try {
-              var entries = snapshot();
-              for (var i = 0; i < entries.length; i++) apply(entries[i], false);
-            } catch (err) {}
+          var scheduled = false;
+          function schedule() {
+            if (scheduled) return;
+            scheduled = true;
+            setTimeout(function () { scheduled = false; run(); }, 0);
           }
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', run);
-          } else {
+          // 等样式表加载完再取计算色，避免把未套用 CSS 的元素误判并打上标记。
+          var started = false;
+          function start() {
+            if (started) return;
+            started = true;
             run();
+            if (window.MutationObserver) {
+              new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+            }
+            document.addEventListener('toggle', schedule, true);
           }
-          setTimeout(runLate, 900);
+          if (document.readyState === 'complete') start();
+          else window.addEventListener('load', start);
         })();
         </script>
     """.trimIndent()
@@ -880,20 +939,26 @@ private const val IMAGE_PROBE_DELAY_MS = 5_000L
 /**
  * MDX 片段补全为完整文档并注入基础可读性样式（配色跟随主题）；已是完整文档则原样返回。
  *
- * 深色模式同样给出默认前景/链接色：不用后置整页反色脚本，避免“先正常后突然变色/发灰”。
+ * 深色模式不预设文字/链接颜色：词典原始配色由 [injectDarkModeFix] 统一反转，
+ * 若这里先染成深色主题的浅色，反转后反而会变暗。
  */
 private fun buildArticleDocument(
     rawHtml: String,
     background: Color,
     foreground: Color,
     link: Color,
+    darkMode: Boolean,
 ): String {
     val head = rawHtml.trimStart().take(64).lowercase(Locale.ROOT)
     if (head.startsWith("<!doctype") || "<html" in rawHtml.lowercase(Locale.ROOT)) {
         return rawHtml
     }
 
-    val colorRules = "html, body { color: ${foreground.toCssHex()}; }\n a { color: ${link.toCssHex()}; }"
+    val colorRules = if (darkMode) {
+        ""
+    } else {
+        "html, body { color: ${foreground.toCssHex()}; }\n a { color: ${link.toCssHex()}; }"
+    }
     return """
         <!DOCTYPE html>
         <html lang="zh-CN">

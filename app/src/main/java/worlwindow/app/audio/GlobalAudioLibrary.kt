@@ -16,6 +16,44 @@ import java.io.InputStream
 import java.util.Locale
 
 /**
+ * 当前学习词典的资源覆盖：全局库扫描时直接复用本辞典已配置的 MDX/MDD 资源，
+ * 避免 MDX 与 MDD 不同名时被配对规则跳过。
+ */
+internal data class CurrentDictionaryOverride(
+    val mdxUri: String,
+    val provider: MddResourceProvider,
+    val providerCacheKey: String,
+) {
+    /**
+     * 词典导入用 ACTION_OPEN_DOCUMENT，发音库用 ACTION_OPEN_DOCUMENT_TREE：
+     * 两者给出的 SAF URI 形式不同（后者带 /tree/ 段），统一取 decode 后的
+     * 文档路径与文件名匹配，避免同一本 MDX 被判成两本。
+     */
+    private val documentId: String =
+        Uri.decode(mdxUri.substringAfterLast('/')).substringAfter(':')
+
+    private val fileName: String = documentId.substringAfterLast('/')
+
+    fun matches(file: DocumentFile): Boolean {
+        val fileId = Uri.decode(file.uri.toString().substringAfterLast('/')).substringAfter(':')
+        if (fileId.equals(documentId, ignoreCase = true)) return true
+        val name = file.name ?: return false
+        return name.equals(fileName, ignoreCase = true)
+    }
+}
+
+/**
+ * 当前卡片已预加载的发音线索：顺延到本辞典时直接打开音频，不再检索 MDX 词条。
+ *
+ * [soundRefs] 来自卡片词条已解析的 sound:// 引用；[candidates] 是 MDD 同名候选名。
+ */
+internal data class CardAudioHint(
+    val word: String,
+    val soundRefs: List<String>,
+    val candidates: List<String>,
+)
+
+/**
  * 全局发音库解析（需求十.5）。
  *
  * 用户选择的是“词典文件夹”，而不是单个 MDD：
@@ -42,21 +80,33 @@ internal class GlobalAudioLibrary(
     fun resolve(
         libraryUris: List<String>,
         accent: Accent,
+        override: CurrentDictionaryOverride? = null,
     ): GlobalAudioGroup? {
-        val scanned = scanFolders(libraryUris)
+        val scanned = scanFolders(libraryUris, override)
         if (scanned.isEmpty()) return null
         val dictionaries = scanned.mapNotNull { dictionary ->
-            val selected = selectForAccent(dictionary.mdds, accent)
-            if (selected.isEmpty()) return@mapNotNull null
+            val provider: MddResourceProvider = when {
+                dictionary.isCurrent && override != null -> override.provider
+                else -> {
+                    val selected = selectForAccent(dictionary.mdds, accent)
+                    if (selected.isEmpty()) return@mapNotNull null
+                    CompositeMddResourceProvider(
+                        selected.map { MddResourceProviderImpl(appContext, it.uri) },
+                    )
+                }
+            }
             GlobalAudioDictionary(
                 name = dictionary.name,
                 mdxUri = dictionary.mdxUri,
-                provider = CompositeMddResourceProvider(
-                    selected.map { MddResourceProviderImpl(appContext, it.uri) },
-                ),
+                provider = provider,
+                isCurrent = dictionary.isCurrent,
             )
         }
         if (dictionaries.isEmpty()) return null
+        AppLog.d(
+            TAG,
+            "全局发音库已加载：${dictionaries.joinToString(" → ") { "${it.name}${if (it.isCurrent) "(当前)" else ""}" }}",
+        )
         return GlobalAudioGroup(mdxParser, dictionaries)
     }
 
@@ -74,12 +124,15 @@ internal class GlobalAudioLibrary(
     }
 
     /** 逐个文件夹收集词典；同一本词典出现在多个文件夹时只保留一次（按 MDX URI 去重）。 */
-    private fun scanFolders(libraryUris: List<String>): List<ScannedDictionary> {
+    private fun scanFolders(
+        libraryUris: List<String>,
+        override: CurrentDictionaryOverride?,
+    ): List<ScannedDictionary> {
         val scanned = ArrayList<ScannedDictionary>()
         libraryUris.filter { it.isNotBlank() }.distinct().forEach { libraryUri ->
             val root = treeRoot(libraryUri) ?: return@forEach
             val local = ArrayList<ScannedDictionary>()
-            collectDictionaries(root, prefix = "", depth = 0, result = local)
+            collectDictionaries(root, prefix = "", depth = 0, local, override)
             // 库内按名称排序，库与库之间保持“第一 → 第二”的优先级。
             scanned += local.sortedBy { it.name.lowercase(Locale.ROOT) }
         }
@@ -99,6 +152,7 @@ internal class GlobalAudioLibrary(
         prefix: String,
         depth: Int,
         result: MutableList<ScannedDictionary>,
+        override: CurrentDictionaryOverride? = null,
     ) {
         if (depth > MAX_DEPTH) return
         val children = runCatching { directory.listFiles() }.getOrNull() ?: return
@@ -115,18 +169,26 @@ internal class GlobalAudioLibrary(
         files.forEach { file ->
             val name = file.name ?: return@forEach
             if (!name.endsWith(MDX_SUFFIX, ignoreCase = true)) return@forEach
+            val isCurrent = override != null && override.matches(file)
             val paired = MddPairing.pair(name, mdds) { it.name }
-            if (paired.isEmpty()) return@forEach
+            if (paired.isEmpty() && !isCurrent) return@forEach
             result += ScannedDictionary(
                 key = file.uri.toString(),
                 name = name.dropLast(MDX_SUFFIX.length),
                 mdxUri = file.uri,
                 mdds = paired,
+                isCurrent = isCurrent,
             )
         }
         children.filter { it.isDirectory }.forEach { child ->
             val name = child.name ?: return@forEach
-            collectDictionaries(child, if (prefix.isEmpty()) name else "$prefix/$name", depth + 1, result)
+            collectDictionaries(
+                child,
+                if (prefix.isEmpty()) name else "$prefix/$name",
+                depth + 1,
+                result,
+                override,
+            )
         }
     }
 
@@ -165,11 +227,13 @@ internal class GlobalAudioLibrary(
         val name: String,
         val mdxUri: Uri,
         val mdds: List<MddFile>,
+        val isCurrent: Boolean,
     ) {
         val info: GlobalAudioDictionaryInfo get() = GlobalAudioDictionaryInfo(key, name)
     }
 
     private companion object {
+        const val TAG = "AUDIO"
         const val MDX_SUFFIX = ".mdx"
         const val MDD_SUFFIX = ".mdd"
         const val MAX_DEPTH = 4
@@ -205,7 +269,11 @@ internal class GlobalAudioGroup internal constructor(
      * 明确属于别的词的音频；同档保持“第一发音库优先”。第一本词典把 fornicate
      * 的音频挂在 fornication 下时，不能盖过第二本词典真正的 fornication。
      */
-    suspend fun findAudio(wordKey: String, accent: Accent): Pair<String, InputStream>? {
+    suspend fun findAudio(
+        wordKey: String,
+        accent: Accent,
+        hint: CardAudioHint? = null,
+    ): Pair<String, InputStream>? {
         val word = wordKey.trim().lowercase(Locale.ROOT)
         if (word.isEmpty()) return null
         val owned = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
@@ -213,6 +281,11 @@ internal class GlobalAudioGroup internal constructor(
         val redirected = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
         val other = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
         for (dictionary in dictionaries) {
+            // 顺延到当前学习词典时，用卡片已预加载的发音引用直接开音频，不再检索 MDX。
+            if (hint != null && word == hint.word && dictionary.isCurrent) {
+                openPreloaded(dictionary, hint, accent)?.let { return it }
+                continue
+            }
             val found = dictionary.soundRefs(mdxParser, word) ?: continue
             AppLog.d(
                 TAG,
@@ -238,30 +311,65 @@ internal class GlobalAudioGroup internal constructor(
         return null
     }
 
+    /**
+     * 用卡片预加载的 sound:// 引用打开音频，缺失时退回 MDD 同名候选名。
+     * 全程不查 MDX，只做 MDD 资源名二分定位。
+     */
+    private suspend fun openPreloaded(
+        dictionary: GlobalAudioDictionary,
+        hint: CardAudioHint,
+        accent: Accent,
+    ): Pair<String, InputStream>? {
+        openFirst(dictionary, hint.soundRefs, hint.word, accent, "（预加载）")?.let { return it }
+        if (hint.candidates.isEmpty()) return null
+        // 候选名已按目标口音排好序，保持原顺序逐个精确查找。
+        val hit = try {
+            dictionary.provider.openFirst(hint.candidates)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        }
+        if (hit != null) {
+            AppLog.d(
+                TAG,
+                "全局发音 ${hint.word} ($accent) 词典=${dictionary.name} " +
+                    "文件=${hit.first}（同名音频）",
+            )
+        } else {
+            AppLog.d(TAG, "全局发音 ${hint.word}：词典=${dictionary.name} 预加载与同名候选均未命中")
+        }
+        return hit
+    }
+
     /** 按口音顺序逐个尝试引用，命中返回文件名与音频流。 */
     private suspend fun openFirst(
         dictionary: GlobalAudioDictionary,
         refs: List<String>,
         word: String,
         accent: Accent,
+        source: String = "",
     ): Pair<String, InputStream>? {
         for (ref in AudioAccent.order(refs, accent)) {
-            val stream = try {
-                dictionary.provider.openExact(ref)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                null
-            }
+            val stream = tryOpen(dictionary.provider, ref)
             if (stream == null) {
-                AppLog.d(TAG, "全局发音 $word：词典=${dictionary.name} 打不开 $ref")
+                AppLog.d(TAG, "全局发音 $word：词典=${dictionary.name} 打不开$source $ref")
                 continue
             }
-            AppLog.d(TAG, "全局发音 $word ($accent) 词典=${dictionary.name} 文件=$ref")
+            AppLog.d(TAG, "全局发音 $word ($accent) 词典=${dictionary.name} 文件=$ref$source")
             return ref to stream
         }
         return null
     }
+
+    private suspend fun tryOpen(provider: MddResourceProvider, name: String): InputStream? =
+        try {
+            provider.openExact(name)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        }
 
     /** 词条取到的音频引用、归属判定与是否经过跳转。 */
     private data class SoundRefs(
@@ -329,4 +437,5 @@ internal class GlobalAudioDictionary(
     val name: String,
     val mdxUri: Uri,
     val provider: MddResourceProvider,
+    val isCurrent: Boolean,
 )

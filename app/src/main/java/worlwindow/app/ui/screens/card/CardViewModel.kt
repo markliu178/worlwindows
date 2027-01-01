@@ -406,6 +406,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                             ),
                             accent = settings.accent,
                             globalLibraryUris = preferredGlobalLibraryUris(settings.accent),
+                            currentDictionaryId = current.dictionaryId ?: _state.value.dictionaryId,
+                            currentWord = current.wordKey,
+                            currentSoundRefs = current.soundRefs,
                         )
                     }
                 }
@@ -502,6 +505,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             wordKeys = AudioAccent.globalWordCandidates(content.wordKey, content.pronounceWord),
             accent = accent,
             globalLibraryUris = libraries,
+            currentDictionaryId = content.dictionaryId ?: _state.value.dictionaryId,
+            currentWord = content.wordKey,
+            currentSoundRefs = content.soundRefs,
         )
     }
 
@@ -1013,7 +1019,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 preferredGlobalLibraryUris(accent)
             }
-            audioRepository.prewarmGlobalLibrary(libraries.distinct(), accent)
+            audioRepository.prewarmGlobalLibrary(
+                libraryUris = libraries.distinct(),
+                accent = accent,
+                currentDictionaryId = _state.value.dictionaryId,
+            )
         }
         // 预热滑动音效：首次滑动不再等 SoundPool 解码，音效与动画同时开始。
         if (settings.swipeSoundEnabled) {
@@ -1446,13 +1456,15 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         cancelAutoPronounce()
         val jobGeneration = autoPronounceGeneration
         autoPronounceJob = viewModelScope.launch {
+            // 超时只限制解析阶段，避免首次 SAF 扫描把已找到的音频掐断；
             // 解析结果同时留在局部变量里：取消时（未播放）在 finally 中释放音频流。
             var resolved: ResolvedPronunciation? = null
             val prepared = async {
-                if (dictationMode) null
-                else resolveGlobalCardPronunciation(content).also { resolved = it }
+                withTimeoutOrNull(AUTO_PRONOUNCE_TIMEOUT_MS) {
+                    if (dictationMode) null
+                    else resolveGlobalCardPronunciation(content).also { resolved = it }
+                }
             }
-            var consumed = false
             try {
                 audioRepository.awaitPlaybackFinished()
                 // 滑动音效先响完，再开始单词发音：两套音频引擎不并发。
@@ -1462,25 +1474,16 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     return@launch
                 }
-                val timeoutMs = if (dictationMode) {
-                    DICTATION_AUTO_PRONOUNCE_TIMEOUT_MS
-                } else {
-                    AUTO_PRONOUNCE_TIMEOUT_MS
-                }
-                val duration = withTimeoutOrNull(timeoutMs) {
-                    playTracked {
-                        if (dictationMode) {
-                            consumed = true
-                            playDictationAccents(content)
-                        } else {
-                            val hit = prepared.await() ?: return@playTracked 0L
-                            consumed = true
-                            audioRepository.playResolved(hit)
-                        }
+                val duration = playTracked {
+                    if (dictationMode) {
+                        playDictationAccents(content)
+                    } else {
+                        val hit = prepared.await() ?: return@playTracked 0L
+                        resolved = null // 音频流已交给播放器，不再由本任务关闭
+                        audioRepository.playResolved(hit)
                     }
                 }
-                lastAutoPronounceDurationMs = duration ?: 0L
-                if (duration == null) _pronouncing.value = false
+                lastAutoPronounceDurationMs = duration
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -1489,7 +1492,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 // 换卡/退出：停掉还在进行的查找，并释放已解析但未播放的音频流。
                 prepared.cancel()
-                if (!consumed) resolved?.close()
+                resolved?.close()
             }
         }
     }
@@ -1846,6 +1849,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                 wordKeys = wordKeys,
                 accent = accent,
                 globalLibraryUris = libraries,
+                currentDictionaryId = content.dictionaryId ?: _state.value.dictionaryId,
+                currentWord = content.wordKey,
+                currentSoundRefs = content.soundRefs,
             )
         }
         val (first, second) = when (settings.dictationAccent) {
@@ -2046,10 +2052,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         /** 滑动音效最长等待时间：超时静音继续推进。 */
         const val SWIPE_SOUND_TIMEOUT_MS = 600L
 
-        /** 单卡自动发音最长等待时间：避免 MDD/音频异常拖住切卡。 */
-        const val AUTO_PRONOUNCE_TIMEOUT_MS = 1500L
-        /** 听写双口音需等第一口音播完，超时适当放宽。 */
-        const val DICTATION_AUTO_PRONOUNCE_TIMEOUT_MS = 3000L
+        /** 单卡自动发音解析最长等待时间：覆盖首次 SAF 扫描，又不让异常拖住切卡。 */
+        const val AUTO_PRONOUNCE_TIMEOUT_MS = 3000L
         /** 后台预取的后续卡片数量。 */
         const val PREFETCH_CARD_COUNT = 3
         /** 右滑/切换动画时长，作为快速学习推进计时的反馈时长。 */

@@ -6,6 +6,7 @@ import androidx.annotation.RawRes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import worlwindow.app.R
+import worlwindow.app.data.local.entity.DictionaryEntity
 import worlwindow.app.data.repository.DictionaryRepository
 import worlwindow.app.data.settings.Accent
 import worlwindow.app.parser.MddResourceProvider
@@ -25,8 +26,9 @@ import java.util.concurrent.ConcurrentHashMap
  * 发音规则：
  * - 音标点击：当前学习词典对应口音的音频优先（词条内 sound:// 引用优先，其次该词典
  *   MDD 内的同名音频），词典内找不到时回退到全局发音库（三个库按顺序尝试）；
- * - 自动发音：只使用全局第一发音库；
- * - 底部发音按钮：只使用全局第二发音库（需求 十.4），不查当前词典；
+ * - 自动发音与底部发音按钮：统一按全局发音库 1→2→3 顺延（当前口音优先，再另一口音）。
+ *   若当前学习词典本身就在某个发音库里，顺延到它时直接用卡片已预加载的 sound:// 引用
+ *   和本辞典 MDD 取音频，既不重复检索词条，也不必等所有库轮空后再兜底；
  * - 背屏英文朗读：与音标点击同一路径（当前词典优先，缺失时回退全局库）。
  *   全局库是用户选择的词典文件夹：用单词在库内词典自己的 MDX 词条中查出发音
  *   引用，再到同名 MDD 取音频，不依赖不同词典之间的音频命名规则是否一致。
@@ -74,29 +76,19 @@ class AudioRepository(
         val w = wordKey.trim().lowercase(Locale.ROOT)
         if (w.isEmpty()) return null
 
-        if (dictionaryId != null && soundRefs.isNotEmpty()) {
-            val provider = dictionaryProvider(dictionaryId)
-            if (provider != null) {
-                for (ref in soundRefs.filter { AudioAccent.matches(it, accent) }) {
-                    val stream = openFrom(provider, ref) ?: continue
-                    return ResolvedPronunciation("soundRef", ref, stream)
-                }
-                for (ref in soundRefs.filter { !AudioAccent.hasClassified(it) }) {
-                    val stream = openFrom(provider, ref) ?: continue
-                    return ResolvedPronunciation("soundRef", ref, stream)
-                }
+        val provider = dictionaryId?.let { dictionaryProvider(it) } ?: return null
+        if (soundRefs.isNotEmpty()) {
+            val ordered = soundRefs.filter { AudioAccent.matches(it, accent) } +
+                soundRefs.filter { !AudioAccent.hasClassified(it) }
+            for (ref in ordered) {
+                val stream = openFrom(provider, ref) ?: continue
+                return ResolvedPronunciation("soundRef", ref, stream)
             }
         }
-
-        if (dictionaryId != null) {
-            val provider = dictionaryProvider(dictionaryId)
-            if (provider != null) {
-                val name = withContext(Dispatchers.IO) { findAudioName(provider, w, accent) }
-                if (name != null) {
-                    val stream = openFrom(provider, name)
-                    if (stream != null) return ResolvedPronunciation("词典", name, stream)
-                }
-            }
+        val name = withContext(Dispatchers.IO) { findAudioName(provider, w, accent) }
+        if (name != null) {
+            val stream = openFrom(provider, name)
+            if (stream != null) return ResolvedPronunciation("词典", name, stream)
         }
         return null
     }
@@ -178,10 +170,11 @@ class AudioRepository(
     suspend fun prewarmGlobalLibrary(
         libraryUris: List<String>,
         accent: Accent,
+        currentDictionaryId: String? = null,
     ) {
         if (libraryUris.isEmpty()) return
         try {
-            globalGroup(libraryUris, accent)
+            globalGroup(libraryUris, accent, currentDictionaryOverride(currentDictionaryId))
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -196,49 +189,45 @@ class AudioRepository(
         withContext(Dispatchers.IO) { globalLibrary.scan(libraryUris) }
 
     /**
-     * 底部发音按钮：只用全局发音库（需求 十.4），不查当前词典。
+     * 自动发音 / 底部发音按钮：按全局发音库 1→2→3 顺延（当前口音优先，再另一口音）。
      *
      * 按 [wordKeys] 顺序逐个尝试（头词优先，其次跳转目标词）：在全局库内每本词典
      * 自己的 MDX 中查词条，按词条正文的 sound:// 引用到同名 MDD 取音频；
+     * 顺延到当前学习词典时改用 [currentSoundRefs]（卡片已预加载），不重复检索词条。
      * 口音按设置（目标口音优先，缺失时播放另一口音，无标记的通用）。
      */
     suspend fun playGlobalPronunciation(
         wordKeys: List<String>,
         accent: Accent,
         globalLibraryUris: List<String>,
+        currentDictionaryId: String? = null,
+        currentWord: String? = null,
+        currentSoundRefs: List<String> = emptyList(),
     ): Long {
-        val words = wordKeys
-            .map { it.trim().lowercase(Locale.ROOT) }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        if (words.isEmpty()) return 0L
-        if (globalLibraryUris.isEmpty()) {
-            AppLog.d("AUDIO", "全局发音 ${words.first()}：未设置全局发音库")
-            return 0L
-        }
-        val group = globalGroup(globalLibraryUris, accent)
-        if (group == null) {
-            AppLog.d("AUDIO", "全局发音 ${words.first()}：发音库中没有可用词典")
-            return 0L
-        }
+        val lookup = prepareGlobalLookup(
+            wordKeys, accent, globalLibraryUris,
+            currentDictionaryId, currentWord, currentSoundRefs, "全局发音",
+        ) ?: return 0L
         val startedAt = System.currentTimeMillis()
-        for (word in words) {
-            val hit = withContext(Dispatchers.IO) { group.findAudio(word, accent) }
+        for (word in lookup.words) {
+            val hit = withContext(Dispatchers.IO) {
+                lookup.group.findAudio(word, accent, lookup.hint)
+            }
             if (hit == null) {
                 AppLog.d(
                     "AUDIO",
-                    "全局发音 $word：未找到音频文件（耗时 ${System.currentTimeMillis() - startedAt}ms）",
+                    "${lookup.label} $word：未找到音频文件（耗时 ${System.currentTimeMillis() - startedAt}ms）",
                 )
                 continue
             }
             val played = mddPlayer.play(hit.second)
             AppLog.d(
                 "AUDIO",
-                "全局发音 $word ($accent) 文件=${hit.first} " +
+                "${lookup.label} $word ($accent) 文件=${hit.first} " +
                     "耗时=${System.currentTimeMillis() - startedAt}ms 时长=${played}ms",
             )
             if (played > 0L) return played
-            AppLog.d("AUDIO", "全局发音 $word：音频 ${hit.first} 播放失败")
+            AppLog.d("AUDIO", "${lookup.label} $word：音频 ${hit.first} 播放失败")
         }
         return 0L
     }
@@ -252,15 +241,31 @@ class AudioRepository(
         wordKeys: List<String>,
         accent: Accent,
         globalLibraryUris: List<String>,
+        currentDictionaryId: String? = null,
+        currentWord: String? = null,
+        currentSoundRefs: List<String> = emptyList(),
     ): ResolvedPronunciation? {
-        val words = wordKeys
-            .map { it.trim().lowercase(Locale.ROOT) }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        if (words.isEmpty() || globalLibraryUris.isEmpty()) return null
-        val group = globalGroup(globalLibraryUris, accent) ?: return null
-        for (word in words) {
-            val hit = withContext(Dispatchers.IO) { group.findAudio(word, accent) } ?: continue
+        val lookup = prepareGlobalLookup(
+            wordKeys, accent, globalLibraryUris,
+            currentDictionaryId, currentWord, currentSoundRefs, "自动发音",
+        ) ?: return null
+        val startedAt = System.currentTimeMillis()
+        for (word in lookup.words) {
+            val hit = withContext(Dispatchers.IO) {
+                lookup.group.findAudio(word, accent, lookup.hint)
+            }
+            if (hit == null) {
+                AppLog.d(
+                    "AUDIO",
+                    "${lookup.label} $word：未找到音频文件（耗时 ${System.currentTimeMillis() - startedAt}ms）",
+                )
+                continue
+            }
+            AppLog.d(
+                "AUDIO",
+                "${lookup.label} $word ($accent) 文件=${hit.first} " +
+                    "耗时=${System.currentTimeMillis() - startedAt}ms",
+            )
             return ResolvedPronunciation("global", hit.first, hit.second)
         }
         return null
@@ -340,15 +345,14 @@ class AudioRepository(
             null
         }
 
-    private suspend fun playFrom(provider: MddResourceProvider, name: String): Long {
-        val stream = openFrom(provider, name) ?: return 0L
-        return mddPlayer.play(stream)
-    }
-
     private suspend fun dictionaryProvider(dictionaryId: String): MddResourceProvider? {
         val dictionary = dictionaryRepository.findById(dictionaryId) ?: return null
+        return dictionaryProvider(dictionary)
+    }
+
+    private suspend fun dictionaryProvider(dictionary: DictionaryEntity): MddResourceProvider? {
         val cacheKey = dictionary.mddUris + "\n" + dictionary.resourceFolderUri
-        val cached = dictionaryProviders[dictionaryId]
+        val cached = dictionaryProviders[dictionary.id]
         if (cached != null && cached.first == cacheKey) {
             return cached.second
         }
@@ -367,24 +371,98 @@ class AudioRepository(
         }
         if (providers.isEmpty()) return null
         val provider: MddResourceProvider = CompositeMddResourceProvider(providers)
-        dictionaryProviders[dictionaryId] = cacheKey to provider
+        dictionaryProviders[dictionary.id] = cacheKey to provider
         return provider
     }
+
+    /** 当前学习词典的资源覆盖：全局库扫描时复用本辞典已配置的 MDX/MDD 资源。 */
+    private suspend fun currentDictionaryOverride(
+        dictionaryId: String?,
+    ): CurrentDictionaryOverride? {
+        val id = dictionaryId?.takeIf { it.isNotEmpty() } ?: return null
+        val dictionary = dictionaryRepository.findById(id) ?: return null
+        val mdxUri = dictionary.mdxUri.takeIf { it.isNotEmpty() } ?: return null
+        val provider = dictionaryProvider(dictionary) ?: return null
+        return CurrentDictionaryOverride(
+            mdxUri = mdxUri,
+            provider = provider,
+            providerCacheKey = dictionary.mddUris + "\n" + dictionary.resourceFolderUri,
+        )
+    }
+
+    /** 卡片已预加载的发音线索：只对该卡片主词生效，避免误用别的词条的引用。 */
+    private fun cardAudioHint(
+        override: CurrentDictionaryOverride?,
+        word: String?,
+        soundRefs: List<String>,
+        accent: Accent,
+    ): CardAudioHint? {
+        val key = word?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+        return override?.let {
+            CardAudioHint(
+                word = key,
+                soundRefs = soundRefs,
+                candidates = candidateAudioNames(key, accent),
+            )
+        }
+    }
+
+    /** 自动发音 / 底部喇叭共用的查找准备：归一化词表、解析发音组与卡片预加载线索。 */
+    private suspend fun prepareGlobalLookup(
+        wordKeys: List<String>,
+        accent: Accent,
+        globalLibraryUris: List<String>,
+        currentDictionaryId: String?,
+        currentWord: String?,
+        currentSoundRefs: List<String>,
+        label: String,
+    ): GlobalLookup? {
+        val words = wordKeys
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (words.isEmpty()) return null
+        if (globalLibraryUris.isEmpty()) {
+            AppLog.d("AUDIO", "$label ${words.first()}：未设置全局发音库")
+            return null
+        }
+        val override = currentDictionaryOverride(currentDictionaryId)
+        val group = globalGroup(globalLibraryUris, accent, override)
+        if (group == null) {
+            AppLog.d("AUDIO", "$label ${words.first()}：发音库中没有可用词典")
+            return null
+        }
+        return GlobalLookup(
+            group = group,
+            hint = cardAudioHint(override, currentWord, currentSoundRefs, accent),
+            words = words,
+            label = label,
+        )
+    }
+
+    private data class GlobalLookup(
+        val group: GlobalAudioGroup,
+        val hint: CardAudioHint?,
+        val words: List<String>,
+        val label: String,
+    )
 
     /**
      * 全局发音组：扫描词典文件夹并配对 MDX/MDD，按口音筛选；
      * 扫描在 IO 线程执行，避免首次点击发音时阻塞主线程。
-     * 词典顺序参与缓存 key：调整顺序后不会命中旧的发音组。
+     * 词典顺序与当前学习词典资源都参与缓存 key：调整顺序或切换词典后不会命中旧组。
      */
     private suspend fun globalGroup(
         libraryUris: List<String>,
         accent: Accent,
+        override: CurrentDictionaryOverride? = null,
     ): GlobalAudioGroup? {
-        val key = "${libraryUris.joinToString("|")}|${accent.name}"
+        val overrideKey = override?.let { "${it.mdxUri}|${it.providerCacheKey}" }.orEmpty()
+        val key = "${libraryUris.joinToString("|")}|${accent.name}|$overrideKey"
         globalGroups[key]?.let { return it }
         val group = withContext(Dispatchers.IO) {
             try {
-                globalLibrary.resolve(libraryUris, accent)
+                globalLibrary.resolve(libraryUris, accent, override)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
