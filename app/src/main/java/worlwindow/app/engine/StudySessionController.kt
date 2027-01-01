@@ -175,7 +175,9 @@ class StudySessionController(
         )
 
         val cards = state.cards.toMutableList()
-        if (allowReappearance) {
+        // 队尾空间不足、放不下的重现卡不生成，并同步收紧 remainingToday，
+        // 否则进度里挂着队列里已不存在的卡，目标完成判定会永远卡住。
+        val adjustedRemaining = if (allowReappearance) {
             syncReappearanceCards(
                 cards = cards,
                 fromIndex = state.currentIndex,
@@ -183,6 +185,13 @@ class StudySessionController(
                 remaining = after.remainingToday,
                 struggling = transition.familiarity < 0,
             )
+        } else {
+            after.remainingToday
+        }
+        val saved = if (adjustedRemaining == after.remainingToday) {
+            after
+        } else {
+            after.copy(remainingToday = adjustedRemaining)
         }
         state = state.copy(
             cards = cards,
@@ -195,7 +204,7 @@ class StudySessionController(
         try {
             onAdvanced?.invoke(state)
         } finally {
-            progress.saveProgress(after)
+            progress.saveProgress(saved)
             operations?.appendOperation(
                 StudyOperationEntry(
                     wordKey = card.wordKey,
@@ -301,12 +310,13 @@ class StudySessionController(
     }
 
     /**
-     * 让某单词在 [fromIndex] 之后的重现卡数量等于 [remaining]。
+     * 让某单词在 [fromIndex] 之后的重现卡数量尽量等于 [remaining]，返回调整后的实际数量。
      *
      * 新增的重现卡均匀铺开在剩余队列中（第 k 张位于 (k+1)/(n+1) 处），
      * 再乘以 ±30% 抖动；不熟词整体前移，保证很快再次见到。
-     * 同一单词的卡片之间至少隔 [MIN_REAPPEARANCE_GAP] 张其它卡；
-     * 同时尽量错开不同词的重现卡，避免连续多张重现卡扎堆。
+     * 同词间隔优先按 [MIN_REAPPEARANCE_GAP] 铺开、尽量错开其它重现卡；
+     * 队尾空间不足时收窄到至少隔 1 张其它卡，仍放不下的不再生成，
+     * 由调用方把返回的实际数量写回进度，避免目标完成判定卡住。
      * 超出（很熟悉等导致减少）时从最远的重现卡开始移除，保留最近的复习安排。
      */
     private fun syncReappearanceCards(
@@ -315,14 +325,18 @@ class StudySessionController(
         wordKey: String,
         remaining: Int,
         struggling: Boolean,
-    ) {
+    ): Int {
         val pending = cards.indices
             .filter { it > fromIndex && cards[it].wordKey == wordKey }
         val delta = remaining - pending.size
-        if (delta > 0) {
-            val display = cards.getOrNull(fromIndex)?.displayWord ?: wordKey
-            repeat(delta) { step ->
-                insertReappearanceCard(
+        if (delta <= 0) {
+            if (delta < 0) pending.takeLast(-delta).asReversed().forEach { cards.removeAt(it) }
+            return remaining
+        }
+        val display = cards.getOrNull(fromIndex)?.displayWord ?: wordKey
+        var inserted = 0
+        repeat(delta) { step ->
+            if (insertReappearanceCard(
                     cards = cards,
                     fromIndex = fromIndex,
                     wordKey = wordKey,
@@ -331,14 +345,16 @@ class StudySessionController(
                     total = remaining,
                     struggling = struggling,
                 )
-            }
-        } else if (delta < 0) {
-            pending.takeLast(-delta).asReversed().forEach { cards.removeAt(it) }
+            ) inserted++
         }
+        return pending.size + inserted
     }
 
     /**
-     * 按“均匀分布 + 抖动”选一个不与同词卡相邻、且尽量不与其它重现卡紧挨的位置插入重现卡。
+     * 按“均匀分布 + 抖动”选位插入一张重现卡，找不到合法位置返回 false。
+     *
+     * 先按 [MIN_REAPPEARANCE_GAP] 且不与其它重现卡紧挨找理想位，
+     * 找不到时退到只保证同词不相邻（至少隔 1 张其它卡），绝不追加到队尾造成连刷。
      *
      * @param ordinal 这是该单词的第几张待复习重现卡（0 起）。
      * @param total 该单词当日待复习重现卡总数，决定均匀分布的间隔。
@@ -352,54 +368,53 @@ class StudySessionController(
         ordinal: Int,
         total: Int,
         struggling: Boolean,
-    ) {
-        val available = (cards.size - fromIndex - 1).coerceAtLeast(0)
-        if (available <= 0) {
-            cards.add(StudyCard(wordKey = wordKey, displayWord = displayWord, reappearance = true))
-            return
-        }
+    ): Boolean {
+        val low = fromIndex + 1
+        val high = cards.size
+        if (low > high) return false
+        val available = high - low
         val fraction = (ordinal + 1).toDouble() / (total + 1).coerceAtLeast(2).toDouble()
         var slot = (available * fraction).roundToInt()
         // ±30% 抖动（0.7~1.3），避免多张重现卡落在同一位置。
         slot = (slot * (0.7 + random.nextDouble() * 0.6)).roundToInt()
         if (struggling) slot = (slot * STRUGGLING_PULL_FACTOR).roundToInt()
-        // 剩余队列很短时下限不能高于上限（coerceIn 不接受空区间）。
-        slot = slot.coerceIn(minOf(MIN_REAPPEARANCE_GAP, available), available)
+        slot = slot.coerceIn(0, available)
 
-        val low = fromIndex + 1
-        val high = cards.size
         val ideal = (low + slot).coerceIn(low, high)
         val maxRadius = maxOf(ideal - low, high - ideal)
-
-        // 重现卡彼此错开：在同词间隔合法的前提下，优先选与已有重现卡不相邻的槽位；
-        // 找不到时退而求其次（允许一侧相邻），最后才回退到只保证同词间隔。
         // 从理想位次向前后扩散，尽量不破坏按复习曲线均匀铺开的分布。
-        var chosen: Int? = null
-        for (allowedAdjacent in 0..1) {
-            for (distance in 0..maxRadius) {
-                val forward = ideal + distance
-                if (forward <= high &&
-                    !tooCloseToSameWord(cards, forward, wordKey) &&
-                    adjacentReappearanceCount(cards, forward) <= allowedAdjacent
-                ) {
-                    chosen = forward
-                    break
-                }
-                if (distance > 0) {
-                    val backward = ideal - distance
-                    if (backward >= low &&
-                        !tooCloseToSameWord(cards, backward, wordKey) &&
-                        adjacentReappearanceCount(cards, backward) <= allowedAdjacent
-                    ) {
-                        chosen = backward
-                        break
-                    }
-                }
-            }
-            if (chosen != null) break
-        }
-        val position = chosen ?: findSameWordSafePosition(cards, low, high, ideal, wordKey)
+        val position = findInsertPosition(
+            cards, low, high, ideal, maxRadius, wordKey, MIN_REAPPEARANCE_GAP,
+            avoidAdjacentReappearance = true,
+        ) ?: findInsertPosition(
+            cards, low, high, ideal, maxRadius, wordKey, MIN_HARD_GAP,
+            avoidAdjacentReappearance = false,
+        ) ?: return false
         cards.add(position, StudyCard(wordKey = wordKey, displayWord = displayWord, reappearance = true))
+        return true
+    }
+
+    /** 在 [low]..[high] 内从 [ideal] 向前后扩散，找同词间隔 >= [minGap] 的插入位。 */
+    private fun findInsertPosition(
+        cards: List<StudyCard>,
+        low: Int,
+        high: Int,
+        ideal: Int,
+        maxRadius: Int,
+        wordKey: String,
+        minGap: Int,
+        avoidAdjacentReappearance: Boolean,
+    ): Int? {
+        for (distance in 0..maxRadius) {
+            val candidates = if (distance == 0) listOf(ideal) else listOf(ideal + distance, ideal - distance)
+            for (position in candidates) {
+                if (position !in low..high) continue
+                if (tooCloseToSameWord(cards, position, wordKey, minGap)) continue
+                if (avoidAdjacentReappearance && adjacentReappearanceCount(cards, position) > 0) continue
+                return position
+            }
+        }
+        return null
     }
 
     /** 插入位置紧邻的其它重现卡数量（前/后各计 1）。 */
@@ -410,31 +425,16 @@ class StudySessionController(
         return count
     }
 
-    /** 队列中没有可错开的槽位时，退回只保证同词间隔的原选位逻辑。 */
-    private fun findSameWordSafePosition(
-        cards: List<StudyCard>,
-        low: Int,
-        high: Int,
-        ideal: Int,
-        wordKey: String,
-    ): Int {
-        var position = ideal
-        while (position < high && tooCloseToSameWord(cards, position, wordKey)) position++
-        if (position < high) return position
-        var back = high
-        while (back > low && tooCloseToSameWord(cards, back, wordKey)) back--
-        return if (tooCloseToSameWord(cards, back, wordKey)) high else back
-    }
-
-    /** 在 [position] 插入后，前/后 [MIN_REAPPEARANCE_GAP] 张内是否有同词卡。 */
+    /** 在 [position] 插入后，前/后至少隔 [minGap] 张其它卡才不算离同词太近。 */
     private fun tooCloseToSameWord(
         cards: List<StudyCard>,
         position: Int,
         wordKey: String,
+        minGap: Int,
     ): Boolean {
-        val before = (position - 1) downTo (position - MIN_REAPPEARANCE_GAP).coerceAtLeast(0)
+        val before = (position - minGap).coerceAtLeast(0) until position
         if (before.any { cards[it].wordKey == wordKey }) return true
-        val after = position until (position + MIN_REAPPEARANCE_GAP).coerceAtMost(cards.size)
+        val after = position until (position + minGap).coerceAtMost(cards.size)
         return after.any { cards[it].wordKey == wordKey }
     }
 
@@ -448,8 +448,11 @@ class StudySessionController(
     )
 }
 
-/** 同一单词的重现卡之间至少隔几张其它卡（避免连续出现同一张卡）。 */
+/** 同一单词重现卡的理想间隔（空间足够时前后至少隔几张其它卡）。 */
 private const val MIN_REAPPEARANCE_GAP = 7
+
+/** 队尾空间不足时的硬底线：同词绝不相邻，至少隔 1 张其它卡。 */
+private const val MIN_HARD_GAP = 1
 
 /** 不熟词重现卡整体前移比例（0.7 = 提前到目标位次的 70%）。 */
 private const val STRUGGLING_PULL_FACTOR = 0.7

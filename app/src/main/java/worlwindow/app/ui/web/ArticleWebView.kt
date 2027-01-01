@@ -85,7 +85,7 @@ fun ArticleWebView(
         value = withContext(Dispatchers.Default) {
             // 先修复转换器生成的 <audio>/<video> 标记，再单遍替换发音图标，
             // 最后包成完整文档：不依赖图片加载结果，也没有二次正则扫描。
-            var built = prepareSpeakerIcons(rewriteMediaTags(html))
+            var built = prepareSpeakerIcons(rewriteMediaTags(html, darkMode), darkMode)
             built = buildArticleDocument(built, backgroundColor, textColor, linkColor, darkMode)
             built = injectBaseStyle(built, backgroundColor, textColor, darkMode)
             built = injectSoundBridge(built)
@@ -431,12 +431,14 @@ private fun injectBaseStyle(
     darkMode: Boolean,
 ): String {
     val colorRule = if (darkMode) "" else " color: ${foreground.toCssHex()};"
+    val ukSpeakerColor = if (darkMode) UK_DARK_COLOR else UK_COLOR
+    val usSpeakerColor = if (darkMode) US_DARK_COLOR else US_COLOR
     val style = """
         <style id="ww-base-style">
         html, body { background: ${background.toCssHex()};$colorRule }
         .ww-speaker-fallback {
           display: inline-block; margin: 0 .1em;
-          color: #0072cf; vertical-align: -0.1em;
+          color: $ukSpeakerColor; vertical-align: -0.1em;
         }
         /* 我们已经插入图标：关掉词典 CSS 自带的伪元素喇叭，避免一链接两个图标。 */
         a.ww-speaker-filled::before,
@@ -457,6 +459,18 @@ private fun injectBaseStyle(
           window.__wwSpeakerFallbackInstalled = true;
           try { if (window.WWBridge && WWBridge.diag) WWBridge.diag('speaker fallback installed'); } catch (e) {}
           var SPEAKER_SVG = '$SPEAKER_ICON_SVG';
+          var UK_SPEAKER_COLOR = '$ukSpeakerColor';
+          var US_SPEAKER_COLOR = '$usSpeakerColor';
+          function speakerColor(img) {
+            var ctx = img.getAttribute('src') || '';
+            var node = img;
+            for (var depth = 0; node && node.nodeType === 1 && depth < 4; depth++, node = node.parentNode) {
+              ctx += ' ' + (node.getAttribute('href') || '') +
+                ' ' + (node.className ? String(node.className) : '');
+            }
+            return /(pron-us|us_pron|_us_|\/us\/|\bame\b|american)/i.test(ctx)
+              ? US_SPEAKER_COLOR : UK_SPEAKER_COLOR;
+          }
           // 只给纯 ●/○ 文本的 .level 节点打标，避免误伤其它词典的同名等级标签。
           var FREQ_DOTS = /^[●○•◦\s]+${'$'}/;
           function tagFreqDots() {
@@ -500,6 +514,8 @@ private fun injectBaseStyle(
             if (parent && !parent.querySelector('.ww-speaker-fallback')) {
               var span = document.createElement('span');
               span.className = 'ww-speaker-fallback';
+              span.style.color = speakerColor(img);
+              span.style.opacity = '.7';
               span.innerHTML = SPEAKER_SVG;
               parent.insertBefore(span, img);
             }
@@ -685,6 +701,8 @@ private fun injectDarkModeFix(document: String, background: Color): String {
               for (var i = 0; i < limit; i++) {
                 var el = nodes[i];
                 if (el.hasAttribute(MARK)) continue;
+                // App 内置喇叭已按深浅模式直接给目标色，不参与整页反色。
+                if (el.closest && el.closest('.ww-speaker-fallback')) continue;
                 var style = getComputedStyle(el);
                 if (style.visibility === 'hidden' || style.display === 'none') continue;
                 entries.push({

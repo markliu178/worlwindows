@@ -115,4 +115,26 @@ class MediaTagsTest {
         val html = """<script>var x = '<a href="sound://x"><img src="spkr.png"></a>';</script>"""
         assertEquals(html, prepareSpeakerIcons(html))
     }
+
+    @Test
+    fun `深色模式英式喇叭使用反色后的橙色`() {
+        val html = """<a href="sound://hwd/bre/1/ld41recapitulate.mp3"><img src="img/spkr_r.png"></a>"""
+        val result = prepareSpeakerIcons(html, darkMode = true)
+        assertTrue(result.contains(UK_DARK_COLOR))
+        assertFalse(result.contains(UK_COLOR))
+    }
+
+    @Test
+    fun `深色模式美式喇叭使用反色后的青绿色`() {
+        val html = """<a href="sound://hwd/ame/c/recapitulate.mp3"><img src="img/spkr_b.png"></a>"""
+        val result = prepareSpeakerIcons(html, darkMode = true)
+        assertTrue(result.contains(US_DARK_COLOR))
+        assertFalse(result.contains(US_COLOR))
+    }
+
+    @Test
+    fun `深色模式 audio 回退补橙色喇叭`() {
+        val result = rewriteMediaTags("""<audio src="a.mp3">listen</audio>""", darkMode = true)
+        assertTrue(result.contains(UK_DARK_COLOR))
+    }
 }

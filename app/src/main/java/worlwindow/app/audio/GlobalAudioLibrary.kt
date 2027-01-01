@@ -276,14 +276,16 @@ internal class GlobalAudioGroup internal constructor(
     ): Pair<String, InputStream>? {
         val word = wordKey.trim().lowercase(Locale.ROOT)
         if (word.isEmpty()) return null
+        val currentHint = hint?.takeIf { it.word == word }
         val owned = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
         val direct = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
         val redirected = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
         val other = ArrayList<Pair<GlobalAudioDictionary, List<String>>>()
         for (dictionary in dictionaries) {
-            // 顺延到当前学习词典时，用卡片已预加载的发音引用直接开音频，不再检索 MDX。
-            if (hint != null && word == hint.word && dictionary.isCurrent) {
-                openPreloaded(dictionary, hint, accent)?.let { return it }
+            if (currentHint != null && dictionary.isCurrent) {
+                // 当前学习词典按所在顺位加入候选，不提前返回：排在前面的发音库仍优先，
+                // 只有前面轮空才用卡片预加载引用就地发声，不检索 MDX。
+                owned += dictionary to currentHint.soundRefs
                 continue
             }
             val found = dictionary.soundRefs(mdxParser, word) ?: continue
@@ -305,7 +307,12 @@ internal class GlobalAudioGroup internal constructor(
         }
         for (group in listOf(owned, direct, redirected, other)) {
             for ((dictionary, refs) in group) {
-                openFirst(dictionary, refs, word, accent)?.let { return it }
+                val hit = if (currentHint != null && dictionary.isCurrent) {
+                    openPreloaded(dictionary, refs, word, accent, currentHint.candidates)
+                } else {
+                    openFirst(dictionary, refs, word, accent)
+                }
+                if (hit != null) return hit
             }
         }
         return null
@@ -317,14 +324,16 @@ internal class GlobalAudioGroup internal constructor(
      */
     private suspend fun openPreloaded(
         dictionary: GlobalAudioDictionary,
-        hint: CardAudioHint,
+        refs: List<String>,
+        word: String,
         accent: Accent,
+        candidates: List<String>,
     ): Pair<String, InputStream>? {
-        openFirst(dictionary, hint.soundRefs, hint.word, accent, "（预加载）")?.let { return it }
-        if (hint.candidates.isEmpty()) return null
+        openFirst(dictionary, refs, word, accent, "（预加载）")?.let { return it }
+        if (candidates.isEmpty()) return null
         // 候选名已按目标口音排好序，保持原顺序逐个精确查找。
         val hit = try {
-            dictionary.provider.openFirst(hint.candidates)
+            dictionary.provider.openFirst(candidates)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -333,11 +342,11 @@ internal class GlobalAudioGroup internal constructor(
         if (hit != null) {
             AppLog.d(
                 TAG,
-                "全局发音 ${hint.word} ($accent) 词典=${dictionary.name} " +
+                "全局发音 $word ($accent) 词典=${dictionary.name} " +
                     "文件=${hit.first}（同名音频）",
             )
         } else {
-            AppLog.d(TAG, "全局发音 ${hint.word}：词典=${dictionary.name} 预加载与同名候选均未命中")
+            AppLog.d(TAG, "全局发音 $word：词典=${dictionary.name} 预加载与同名候选均未命中")
         }
         return hit
     }

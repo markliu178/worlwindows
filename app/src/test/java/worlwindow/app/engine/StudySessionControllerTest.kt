@@ -82,6 +82,29 @@ class StudySessionControllerTest {
 
         suspend fun start(): StudySessionState =
             controller.start(session, mode, session.goalWords)
+
+        /** 追加不参与目标计数的填充词，为重现卡提供插入空间。 */
+        suspend fun startWithPadding(padding: Int): StudySessionState {
+            val paddedWords = session.goalWords + (1..padding).map { "pad$it" }
+            val paddedSession = session.copy(
+                newTarget = session.goalWords.size,
+                plannedTotal = paddedWords.size,
+            )
+            return controller.start(paddedSession, mode, paddedWords)
+        }
+
+        /** 从当前位置起操作下一个指定单词的卡（跳过填充词）。 */
+        suspend fun performNext(
+            word: String,
+            action: StudyAction,
+            nowMillis: Long,
+        ): StudySessionState {
+            val index = controller.state.cards.indices.first {
+                it >= controller.state.currentIndex && controller.state.cards[it].wordKey == word
+            }
+            controller.moveTo(index)
+            return controller.perform(action, nowMillis)
+        }
     }
 
     private fun fixture(vararg words: String, mode: StudyMode = StudyMode.GOAL) =
@@ -137,7 +160,7 @@ class StudySessionControllerTest {
     @Test
     fun `首次认识后追加两次当日重现并安排复习`() = runBlocking {
         val f = fixture("apple")
-        f.start()
+        f.startWithPadding(10)
         val state = f.controller.perform(StudyAction.KNOWN, nowMillis = 1000)
 
         val saved = f.progress.data["apple"]
@@ -148,19 +171,21 @@ class StudySessionControllerTest {
         assertEquals("KNOWN", saved.lastAction)
         assertEquals(TODAY, saved.lastActionEpochDay)
         assertEquals(1000L, saved.updatedAt)
-        // 队尾追加 2 张重现卡
-        assertEquals(listOf("apple", "apple", "apple"), state.cards.map { it.wordKey })
+        // 分散插入 2 张重现卡，首次学习卡顺序不变
+        val indices = state.cards.indices.filter { state.cards[it].wordKey == "apple" }
+        assertEquals(listOf(0), indices.take(1))
+        assertEquals(3, indices.size)
+        assertTrue(indices.drop(1).all { state.cards[it].reappearance })
         assertEquals(1, state.currentIndex)
-        assertTrue(state.cards[1].reappearance)
         assertTrue(state.canUndo)
         // 重现已排但尚未完成，a 仍为 0
         assertEquals(0, state.completedCount)
         assertFalse(state.goalCompleted)
         assertEquals(1, f.operations.entries.size)
         assertFalse(f.operations.entries[0].reappearance)
-        // 卡片口径进度同步到每日会话：已完成 1 张，队列共 3 张。
+        // 卡片口径进度同步到每日会话：已完成 1 张，队列共 13 张。
         assertEquals(1, f.sessions.sessions[TODAY]!!.cardDone)
-        assertEquals(3, f.sessions.sessions[TODAY]!!.cardTotal)
+        assertEquals(13, f.sessions.sessions[TODAY]!!.cardTotal)
     }
 
     @Test
@@ -222,23 +247,22 @@ class StudySessionControllerTest {
     @Test
     fun `重现卡认识不追加重现且清空后目标完成`() = runBlocking {
         val f = fixture("apple")
-        f.start()
+        f.startWithPadding(10)
         f.controller.perform(StudyAction.KNOWN, 1000)
         // 第 1 次重现
-        val second = f.controller.perform(StudyAction.KNOWN, 2000)
+        val second = f.performNext("apple", StudyAction.KNOWN, 2000)
         assertEquals(1, f.progress.data["apple"]!!.familiarity)
         assertEquals(1, f.progress.data["apple"]!!.remainingToday)
-        assertEquals(3, second.cards.size)
+        assertEquals(1, second.cards.drop(second.currentIndex).count { it.wordKey == "apple" })
         assertTrue(f.operations.entries[1].reappearance)
         assertEquals(0, second.completedCount)
 
         // 第 2 次重现：清空，目标完成
-        val third = f.controller.perform(StudyAction.KNOWN, 3000)
+        val third = f.performNext("apple", StudyAction.KNOWN, 3000)
         assertEquals(0, f.progress.data["apple"]!!.remainingToday)
         assertEquals(1, third.completedCount)
         assertTrue(third.goalCompleted)
         assertTrue(third.goalJustCompleted)
-        assertTrue(third.exhausted)
         // 复习计划按当天最后一次操作后的熟悉度安排
         assertEquals(TODAY + 2, f.progress.data["apple"]!!.nextReviewEpochDay)
         assertEquals(1, f.sessions.sessions[TODAY]!!.completedCount)
@@ -250,13 +274,14 @@ class StudySessionControllerTest {
     @Test
     fun `首次不认识重现3次且目标不完成`() = runBlocking {
         val f = fixture("apple")
-        f.start()
+        f.startWithPadding(10)
         val state = f.controller.perform(StudyAction.UNKNOWN, 1000)
         val saved = f.progress.data["apple"]!!
         assertEquals(-3, saved.familiarity)
         assertEquals(3, saved.remainingToday)
         assertEquals(TODAY + 1, saved.nextReviewEpochDay)
-        assertEquals(4, state.cards.size)
+        assertEquals(3, state.cards.drop(state.currentIndex).count { it.wordKey == "apple" })
+        assertEquals(14, state.cards.size)
         assertFalse(state.goalCompleted)
         assertEquals(0, state.completedCount)
     }
@@ -264,32 +289,30 @@ class StudySessionControllerTest {
     @Test
     fun `重现卡不认识剩余重现加3`() = runBlocking {
         val f = fixture("apple")
-        f.start()
+        f.startWithPadding(10)
         f.controller.perform(StudyAction.KNOWN, 1000)
-        val state = f.controller.perform(StudyAction.UNKNOWN, 2000)
+        val state = f.performNext("apple", StudyAction.UNKNOWN, 2000)
         val saved = f.progress.data["apple"]!!
         assertEquals(-3, saved.familiarity)
         assertEquals(4, saved.remainingToday)
         assertEquals(TODAY + 1, saved.nextReviewEpochDay)
-        // 已过去的 2 张 + 待重现 4 张
-        assertEquals(6, state.cards.size)
-        assertEquals(4, state.cards.size - state.currentIndex)
+        // 待重现 4 张
+        assertEquals(4, state.cards.drop(state.currentIndex).count { it.wordKey == "apple" })
         assertFalse(state.goalCompleted)
     }
 
     @Test
     fun `很熟悉取消当日剩余重现并立即完成`() = runBlocking {
         val f = fixture("apple")
-        f.start()
+        f.startWithPadding(10)
         f.controller.perform(StudyAction.KNOWN, 1000)
-        val state = f.controller.perform(StudyAction.VERY_FAMILIAR, 2000)
+        val state = f.performNext("apple", StudyAction.VERY_FAMILIAR, 2000)
         val saved = f.progress.data["apple"]!!
         assertEquals(16, saved.familiarity)
         assertEquals(0, saved.remainingToday)
         assertTrue(saved.everMarkedVeryFamiliar)
         assertEquals(TODAY + 30, saved.nextReviewEpochDay)
-        assertEquals(2, state.cards.size)
-        assertTrue(state.exhausted)
+        assertFalse(state.cards.drop(state.currentIndex).any { it.wordKey == "apple" })
         assertTrue(state.goalCompleted)
         assertTrue(state.goalJustCompleted)
         assertEquals(1, state.completedCount)
@@ -314,7 +337,7 @@ class StudySessionControllerTest {
     @Test
     fun `快速学习等同右滑认识`() = runBlocking {
         val f = fixture("apple")
-        f.start()
+        f.startWithPadding(10)
         f.controller.performQuickLearn(1000)
         val saved = f.progress.data["apple"]!!
         assertEquals(1, saved.familiarity)
@@ -438,19 +461,18 @@ class StudySessionControllerTest {
     @Test
     fun `a只统计当日目标队列中已完成的不同单词`() = runBlocking {
         val f = fixture("apple", "banana")
-        f.start()
-        // 队列 [apple, banana]：认识后重现卡按复习曲线分散插入后续队列
-        f.controller.perform(StudyAction.KNOWN, 1000) // apple 首次：重现 2
-        val b = f.controller.perform(StudyAction.KNOWN, 2000) // banana 首次：重现 2
+        f.startWithPadding(20)
+        // 目标词 apple / banana：各自首次认识后重现 2 次，填充词不影响 a 计数
+        f.performNext("apple", StudyAction.KNOWN, 1000)
+        val b = f.performNext("banana", StudyAction.KNOWN, 2000)
         assertEquals(0, b.completedCount)
-        // 两张重现卡走完（顺序由随机种子决定，不断言具体单词）
-        f.controller.perform(StudyAction.KNOWN, 3000)
-        val done = f.controller.perform(StudyAction.KNOWN, 4000)
+        f.performNext("apple", StudyAction.KNOWN, 3000)
+        val done = f.performNext("apple", StudyAction.KNOWN, 4000)
         assertEquals(1, done.completedCount)
         assertFalse(done.goalCompleted)
-        assertEquals(2, done.plannedTotal)
+        assertEquals(22, done.plannedTotal)
         // banana 重现卡不认识：不算完成，a 不变
-        val unknown = f.controller.perform(StudyAction.UNKNOWN, 5000)
+        val unknown = f.performNext("banana", StudyAction.UNKNOWN, 5000)
         assertEquals(1, unknown.completedCount)
         assertFalse(unknown.goalCompleted)
     }
@@ -511,12 +533,12 @@ class StudySessionControllerTest {
     @Test
     fun `当前卡操作后复习日期按最后一次操作熟悉度重排`() = runBlocking {
         val f = fixture("apple")
-        f.start()
+        f.startWithPadding(10)
         f.controller.perform(StudyAction.KNOWN, 1000)
         assertEquals(TODAY + 2, f.progress.data["apple"]!!.nextReviewEpochDay)
-        f.controller.perform(StudyAction.UNKNOWN, 2000)
+        f.performNext("apple", StudyAction.UNKNOWN, 2000)
         assertEquals(TODAY + 1, f.progress.data["apple"]!!.nextReviewEpochDay)
-        f.controller.perform(StudyAction.VERY_FAMILIAR, 3000)
+        f.performNext("apple", StudyAction.VERY_FAMILIAR, 3000)
         // -3 + 15 = 12 → 15 天后
         assertEquals(12, f.progress.data["apple"]!!.familiarity)
         assertEquals(TODAY + 15, f.progress.data["apple"]!!.nextReviewEpochDay)
@@ -541,15 +563,16 @@ class StudySessionControllerTest {
         return f
     }
 
-    private suspend fun Fixture.startOn(epochDay: Long): StudySessionState {
+    private suspend fun Fixture.startOn(epochDay: Long, padding: Int = 0): StudySessionState {
         val daySession = session.copy(dateEpochDay = epochDay)
-        return controller.start(daySession, mode, daySession.goalWords)
+        val words = daySession.goalWords + (1..padding).map { "pad$it" }
+        return controller.start(daySession, mode, words)
     }
 
     @Test
     fun `异日复习后熟悉度小于等于3时插入2张当日重现卡且SM2正常增长`() = runBlocking {
         val f = crossDayFixture("apple", familiarityBefore = 1)
-        val state = f.startOn(TODAY + 1)
+        val state = f.startOn(TODAY + 1, padding = 10)
         assertFalse(state.currentCard!!.reappearance)
         val after = f.controller.perform(StudyAction.KNOWN, 1000)
         assertEquals(2, f.progress.data["apple"]!!.familiarity)
@@ -575,11 +598,45 @@ class StudySessionControllerTest {
     @Test
     fun `异日复习点不认识后熟悉度为负3时插入2张当日重现卡`() = runBlocking {
         val f = crossDayFixture("apple", familiarityBefore = 8)
-        f.startOn(TODAY + 1)
+        f.startOn(TODAY + 1, padding = 10)
         val after = f.controller.perform(StudyAction.UNKNOWN, 1000)
         assertEquals(-3, f.progress.data["apple"]!!.familiarity)
         assertEquals(2, f.progress.data["apple"]!!.remainingToday)
         assertEquals(2, after.cards.count { it.reappearance })
         assertEquals(TODAY + 2, f.progress.data["apple"]!!.nextReviewEpochDay)
+    }
+
+    // ------------------------------------------------------------ 队尾重现卡
+
+    @Test
+    fun `队尾最后一张卡不硬塞重现并对齐进度`() = runBlocking {
+        val f = fixture("apple")
+        f.start()
+        val state = f.controller.perform(StudyAction.KNOWN, 1000)
+
+        // 队尾没有其它卡可垫，2 张重现卡不生成，进度里同步清零，目标判定不被挂起卡拖住
+        assertEquals(0, f.progress.data["apple"]!!.remainingToday)
+        assertEquals(1, state.cards.size)
+        assertEquals(1, state.currentIndex)
+        assertTrue(state.goalCompleted)
+        // 撤回精确还原操作前的队列与进度
+        val undone = f.controller.undoLast()
+        assertEquals(1, undone.cards.size)
+        assertEquals(0, undone.currentIndex)
+        assertNull(f.progress.data["apple"])
+    }
+
+    @Test
+    fun `队尾剩余不足时不产生连续同词卡`() = runBlocking {
+        val f = fixture("apple", "banana", "cherry", "date", "elder")
+        f.start()
+        f.controller.moveTo(3) // date 之后只剩 elder 1 张
+        val state = f.controller.perform(StudyAction.UNKNOWN, 1000)
+        val tail = state.cards.drop(state.currentIndex)
+        assertEquals(1, tail.count { it.wordKey == "date" })
+        assertEquals(1, f.progress.data["date"]!!.remainingToday)
+        for (i in 1 until tail.size) {
+            assertTrue(tail[i - 1].wordKey != tail[i].wordKey)
+        }
     }
 }

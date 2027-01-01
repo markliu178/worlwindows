@@ -11,7 +11,7 @@ import java.util.Locale
  * `<audio>` 的子内容是“浏览器支持 audio 时的回退内容”，WebView 不会渲染，
  * 喇叭图标因此消失且无法点击。这里反向改回真正的 `<a href="sound://...">`。
  */
-internal fun rewriteMediaTags(html: String): String {
+internal fun rewriteMediaTags(html: String, darkMode: Boolean = false): String {
     if (html.isEmpty()) return html
     var result = html
 
@@ -38,7 +38,7 @@ internal fun rewriteMediaTags(html: String): String {
                 val content = if (IMG_TAG.containsMatchIn(fallback)) {
                     fallback
                 } else {
-                    fallback + speakerSpan("")
+                    fallback + speakerSpan("", darkMode)
                 }
                 "<a href=\"$href\">$content</a>"
             }
@@ -68,21 +68,21 @@ internal fun rewriteMediaTags(html: String): String {
  *
  * 标签扫描是引号感知的：属性值里出现 `>` 不会把标签截断（上一版空白区域的根因）。
  */
-internal fun prepareSpeakerIcons(html: String): String {
+internal fun prepareSpeakerIcons(html: String, darkMode: Boolean = false): String {
     if (html.isEmpty()) return html
     // 不碰 <script> 内容：正则改写 HTML 时最容易把脚本里的字符串改坏。
     val output = StringBuilder(html.length)
     var last = 0
     for (match in SCRIPT_BLOCK.findAll(html)) {
-        output.append(transformSpeakerIcons(html.substring(last, match.range.first)))
+        output.append(transformSpeakerIcons(html.substring(last, match.range.first), darkMode))
         output.append(match.value)
         last = match.range.last + 1
     }
-    output.append(transformSpeakerIcons(html.substring(last)))
+    output.append(transformSpeakerIcons(html.substring(last), darkMode))
     return output.toString()
 }
 
-private fun transformSpeakerIcons(html: String): String {
+private fun transformSpeakerIcons(html: String, darkMode: Boolean): String {
     if (html.isEmpty()) return html
 
     val insideLinks = replaceAnchors(html) { block ->
@@ -92,13 +92,13 @@ private fun transformSpeakerIcons(html: String): String {
         var icons = 0
         var replaced = IMG_ELEMENT.replace(block) { image ->
             icons++
-            speakerSpan("$opening ${SRC_VALUE.find(image.value)?.groupValues?.get(2).orEmpty()}")
+            speakerSpan("$opening ${SRC_VALUE.find(image.value)?.groupValues?.get(2).orEmpty()}", darkMode)
         }
         if (icons == 0) {
             val inner = block.substring(opening.length).substringBeforeLast("</a>", "")
             if (inner.isBlank()) {
                 icons++
-                replaced = opening + speakerSpan(opening) + block.substring(opening.length)
+                replaced = opening + speakerSpan(opening, darkMode) + block.substring(opening.length)
             }
         }
         if (icons > 0) {
@@ -112,7 +112,7 @@ private fun transformSpeakerIcons(html: String): String {
         if (source.isEmpty() || !SPEAKER_NAME.containsMatchIn(source)) {
             image.value
         } else {
-            speakerSpan(source)
+            speakerSpan(source, darkMode)
         }
     }
 }
@@ -192,18 +192,24 @@ internal const val SPEAKER_ICON_SVG =
         "Q630 63 624.5 55.5Q619 48 619 36Q619 21 629.5 10.5Q640 0 655 0Q663 0 669 3Q728 28 776 68.5" +
         "Q824 109 858 161Q892 213 910.5 273Q929 333 929 397Z\"/></svg>"
 
-/** 统一喇叭占位：颜色/透明度与 oaldpex 一致（英式蓝、美式红，透明度 0.7）。 */
-internal fun speakerSpan(context: String): String {
-    val color = speakerColor(context)
+/**
+ * 统一喇叭占位：浅色沿用 oaldpex 的蓝/红，深色直接输出反色后的橙/青绿。
+ *
+ * 深色目标色直接生成而不依赖整页反色脚本，这样自带暗色模式的词典（不走反色）
+ * 也能得到一致的喇叭配色；反色脚本会跳过 .ww-speaker-fallback，避免二次反色。
+ */
+internal fun speakerSpan(context: String, darkMode: Boolean = false): String {
+    val color = speakerColor(context, darkMode)
     return "<span class=\"ww-speaker-fallback\" style=\"color:$color;opacity:.7\">" +
         SPEAKER_ICON_SVG + "</span>"
 }
 
-private fun speakerColor(context: String): String {
-    val lower = context.lowercase(Locale.ROOT)
+private fun speakerColor(context: String, darkMode: Boolean): String {
+    val us = US_HINTS.containsMatchIn(context.lowercase(Locale.ROOT))
     return when {
-        US_HINTS.containsMatchIn(lower) -> US_COLOR
-        UK_HINTS.containsMatchIn(lower) -> UK_COLOR
+        darkMode && us -> US_DARK_COLOR
+        darkMode -> UK_DARK_COLOR
+        us -> US_COLOR
         else -> UK_COLOR
     }
 }
@@ -223,10 +229,12 @@ private fun withClass(opening: String, className: String): String {
     }
 }
 
-private const val UK_COLOR = "#0072cf"
-private const val US_COLOR = "#de002d"
+internal const val UK_COLOR = "#0072cf"
+internal const val US_COLOR = "#de002d"
 
-private val UK_HINTS = Regex("""(pron-uk|uk_pron|_gb_|/gb/|\bbre\b|british)""")
+/** 深色模式喇叭色：上述两色经逐通道反色（255 - c）后的结果。 */
+internal const val UK_DARK_COLOR = "#ff8d30"
+internal const val US_DARK_COLOR = "#21ffd2"
 
 private val US_HINTS = Regex("""(pron-us|us_pron|_us_|/us/|\bame\b|american)""")
 
