@@ -32,6 +32,35 @@ internal object MdxArticleParser {
             exampleAudio(rawHtml, word, ranges)
     }
 
+    /**
+     * 入库用的一次性解析：复用同一份节点/例句范围，避免搜索冷解析时重复扫 HTML。
+     */
+    fun parseForStorage(
+        word: String,
+        rawHtml: String,
+        articleOffset: Long,
+        articleLength: Int,
+    ): ParsedContent {
+        val nodes = elementNodes(rawHtml)
+        val ranges = exampleRanges(rawHtml, nodes)
+        val parsed = parseInternal(word, rawHtml, articleOffset, articleLength, nodes, ranges)
+        return ParsedContent(
+            entry = parsed,
+            exampleAudio = exampleAudio(rawHtml, word, ranges),
+            soundRefs = soundRefs(rawHtml),
+            soundRefsByWord = soundRefsByWord(rawHtml),
+            phoneticsByWord = phoneticsByWord(rawHtml, nodes),
+        )
+    }
+
+    data class ParsedContent(
+        val entry: MdxEntry,
+        val exampleAudio: Map<String, List<String>>,
+        val soundRefs: List<String>,
+        val soundRefsByWord: Map<String, List<String>>,
+        val phoneticsByWord: Map<String, WordPhonetic>,
+    )
+
     private fun parseInternal(
         word: String,
         rawHtml: String,
@@ -253,9 +282,14 @@ internal object MdxArticleParser {
      * 跳转词条的正文属于目标词，派生词（runon）的音标混在其中；
      * 卡片按自己的词头取音标，而不是显示目标主词的。
      */
-    fun phoneticsByWord(html: String): Map<String, WordPhonetic> {
+    fun phoneticsByWord(html: String): Map<String, WordPhonetic> =
+        phoneticsByWord(html, elementNodes(html))
+
+    private fun phoneticsByWord(
+        html: String,
+        nodes: List<ElementNode>,
+    ): Map<String, WordPhonetic> {
         val result = LinkedHashMap<String, MutableWordPhonetic>()
-        val nodes = elementNodes(html)
         for (element in phoneticElements(html, nodes)) {
             val owner = ownerBefore(html, element.start) ?: continue
             val target = result.getOrPut(owner.lowercase(Locale.ROOT)) { MutableWordPhonetic() }

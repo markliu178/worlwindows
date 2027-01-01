@@ -86,10 +86,9 @@ fun ArticleWebView(
             // 先修复转换器生成的 <audio>/<video> 标记，再单遍替换发音图标，
             // 最后包成完整文档：不依赖图片加载结果，也没有二次正则扫描。
             var built = prepareSpeakerIcons(rewriteMediaTags(html))
-            built = buildArticleDocument(built, backgroundColor, textColor, linkColor, darkMode)
+            built = buildArticleDocument(built, backgroundColor, textColor, linkColor)
             built = injectBaseStyle(built, backgroundColor, textColor, darkMode)
             built = injectSoundBridge(built)
-            if (darkMode) built = injectDarkModeFix(built, backgroundColor)
             built
         }
     }
@@ -423,10 +422,11 @@ private fun injectBaseStyle(
     foreground: Color,
     darkMode: Boolean,
 ): String {
-    val colorRule = if (darkMode) "" else "color: ${foreground.toCssHex()} !important;"
     val style = """
         <style id="ww-base-style">
-        html, body { background: ${background.toCssHex()} !important; $colorRule }
+        :root { color-scheme: ${if (darkMode) "dark" else "light"}; }
+        html, body { background: ${background.toCssHex()} !important; color: ${foreground.toCssHex()}; }
+        a { color: inherit; }
         .ww-speaker-fallback {
           display: inline-block; margin: 0 .1em;
           color: #0072cf; vertical-align: -0.1em;
@@ -880,26 +880,20 @@ private const val IMAGE_PROBE_DELAY_MS = 5_000L
 /**
  * MDX 片段补全为完整文档并注入基础可读性样式（配色跟随主题）；已是完整文档则原样返回。
  *
- * 深色模式不预设文字/链接颜色：词典原始配色由 [injectDarkModeFix] 统一反转，
- * 若这里先染成深色主题的浅色，反转后反而会变暗。
+ * 深色模式同样给出默认前景/链接色：不用后置整页反色脚本，避免“先正常后突然变色/发灰”。
  */
 private fun buildArticleDocument(
     rawHtml: String,
     background: Color,
     foreground: Color,
     link: Color,
-    darkMode: Boolean,
 ): String {
     val head = rawHtml.trimStart().take(64).lowercase(Locale.ROOT)
     if (head.startsWith("<!doctype") || "<html" in rawHtml.lowercase(Locale.ROOT)) {
         return rawHtml
     }
 
-    val colorRules = if (darkMode) {
-        ""
-    } else {
-        "html, body { color: ${foreground.toCssHex()}; }\n a { color: ${link.toCssHex()}; }"
-    }
+    val colorRules = "html, body { color: ${foreground.toCssHex()}; }\n a { color: ${link.toCssHex()}; }"
     return """
         <!DOCTYPE html>
         <html lang="zh-CN">

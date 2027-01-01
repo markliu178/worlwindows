@@ -147,23 +147,24 @@ class MdxEntryContentLoader(
         if (redirect != null) {
             return copy(redirectTarget = redirect, contentParsed = true)
         }
-        val (parsed, exampleAudio) = MdxArticleParser.parseWithAudio(
+        val content = MdxArticleParser.parseForStorage(
             word = word,
             rawHtml = article,
             articleOffset = articleOffset,
             articleLength = articleLength,
         )
+        val parsed = content.entry
         return copy(
             phoneticUk = parsed.phoneticUk,
             phoneticUs = parsed.phoneticUs,
             definitionsJson = JSONArray(parsed.definitions).toString(),
             examplesJson = JSONArray(parsed.examples).toString(),
-            exampleAudioJson = JSONObject(exampleAudio).toString(),
+            exampleAudioJson = JSONObject(content.exampleAudio).toString(),
             partOfSpeech = parsed.partOfSpeech,
-            soundRefsJson = JSONArray(MdxArticleParser.soundRefs(article)).toString(),
-            soundRefsByWordJson = JSONObject(MdxArticleParser.soundRefsByWord(article)).toString(),
+            soundRefsJson = JSONArray(content.soundRefs).toString(),
+            soundRefsByWordJson = JSONObject(content.soundRefsByWord).toString(),
             phoneticsByWordJson = JSONObject(
-                MdxArticleParser.phoneticsByWord(article).mapValues { (_, phonetic) ->
+                content.phoneticsByWord.mapValues { (_, phonetic) ->
                     JSONObject().apply {
                         phonetic.uk?.let { put("uk", it) }
                         phonetic.us?.let { put("us", it) }

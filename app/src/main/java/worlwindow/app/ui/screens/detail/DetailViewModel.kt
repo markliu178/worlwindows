@@ -112,10 +112,17 @@ class DetailViewModel(
      * 当前词典先取，其余排在后面，不再让 6 本同时抢 I/O。同一本只做一次。
      */
     fun prefetch(dictionaryId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefetchAwait(dictionaryId)
+        }
+    }
+
+    /** 预取并等待完成：首屏发布前使用，减少 CSS/JS 晚到造成的布局跳变。 */
+    private suspend fun prefetchAwait(dictionaryId: String) {
         val html = sectionHtml[dictionaryId] ?: return
         val provider = providers[dictionaryId] ?: return
         if (!prefetchStarted.add(dictionaryId)) return
-        viewModelScope.launch(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             prefetchDictionaryResources(html, provider)
         }
     }
@@ -286,13 +293,13 @@ class DetailViewModel(
         return DetailSection(dictionary.id, dictionary.name, html)
     }
 
-    private fun publishSections(
+    private suspend fun publishSections(
         sectionsById: Map<String, DetailSection>,
         order: List<String>,
         selected: String,
     ) {
-        // 当前词典先预取：WebView 还没创建就开始，首屏资源尽早就绪。
-        prefetch(selected)
+        // 当前词典先预取并等待：尽量在首屏 WebView 加载前把 CSS/JS 放进缓存。
+        prefetchAwait(selected)
         _state.value = DetailUiState.Content(
             sections = order.mapNotNull { sectionsById[it] },
             selectedDictionaryId = selected,
